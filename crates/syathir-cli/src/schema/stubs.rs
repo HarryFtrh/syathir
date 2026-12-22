@@ -30,7 +30,6 @@ impl StubManager {
     }
 
     pub fn load_stub(&self, rel_path: &str) -> String {
-
         if let Some(custom) = &self.custom_dir {
             let p = custom.join(rel_path);
             if p.is_file() {

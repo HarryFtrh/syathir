@@ -1,6 +1,6 @@
 use crate::event::Event;
-use serde::{Deserialize, Serialize};
 use crate::queue::Job;
+use serde::{Deserialize, Serialize};
 
 pub trait ShouldQueue: Event + Serialize + for<'de> Deserialize<'de> {}
 

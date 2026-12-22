@@ -24,11 +24,17 @@ impl QueueFake {
     }
 
     pub fn dispatched_jobs(&self) -> Vec<DispatchedJob> {
-        self.dispatched.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.dispatched
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn count(&self) -> usize {
-        self.dispatched.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.dispatched
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 
     pub fn assert_pushed_name(&self, job_name: &str) {
@@ -79,7 +85,10 @@ impl Queue for QueueFake {
             queue: job.queue_name().to_string(),
             payload: job.serialize_payload().unwrap_or_default(),
         };
-        self.dispatched.lock().unwrap_or_else(|e| e.into_inner()).push(rec);
+        self.dispatched
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(rec);
         Ok(())
     }
 
@@ -88,7 +97,10 @@ impl Queue for QueueFake {
     }
 
     async fn len(&self) -> usize {
-        self.dispatched.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.dispatched
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 
     async fn stats(&self) -> Result<QueueStats> {
@@ -124,9 +136,17 @@ mod tests {
         let fake = QueueFake::new();
         fake.assert_nothing_pushed();
 
-        fake.push(Box::new(DummyJob { name: "SendEmail" })).await.unwrap();
-        fake.push(Box::new(DummyJob { name: "SendEmail" })).await.unwrap();
-        fake.push(Box::new(DummyJob { name: "GenerateReport" })).await.unwrap();
+        fake.push(Box::new(DummyJob { name: "SendEmail" }))
+            .await
+            .unwrap();
+        fake.push(Box::new(DummyJob { name: "SendEmail" }))
+            .await
+            .unwrap();
+        fake.push(Box::new(DummyJob {
+            name: "GenerateReport",
+        }))
+        .await
+        .unwrap();
 
         assert_eq!(fake.count(), 3);
         fake.assert_pushed_name("SendEmail");

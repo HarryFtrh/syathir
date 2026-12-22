@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct InertiaConfig {
-
     pub version: String,
 
     pub root_template: String,
@@ -28,7 +27,6 @@ impl Default for InertiaConfig {
 }
 
 impl InertiaConfig {
-
     pub fn new(version: impl Into<String>) -> Self {
         Self {
             version: version.into(),
@@ -59,6 +57,14 @@ impl InertiaConfig {
 }
 
 pub fn resolve_vite_assets() -> String {
+    static CACHED_MANIFEST_TAGS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let cacheable = syathir_core::is_production_like();
+    if cacheable {
+        if let Some(cached) = CACHED_MANIFEST_TAGS.get() {
+            return cached.clone();
+        }
+    }
+
     let manifest_paths = [
         std::path::Path::new("public/build/.vite/manifest.json"),
         std::path::Path::new("public/build/manifest.json"),
@@ -67,6 +73,9 @@ pub fn resolve_vite_assets() -> String {
     for path in manifest_paths {
         if let Ok(raw) = std::fs::read_to_string(path) {
             if let Some(tags) = render_tags_from_manifest(&raw) {
+                if cacheable {
+                    let _ = CACHED_MANIFEST_TAGS.set(tags.clone());
+                }
                 return tags;
             }
         }
@@ -168,6 +177,8 @@ mod tests {
 
         let html = render_tags_from_manifest(manifest).expect("manifest should render tags");
         assert!(html.contains(r#"<link rel="stylesheet" href="/build/assets/app-def456.css">"#));
-        assert!(html.contains(r#"<script type="module" src="/build/assets/app-abc123.js"></script>"#));
+        assert!(
+            html.contains(r#"<script type="module" src="/build/assets/app-abc123.js"></script>"#)
+        );
     }
 }

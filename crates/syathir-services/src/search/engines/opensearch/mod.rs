@@ -128,7 +128,11 @@ pub(crate) fn sign_aws_sigv4(
         Some((p, q)) => (p, q),
         None => (path_and_query, ""),
     };
-    let canonical_uri = if canonical_uri.is_empty() { "/" } else { canonical_uri };
+    let canonical_uri = if canonical_uri.is_empty() {
+        "/"
+    } else {
+        canonical_uri
+    };
 
     let mut query_pairs: Vec<(&str, &str)> = raw_query
         .split('&')
@@ -144,9 +148,8 @@ pub(crate) fn sign_aws_sigv4(
 
     let payload_hash = hex::encode(Sha256::digest(payload));
 
-    let mut canonical_headers = format!(
-        "host:{host_header}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
-    );
+    let mut canonical_headers =
+        format!("host:{host_header}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n");
     let mut signed_headers = "host;x-amz-content-sha256;x-amz-date".to_string();
     if let Some(tok) = session_token {
         canonical_headers.push_str(&format!("x-amz-security-token:{tok}\n"));
@@ -162,7 +165,10 @@ pub(crate) fn sign_aws_sigv4(
     let string_to_sign =
         format!("AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{canonical_request_hash}");
 
-    let k_date = hmac_sha256(format!("AWS4{secret_key}").as_bytes(), date_stamp.as_bytes())?;
+    let k_date = hmac_sha256(
+        format!("AWS4{secret_key}").as_bytes(),
+        date_stamp.as_bytes(),
+    )?;
     let k_region = hmac_sha256(&k_date, region.as_bytes())?;
     let k_service = hmac_sha256(&k_region, service.as_bytes())?;
     let k_signing = hmac_sha256(&k_service, b"aws4_request")?;
@@ -198,12 +204,10 @@ impl OpenSearchEngine {
             syathir_core::env_parse("OPENSEARCH_TIMEOUT_SECS", DEFAULT_OPENSEARCH_TIMEOUT_SECS)
                 .unwrap_or(DEFAULT_OPENSEARCH_TIMEOUT_SECS),
         );
-        let max_retries = syathir_core::env_parse(
-            "OPENSEARCH_MAX_RETRIES",
-            DEFAULT_OPENSEARCH_MAX_RETRIES,
-        )
-        .unwrap_or(DEFAULT_OPENSEARCH_MAX_RETRIES)
-        .max(1);
+        let max_retries =
+            syathir_core::env_parse("OPENSEARCH_MAX_RETRIES", DEFAULT_OPENSEARCH_MAX_RETRIES)
+                .unwrap_or(DEFAULT_OPENSEARCH_MAX_RETRIES)
+                .max(1);
         let es_auth: ElasticsearchAuth = auth.clone().into();
         Self {
             inner: ElasticsearchEngine::new(host, es_auth).with_timeout(timeout),
@@ -301,14 +305,29 @@ impl OpenSearchEngine {
     }
 
     /// Allow self-signed TLS certificates (useful for OpenSearch's default HTTPS dev containers).
-    /// Do NOT enable in production unless connecting over a private trusted network.
+    /// Blocked in production/staging unless `OPENSEARCH_ALLOW_INSECURE_IN_PROD=true` is explicitly set.
     pub fn with_insecure_tls(mut self, allow_insecure: bool) -> Self {
-        self.tls_insecure = allow_insecure;
+        let effective_insecure = if allow_insecure && syathir_core::is_production_like() {
+            if syathir_core::env_bool("OPENSEARCH_ALLOW_INSECURE_IN_PROD", false) {
+                tracing::warn!(
+                    "OpenSearch TLS certificate verification disabled in production/staging via OPENSEARCH_ALLOW_INSECURE_IN_PROD=true"
+                );
+                true
+            } else {
+                tracing::error!(
+                    "Refusing to disable OpenSearch TLS verification in production/staging. Set OPENSEARCH_ALLOW_INSECURE_IN_PROD=true to override explicitly."
+                );
+                false
+            }
+        } else {
+            allow_insecure
+        };
+        self.tls_insecure = effective_insecure;
         let pool_idle: usize = syathir_core::env_parse("SEARCH_HTTP_POOL_IDLE", 16).unwrap_or(16);
         let mut builder = reqwest::Client::builder()
             .timeout(self.timeout)
             .pool_max_idle_per_host(pool_idle);
-        if allow_insecure {
+        if effective_insecure {
             builder = builder.danger_accept_invalid_certs(true);
         }
         if let Ok(client) = builder.build() {
@@ -354,11 +373,7 @@ impl OpenSearchEngine {
             .strip_prefix("https://")
             .or_else(|| self.inner.host().strip_prefix("http://"))
             .unwrap_or(self.inner.host());
-        stripped
-            .split('/')
-            .next()
-            .unwrap_or(stripped)
-            .to_string()
+        stripped.split('/').next().unwrap_or(stripped).to_string()
     }
 
     async fn send_with_retry(
@@ -427,7 +442,7 @@ impl OpenSearchEngine {
                     last_err = format!("OpenSearch {op} HTTP {}: {text}", status.as_u16());
                 }
                 Err(e) => {
-                    last_err = format!("OpenSearch {op} failed: {}", redact_err(&e));
+                    last_err = format!("OpenSearch {op} failed: {}", redact_err(e));
                     if attempt + 1 >= max_attempts {
                         return Err(SyathirError::Internal(last_err));
                     }
@@ -488,14 +503,20 @@ impl OpenSearchEngine {
     }
 
     pub async fn cluster_health(&self) -> Result<Value> {
-        self.send_json_with_retry(reqwest::Method::GET, "/_cluster/health", None, "cluster_health")
-            .await
+        self.send_json_with_retry(
+            reqwest::Method::GET,
+            "/_cluster/health",
+            None,
+            "cluster_health",
+        )
+        .await
     }
 
     pub async fn create_index(&self, index: &str, body: Value) -> Result<()> {
         let idx = validate_es_index(index)?;
-        let encoded = serde_json::to_vec(&body)
-            .map_err(|e| SyathirError::Validation(format!("OpenSearch create_index encode: {e}")))?;
+        let encoded = serde_json::to_vec(&body).map_err(|e| {
+            SyathirError::Validation(format!("OpenSearch create_index encode: {e}"))
+        })?;
         let (status, text) = self
             .send_with_retry(
                 reqwest::Method::PUT,
@@ -569,8 +590,13 @@ impl OpenSearchEngine {
                 { "add": { "index": idx, "alias": al } }
             ]
         });
-        self.send_json_with_retry(reqwest::Method::POST, "/_aliases", Some(&payload), "set_alias")
-            .await
+        self.send_json_with_retry(
+            reqwest::Method::POST,
+            "/_aliases",
+            Some(&payload),
+            "set_alias",
+        )
+        .await
     }
 
     pub async fn remove_alias(&self, index: &str, alias: &str) -> Result<Value> {
@@ -592,12 +618,7 @@ impl OpenSearchEngine {
 
     /// Atomically switch `alias` from `old_index` to `new_index` in a single `/_aliases` call
     /// for zero-downtime reindexing.
-    pub async fn swap_alias(
-        &self,
-        old_index: &str,
-        new_index: &str,
-        alias: &str,
-    ) -> Result<Value> {
+    pub async fn swap_alias(&self, old_index: &str, new_index: &str, alias: &str) -> Result<Value> {
         let old_idx = validate_es_index(old_index)?;
         let new_idx = validate_es_index(new_index)?;
         let al = validate_es_index(alias)?;
@@ -667,8 +688,9 @@ impl OpenSearchEngine {
                 "bulk_raw",
             )
             .await?;
-        let parsed: Value = serde_json::from_str(&text)
-            .map_err(|e| SyathirError::Internal(format!("OpenSearch bulk_raw decode error: {e}")))?;
+        let parsed: Value = serde_json::from_str(&text).map_err(|e| {
+            SyathirError::Internal(format!("OpenSearch bulk_raw decode error: {e}"))
+        })?;
         if !status.is_success() {
             return Err(SyathirError::Internal(format!(
                 "OpenSearch bulk_raw HTTP {}: {parsed}",
@@ -970,7 +992,6 @@ impl OpenSearchEngine {
         .await
     }
 }
-
 
 mod trait_impl;
 

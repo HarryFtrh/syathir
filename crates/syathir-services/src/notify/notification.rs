@@ -1,8 +1,8 @@
+use crate::mail::{Mailable, Message};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use syathir_core::{current_timestamp_ms, Result};
-use crate::mail::{Mailable, Message};
 
 pub trait Notifiable: Send + Sync {
     fn route_notification_for_mail(&self) -> Option<String>;

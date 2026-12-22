@@ -24,7 +24,6 @@ fn find_query_param(query: &str, target_key: &str) -> Option<String> {
 pub struct QueryScope;
 
 impl QueryScope {
-
     pub async fn inject<M: ScopeMarker>(
         mut req: Request,
         next: Next,
@@ -36,8 +35,12 @@ impl QueryScope {
             .and_then(|q| find_query_param(q, param_name));
 
         if let Some(scope_val) = val {
-
-            if req.extensions().get::<ScopeContext<M>>().is_none() {
+            let already_scoped = req.extensions().get::<ScopeContext<M>>().is_some()
+                || req
+                    .extensions()
+                    .get::<IsolationScopes>()
+                    .is_some_and(|iso| iso.get(M::SCOPE_NAME).is_some());
+            if !already_scoped {
                 req.extensions_mut()
                     .insert(ScopeContext::<M>::new(&scope_val));
 
@@ -82,4 +85,43 @@ pub async fn query_scope_middleware(
     }
 
     next.run(req).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scope::marker::TenantScope;
+    use axum::routing::get;
+    use axum::Router;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn query_scope_cannot_overwrite_authenticated_isolation_scope() {
+        let app = Router::new()
+            .route(
+                "/items",
+                get(|req: Request| async move {
+                    req.extensions()
+                        .get::<IsolationScopes>()
+                        .and_then(|iso| iso.get("tenant"))
+                        .unwrap_or("none")
+                        .to_string()
+                }),
+            )
+            .layer(axum::middleware::from_fn(|req, next| {
+                QueryScope::inject::<TenantScope>(req, next, "tenant_id")
+            }));
+
+        let mut req = axum::http::Request::builder()
+            .uri("/items?tenant_id=victim")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let mut auth_scopes = IsolationScopes::new();
+        auth_scopes.push("tenant", "attacker");
+        req.extensions_mut().insert(auth_scopes);
+
+        let res = app.oneshot(req).await.unwrap();
+        let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        assert_eq!(body.as_ref(), b"attacker");
+    }
 }

@@ -74,7 +74,7 @@ App::new()
 use async_trait::async_trait;
 use serde::Deserialize;
 use validator::Validate;
-use syathir::validation::{FormReq, FormRequest};
+use syathir::prelude::{ApiResponse, FormReq, FormRequest, HttpResult}; // re-exported from syathir_http::validation
 
 #[derive(Deserialize, Validate)]
 pub struct StorePostRequest {
@@ -180,7 +180,7 @@ App::new()
 use async_trait::async_trait;
 use serde::Deserialize;
 use validator::Validate;
-use syathir::validation::{FormReq, FormRequest};
+use syathir::prelude::{ApiResponse, FormReq, FormRequest, HttpResult}; // re-exported from syathir_http::validation
 
 #[derive(Deserialize, Validate)]
 pub struct StorePostRequest {

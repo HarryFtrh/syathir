@@ -5,13 +5,16 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use hmac::{Hmac, KeyInit, Mac};
+use sha2::Sha256;
 use uuid::Uuid;
 
 use crate::response::ApiError;
 
+type HmacSha256 = Hmac<Sha256>;
+
 #[derive(Debug, Clone)]
 pub struct CsrfConfig {
-
     pub cookie_name: String,
 
     pub header_name: String,
@@ -44,7 +47,6 @@ impl Default for CsrfConfig {
 }
 
 impl CsrfConfig {
-
     pub fn from_env() -> Self {
         let is_prod = syathir_core::is_production_like();
         Self {
@@ -52,8 +54,13 @@ impl CsrfConfig {
             header_name: syathir_core::env_or("CSRF_HEADER_NAME", DEFAULT_CSRF_HEADER_NAME),
             cookie_secure: is_prod,
             cookie_path: syathir_core::env_or("CSRF_COOKIE_PATH", DEFAULT_CSRF_COOKIE_PATH),
-            cookie_same_site: syathir_core::env_or("CSRF_COOKIE_SAME_SITE", DEFAULT_CSRF_COOKIE_SAME_SITE),
-            cookie_domain: std::env::var("CSRF_COOKIE_DOMAIN").ok().filter(|s| !s.trim().is_empty()),
+            cookie_same_site: syathir_core::env_or(
+                "CSRF_COOKIE_SAME_SITE",
+                DEFAULT_CSRF_COOKIE_SAME_SITE,
+            ),
+            cookie_domain: std::env::var("CSRF_COOKIE_DOMAIN")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
         }
     }
 
@@ -76,6 +83,7 @@ impl std::ops::Deref for CsrfToken {
 #[derive(Clone)]
 pub struct CsrfProtection {
     config: Arc<CsrfConfig>,
+    key_ring: Option<Arc<syathir_core::DomainKeyRing>>,
 }
 
 impl CsrfProtection {
@@ -84,13 +92,57 @@ impl CsrfProtection {
     }
 
     pub fn with_config(config: CsrfConfig) -> Self {
+        let key_ring = syathir_core::DomainKeyRing::resolve(
+            syathir_core::KeyDomain::Auth,
+            "syathir-dev-csrf-key",
+        )
+        .ok()
+        .map(Arc::new);
         Self {
             config: Arc::new(config),
+            key_ring,
         }
     }
 
     pub fn config(&self) -> &CsrfConfig {
         &self.config
+    }
+
+    /// Generates an HMAC-SHA256 signed CSRF token in `<uuid>.<hmac_hex>` format.
+    pub fn generate_token(&self) -> String {
+        let nonce = Uuid::new_v4().to_string();
+        let Some(ref ring) = self.key_ring else {
+            return nonce;
+        };
+        let sig = sign_csrf_nonce(ring.primary_bytes(), &nonce);
+        format!("{nonce}.{sig}")
+    }
+
+    /// Verifies that `token` carries a valid `<nonce>.<hmac_hex>` HMAC-SHA256 signature
+    /// under any active or rotated key in the keyring.
+    pub fn verify_token(&self, token: &str) -> bool {
+        let Some(ref ring) = self.key_ring else {
+            return false;
+        };
+        let Some((nonce, sig_hex)) = token.split_once('.') else {
+            return false;
+        };
+        if nonce.is_empty() || sig_hex.is_empty() {
+            return false;
+        }
+        let Ok(sig_bytes) = hex::decode(sig_hex) else {
+            return false;
+        };
+        for key in ring.all_keys() {
+            if let Ok(mut mac) = HmacSha256::new_from_slice(key) {
+                mac.update(b"csrf:");
+                mac.update(nonce.as_bytes());
+                if mac.verify_slice(&sig_bytes).is_ok() {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn extract_cookie_token(&self, headers: &HeaderMap) -> Option<String> {
@@ -141,6 +193,13 @@ impl CsrfProtection {
         );
         HeaderValue::from_str(&cookie_str).ok()
     }
+}
+
+fn sign_csrf_nonce(key: &[u8], nonce: &str) -> String {
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC-SHA256 accepts keys of any length");
+    mac.update(b"csrf:");
+    mac.update(nonce.as_bytes());
+    hex::encode(mac.finalize().into_bytes())
 }
 
 impl Default for CsrfProtection {
@@ -201,8 +260,8 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
 
     if is_safe {
         let (token, should_set_cookie) = match existing_cookie_token {
-            Some(tok) => (tok, false),
-            None => (Uuid::new_v4().to_string(), true),
+            Some(tok) if csrf.verify_token(&tok) => (tok, false),
+            _ => (csrf.generate_token(), true),
         };
 
         req.extensions_mut().insert(CsrfToken(token.clone()));
@@ -233,13 +292,30 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
                     .into_response();
             }
             let origin_is_https = origin.starts_with("https://");
-            let req_is_https = req
-                .headers()
-                .get("x-forwarded-proto")
-                .and_then(|v| v.to_str().ok())
-                .map(|p| p.trim().eq_ignore_ascii_case("https"))
-                .unwrap_or(false)
-                || req.uri().scheme_str() == Some("https");
+            let peer_is_trusted = req
+                .extensions()
+                .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+                .is_some_and(|ci| {
+                    let trusted: Vec<String> = std::env::var("TRUSTED_PROXIES")
+                        .ok()
+                        .map(|raw| {
+                            raw.split(',')
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .collect()
+                        })
+                        .unwrap_or_else(syathir_core::proxy::default_trusted_proxies);
+                    syathir_core::proxy::is_trusted_proxy(&ci.0.ip(), &trusted)
+                });
+            let req_is_https = csrf.config.cookie_secure
+                || req.uri().scheme_str() == Some("https")
+                || (peer_is_trusted
+                    && req
+                        .headers()
+                        .get("x-forwarded-proto")
+                        .and_then(|v| v.to_str().ok())
+                        .map(|p| p.trim().eq_ignore_ascii_case("https"))
+                        .unwrap_or(false));
             let scheme_downgrade = req_is_https && !origin_is_https;
             let origin_host = origin
                 .strip_prefix("https://")
@@ -292,7 +368,10 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
                     .r#type(syathir_core::problem_type_uri("csrf-missing-token"))
                     .detail("CSRF token missing from request header")
                     .with_api_envelope()
-                    .extension("error", serde_json::json!("CSRF token missing from request header"))
+                    .extension(
+                        "error",
+                        serde_json::json!("CSRF token missing from request header"),
+                    )
                     .into_response();
             }
         };
@@ -306,6 +385,18 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
                 .detail("CSRF token mismatch")
                 .with_api_envelope()
                 .extension("error", serde_json::json!("CSRF token mismatch"))
+                .into_response();
+        }
+
+        if !csrf.verify_token(&cookie_token) {
+            return crate::problem::ProblemDetails::new(StatusCode::FORBIDDEN, "Forbidden")
+                .r#type(syathir_core::problem_type_uri("csrf-invalid-signature"))
+                .detail("CSRF token signature is invalid")
+                .with_api_envelope()
+                .extension(
+                    "error",
+                    serde_json::json!("CSRF token signature is invalid"),
+                )
                 .into_response();
         }
 
@@ -365,6 +456,7 @@ mod tests {
     #[tokio::test]
     async fn test_csrf_post_with_matching_token_succeeds() {
         let csrf = CsrfProtection::new();
+        let token = csrf.generate_token();
         let app = Router::new()
             .route("/submit", post(|| async { "success" }))
             .layer(axum::Extension(csrf))
@@ -373,12 +465,32 @@ mod tests {
         let req = Request::builder()
             .uri("/submit")
             .method("POST")
-            .header("cookie", "_syathir_csrf=valid_token_456")
-            .header("x-csrf-token", "valid_token_456")
+            .header("cookie", format!("_syathir_csrf={token}"))
+            .header("x-csrf-token", token)
             .body(Body::empty())
             .unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_csrf_post_with_forged_unsigned_matching_token_is_forbidden() {
+        let csrf = CsrfProtection::new();
+        let app = Router::new()
+            .route("/submit", post(|| async { "success" }))
+            .layer(axum::Extension(csrf))
+            .layer(from_fn(csrf_middleware));
+
+        let req = Request::builder()
+            .uri("/submit")
+            .method("POST")
+            .header("cookie", "_syathir_csrf=forged_unsigned_uuid")
+            .header("x-csrf-token", "forged_unsigned_uuid")
+            .body(Body::empty())
+            .unwrap();
+
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     }
 }

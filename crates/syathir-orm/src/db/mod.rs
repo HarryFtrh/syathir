@@ -1,3 +1,10 @@
+mod manager;
+mod options;
+
+use manager::{ensure_driver, retry_backoff_delay};
+pub use manager::{is_retryable_tx_error, sql_placeholder, Backend, DbManager};
+pub use options::{DbOptions, IsolationLevel, TxOptions};
+
 use std::time::Duration;
 
 use crate::driver::{
@@ -26,255 +33,14 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Db {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct DbOptions {
-    pub max_connections: u32,
-    pub min_connections: u32,
-    pub connect_timeout: Duration,
-    pub idle_timeout: Option<Duration>,
-    pub max_lifetime: Option<Duration>,
-    pub sqlx_logging: bool,
-    pub sqlite_foreign_keys: bool,
-    pub sqlite_busy_timeout: Duration,
-    pub sqlite_wal: bool,
-}
-
-pub const DEFAULT_DB_MAX_CONNECTIONS: u32 = syathir_core::config::DEFAULT_DB_MAX_CONNECTIONS;
-pub const DEFAULT_DB_MIN_CONNECTIONS: u32 = syathir_core::config::DEFAULT_DB_MIN_CONNECTIONS;
-
-pub const DEFAULT_CONNECT_TIMEOUT: Duration =
-    Duration::from_secs(syathir_core::config::DEFAULT_DB_CONNECT_TIMEOUT_SECS);
-
-pub const DEFAULT_IDLE_TIMEOUT: Duration =
-    Duration::from_secs(syathir_core::config::DEFAULT_DB_IDLE_TIMEOUT_SECS);
-
-pub const DEFAULT_MAX_LIFETIME: Duration =
-    Duration::from_secs(syathir_core::config::DEFAULT_DB_MAX_LIFETIME_SECS);
-
-impl Default for DbOptions {
-    fn default() -> Self {
-        Self {
-            max_connections: DEFAULT_DB_MAX_CONNECTIONS,
-            min_connections: DEFAULT_DB_MIN_CONNECTIONS,
-            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
-            idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
-            max_lifetime: Some(DEFAULT_MAX_LIFETIME),
-            sqlx_logging: syathir_core::env_bool("DB_LOGGING", false),
-            sqlite_foreign_keys: syathir_core::env_bool("DB_SQLITE_FOREIGN_KEYS", true),
-            sqlite_busy_timeout: Duration::from_secs(
-                syathir_core::env_parse(
-                    "DB_SQLITE_BUSY_TIMEOUT_SECS",
-                    syathir_core::config::DEFAULT_SQLITE_BUSY_TIMEOUT_SECS,
-                )
-                .unwrap_or(syathir_core::config::DEFAULT_SQLITE_BUSY_TIMEOUT_SECS),
-            ),
-            sqlite_wal: !syathir_core::env_or(
-                "DB_SQLITE_JOURNAL_MODE",
-                syathir_core::config::DEFAULT_SQLITE_JOURNAL_MODE,
-            )
-            .eq_ignore_ascii_case("delete"),
-        }
-    }
-}
-
-impl DbOptions {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn max_connections(mut self, n: u32) -> Self {
-        self.max_connections = n;
-        self
-    }
-
-    pub fn min_connections(mut self, n: u32) -> Self {
-        self.min_connections = n;
-        self
-    }
-
-    pub fn connect_timeout(mut self, d: Duration) -> Self {
-        self.connect_timeout = d;
-        self
-    }
-
-    pub fn idle_timeout(mut self, d: Option<Duration>) -> Self {
-        self.idle_timeout = d;
-        self
-    }
-
-    pub fn max_lifetime(mut self, d: Option<Duration>) -> Self {
-        self.max_lifetime = d;
-        self
-    }
-
-    pub fn sqlite_foreign_keys(mut self, on: bool) -> Self {
-        self.sqlite_foreign_keys = on;
-        self
-    }
-
-    pub fn sqlite_busy_timeout(mut self, d: Duration) -> Self {
-        self.sqlite_busy_timeout = d;
-        self
-    }
-
-    pub fn sqlite_wal(mut self, on: bool) -> Self {
-        self.sqlite_wal = on;
-        self
-    }
-
-    pub fn sqlx_logging(mut self, on: bool) -> Self {
-        self.sqlx_logging = on;
-        self
-    }
-}
-
-/// SQL transaction isolation levels (PostgreSQL / MySQL / SQLite).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IsolationLevel {
-    /// Default PostgreSQL level (`READ COMMITTED`): good for standard OLTP / POS writes with `for_update()`.
-    ReadCommitted,
-    /// Snapshot Isolation (`REPEATABLE READ`): consistent point-in-time reads across multiple tables (POS shift closing / EOD / financial reports).
-    RepeatableRead,
-    /// Strictest isolation (`SERIALIZABLE`): prevents write skew across multi-table invariants (use with `transaction_with_options_retry`).
-    Serializable,
-}
-
-impl IsolationLevel {
-    pub fn as_sql(self) -> &'static str {
-        match self {
-            Self::ReadCommitted => "READ COMMITTED",
-            Self::RepeatableRead => "REPEATABLE READ",
-            Self::Serializable => "SERIALIZABLE",
-        }
-    }
-}
-
-/// Configuration for starting an isolated or read-only snapshot transaction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TxOptions {
-    pub isolation: IsolationLevel,
-    pub read_only: bool,
-    /// PostgreSQL `DEFERRABLE` hint (only valid with `SERIALIZABLE READ ONLY`; guarantees zero serialization aborts).
-    pub deferrable: bool,
-    /// Optional PostgreSQL `SET LOCAL lock_timeout` guard (prevents stuck `FOR UPDATE` locks from exhausting the pool).
-    pub lock_timeout: Option<Duration>,
-    /// Optional PostgreSQL `SET LOCAL statement_timeout` guard (aborts runaway queries inside the transaction).
-    pub statement_timeout: Option<Duration>,
-}
-
-impl Default for TxOptions {
-    fn default() -> Self {
-        Self {
-            isolation: IsolationLevel::ReadCommitted,
-            read_only: false,
-            deferrable: false,
-            lock_timeout: None,
-            statement_timeout: None,
-        }
-    }
-}
-
-impl TxOptions {
-    pub fn new(isolation: IsolationLevel) -> Self {
-        Self {
-            isolation,
-            read_only: false,
-            deferrable: false,
-            lock_timeout: None,
-            statement_timeout: None,
-        }
-    }
-
-    /// Consistent point-in-time snapshot (`REPEATABLE READ READ ONLY`) for reports, shift closing, and audits.
-    pub fn snapshot() -> Self {
-        Self {
-            isolation: IsolationLevel::RepeatableRead,
-            read_only: true,
-            deferrable: false,
-            lock_timeout: None,
-            statement_timeout: None,
-        }
-    }
-
-    /// Strict `SERIALIZABLE READ WRITE` transaction for complex financial/inventory invariants.
-    pub fn serializable() -> Self {
-        Self {
-            isolation: IsolationLevel::Serializable,
-            read_only: false,
-            deferrable: false,
-            lock_timeout: None,
-            statement_timeout: None,
-        }
-    }
-
-    /// PostgreSQL `SERIALIZABLE READ ONLY DEFERRABLE` snapshot for zero-abort analytical/EOD closing queries.
-    pub fn serializable_read_only() -> Self {
-        Self {
-            isolation: IsolationLevel::Serializable,
-            read_only: true,
-            deferrable: true,
-            lock_timeout: None,
-            statement_timeout: None,
-        }
-    }
-
-    pub fn read_only(mut self, read_only: bool) -> Self {
-        self.read_only = read_only;
-        self
-    }
-
-    pub fn deferrable(mut self, deferrable: bool) -> Self {
-        self.deferrable = deferrable;
-        self
-    }
-
-    /// Set PostgreSQL `SET LOCAL lock_timeout` for this transaction.
-    pub fn lock_timeout(mut self, timeout: Duration) -> Self {
-        self.lock_timeout = Some(timeout);
-        self
-    }
-
-    /// Set PostgreSQL `SET LOCAL statement_timeout` for this transaction.
-    pub fn statement_timeout(mut self, timeout: Duration) -> Self {
-        self.statement_timeout = Some(timeout);
-        self
-    }
-
-    /// Render the PostgreSQL `SET TRANSACTION ...` statement for these options.
-    pub fn postgres_set_transaction_sql(self) -> String {
-        let access = if self.read_only { "READ ONLY" } else { "READ WRITE" };
-        if self.deferrable && self.read_only && self.isolation == IsolationLevel::Serializable {
-            format!("SET TRANSACTION ISOLATION LEVEL {} {access} DEFERRABLE", self.isolation.as_sql())
-        } else {
-            format!("SET TRANSACTION ISOLATION LEVEL {} {access}", self.isolation.as_sql())
-        }
-    }
-
-    /// Render optional PostgreSQL `SET LOCAL lock_timeout` / `statement_timeout` statements.
-    pub fn postgres_timeout_sqls(self) -> Vec<String> {
-        let mut out = Vec::new();
-        if let Some(d) = self.lock_timeout {
-            let ms = d.as_millis().max(1);
-            out.push(format!("SET LOCAL lock_timeout = '{ms}ms'"));
-        }
-        if let Some(d) = self.statement_timeout {
-            let ms = d.as_millis().max(1);
-            out.push(format!("SET LOCAL statement_timeout = '{ms}ms'"));
-        }
-        out
-    }
-}
-
 impl Db {
-
     pub async fn connect(url: &str) -> Result<Self> {
         Self::connect_with(url, DbOptions::default()).await
     }
 
     pub async fn connect_with(url: &str, mut opts: DbOptions) -> Result<Self> {
         ensure_driver(url)?;
-        let lower = url.trim().to_ascii_lowercase();
-        if lower.starts_with("sqlite::memory:") || lower.contains(":memory:") {
+        if is_sqlite_memory_url(url) {
             opts.max_connections = 1;
             opts.min_connections = 1;
         }
@@ -594,6 +360,8 @@ impl Db {
 
         if self.backend() == Backend::Postgres {
             apply_postgres_rls_scopes(&txn, &validated).await?;
+        } else {
+            warn_rls_unsupported_once(self.backend());
         }
 
         match f(&txn).await {
@@ -638,6 +406,37 @@ impl Db {
     }
 }
 
+pub(crate) fn is_sqlite_memory_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower == ":memory:" || (lower.starts_with("sqlite:") && lower.contains(":memory:"))
+}
+
+fn should_warn_rls(backend: Backend, warned: &std::sync::atomic::AtomicBool) -> bool {
+    backend != Backend::Postgres && !warned.swap(true, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn warn_rls_unsupported_once(backend: Backend) {
+    static WARNED_SQLITE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static WARNED_MYSQL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    match backend {
+        Backend::Sqlite if should_warn_rls(backend, &WARNED_SQLITE) => {
+            tracing::warn!(
+                backend = "sqlite",
+                "Row-level security (RLS) session scopes are only enforced on PostgreSQL; \
+                 SQLite will not apply database-level RLS policies"
+            );
+        }
+        Backend::MySql if should_warn_rls(backend, &WARNED_MYSQL) => {
+            tracing::warn!(
+                backend = "mysql",
+                "Row-level security (RLS) session scopes are only enforced on PostgreSQL; \
+                 MySQL will not apply database-level RLS policies"
+            );
+        }
+        _ => {}
+    }
+}
+
 pub(crate) fn validate_scope_pairs(scopes: &[(&str, &str)]) -> Result<Vec<(String, String)>> {
     let mut validated = Vec::with_capacity(scopes.len());
     for (scope_name, scope_val) in scopes {
@@ -648,7 +447,10 @@ pub(crate) fn validate_scope_pairs(scopes: &[(&str, &str)]) -> Result<Vec<(Strin
                 "Scope key or value cannot be empty (fail-closed scope enforcement): '{s_name}' = '{s_val}'"
             )));
         }
-        if !s_name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        if !s_name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
             return Err(SyathirError::Validation(format!(
                 "Invalid scope identifier name '{s_name}': only ASCII alphanumeric and underscore characters are allowed"
             )));
@@ -658,15 +460,23 @@ pub(crate) fn validate_scope_pairs(scopes: &[(&str, &str)]) -> Result<Vec<(Strin
     Ok(validated)
 }
 
+pub(crate) fn format_rls_guc_key(prefix: &str, scope_name: &str) -> String {
+    let s_name = scope_name.trim();
+    if s_name.ends_with("_id") {
+        format!("{prefix}{s_name}")
+    } else {
+        format!("{prefix}{s_name}_id")
+    }
+}
+
 pub(crate) async fn apply_postgres_rls_scopes(
     txn: &DatabaseTransaction,
     scopes: &[(String, String)],
 ) -> Result<()> {
     let prefix = syathir_core::env_or("RLS_SCOPE_GUC_PREFIX", "app.current_");
     for (scope_name, scope_val) in scopes {
-        let s_name = scope_name.trim();
         let s_val = scope_val.trim();
-        let config_key = format!("{prefix}{s_name}_id");
+        let config_key = format_rls_guc_key(&prefix, scope_name);
         let stmt = Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT set_config($1, $2, true)",
@@ -679,182 +489,25 @@ pub(crate) async fn apply_postgres_rls_scopes(
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Backend {
-    Sqlite,
-    Postgres,
-    MySql,
-}
-
-impl Backend {
-    pub fn try_from_url(url: &str) -> Result<Self> {
-        let lower = url.trim().to_ascii_lowercase();
-        if lower.starts_with("postgres://") || lower.starts_with("postgresql://") {
-            Ok(Self::Postgres)
-        } else if lower.starts_with("mysql://") || lower.starts_with("mariadb://") {
-            Ok(Self::MySql)
-        } else if lower.starts_with("sqlite:") || lower == ":memory:" {
-            Ok(Self::Sqlite)
-        } else {
-            let scheme = lower.split("://").next().unwrap_or("<missing>");
-            Err(SyathirError::Config(format!(
-                "Unsupported database URL scheme '{scheme}'. Expected postgres://, mysql://, or sqlite:"
-            )))
-        }
-    }
-
-    pub fn from_url(url: &str) -> Self {
-        Self::try_from_url(url).unwrap_or_else(|_| {
-            let lower = url.trim().to_ascii_lowercase();
-            if lower.starts_with("postgres") {
-                Self::Postgres
-            } else if lower.starts_with("mysql") {
-                Self::MySql
-            } else {
-                Self::Sqlite
-            }
-        })
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Sqlite => "sqlite",
-            Self::Postgres => "postgres",
-            Self::MySql => "mysql",
-        }
-    }
-
-    pub fn is_enabled(self) -> bool {
-        match self {
-            Self::Sqlite => cfg!(feature = "sqlite"),
-            Self::Postgres => cfg!(feature = "postgres"),
-            Self::MySql => cfg!(feature = "mysql"),
-        }
-    }
-}
-
-impl From<DatabaseBackend> for Backend {
-    fn from(value: DatabaseBackend) -> Self {
-        match value {
-            DatabaseBackend::Postgres => Self::Postgres,
-            DatabaseBackend::MySql => Self::MySql,
-            DatabaseBackend::Sqlite => Self::Sqlite,
-        }
-    }
-}
-
-/// Format a 1-based positional SQL parameter placeholder for the target backend.
-pub fn sql_placeholder(backend: impl Into<Backend>, idx: usize) -> String {
-    match backend.into() {
-        Backend::Postgres => format!("${idx}"),
-        Backend::MySql | Backend::Sqlite => "?".to_string(),
-    }
-}
-
-/// Named multi-database connection pool registry (e.g. `"default"`, `"reporting"`, `"billing"`).
-#[derive(Clone)]
-pub struct DbManager {
-    connections: std::sync::Arc<std::collections::HashMap<String, Db>>,
-    default_name: String,
-}
-
-impl Default for DbManager {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl DbManager {
-    pub fn new() -> Self {
-        Self {
-            connections: std::sync::Arc::new(std::collections::HashMap::new()),
-            default_name: "default".to_string(),
-        }
-    }
-
-    pub fn with_default(mut self, name: impl Into<String>, db: Db) -> Self {
-        let name = name.into();
-        self.default_name = name.clone();
-        self.register(name, db)
-    }
-
-    pub fn register(mut self, name: impl Into<String>, db: Db) -> Self {
-        let mut map = (*self.connections).clone();
-        map.insert(name.into(), db);
-        self.connections = std::sync::Arc::new(map);
-        self
-    }
-
-    pub fn connection(&self, name: &str) -> Result<&Db> {
-        self.connections.get(name).ok_or_else(|| {
-            SyathirError::Config(format!(
-                "Database connection `{name}` is not registered in DbManager"
-            ))
-        })
-    }
-
-    pub fn default_connection(&self) -> Result<&Db> {
-        self.connection(&self.default_name)
-    }
-
-    pub fn names(&self) -> Vec<&str> {
-        self.connections.keys().map(String::as_str).collect()
-    }
-}
-
-fn ensure_driver(url: &str) -> Result<()> {
-    let backend = Backend::from_url(url);
-    if backend.is_enabled() {
-        return Ok(());
-    }
-    Err(SyathirError::Config(format!(
-        "DATABASE_URL uses `{backend}` but this build of syathir-orm was compiled without that driver. \
-         Enable Cargo feature `{feat}` (or `full`). URL prefix hint: {hint}",
-        backend = backend.as_str(),
-        feat = backend.as_str(),
-        hint = match backend {
-            Backend::Sqlite => "sqlite:… / sqlite::memory:",
-            Backend::Postgres => "postgres://…",
-            Backend::MySql => "mysql://…",
-        }
-    )))
-}
-
-pub fn is_retryable_tx_error(err: &SyathirError) -> bool {
-    let msg = match err {
-        SyathirError::Database(m) => m.to_ascii_lowercase(),
-        other => other.to_string().to_ascii_lowercase(),
-    };
-    const MARKERS: &[&str] = &[
-        "40p01",
-        "40001",
-        "deadlock",
-        "could not serialize access",
-        "serialization failure",
-        "1213",
-        "1205",
-        "lock wait timeout",
-        "database is locked",
-        "database table is locked",
-        "sqlite_busy",
-    ];
-    MARKERS.iter().any(|m| msg.contains(m))
-}
-
-fn retry_backoff_delay(base: Duration, attempt: u32) -> Duration {
-    let exp = base.saturating_mul(1u32 << attempt.saturating_sub(1).min(10));
-    let capped = exp.min(Duration::from_secs(5));
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    let jitter_ms = (capped.as_millis() as u64 / 2).max(1);
-    capped + Duration::from_millis(nanos as u64 % jitter_ms)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_rls_guc_key_avoids_double_id_suffix() {
+        assert_eq!(
+            format_rls_guc_key("app.current_", "tenant"),
+            "app.current_tenant_id"
+        );
+        assert_eq!(
+            format_rls_guc_key("app.current_", "tenant_id"),
+            "app.current_tenant_id"
+        );
+        assert_eq!(
+            format_rls_guc_key("app.current_", " location_id "),
+            "app.current_location_id"
+        );
+    }
 
     #[test]
     fn classifies_retryable_transaction_errors() {
@@ -870,7 +523,9 @@ mod tests {
         assert!(!is_retryable_tx_error(&SyathirError::Database(
             "duplicate key value violates unique constraint".into()
         )));
-        assert!(!is_retryable_tx_error(&SyathirError::Validation("bad".into())));
+        assert!(!is_retryable_tx_error(&SyathirError::Validation(
+            "bad".into()
+        )));
     }
 
     #[test]
@@ -986,7 +641,9 @@ mod tests {
             })
             .await
             .unwrap_err();
-        assert!(err3.to_string().contains("only ASCII alphanumeric and underscore"));
+        assert!(err3
+            .to_string()
+            .contains("only ASCII alphanumeric and underscore"));
     }
 
     #[cfg(feature = "sqlite")]
@@ -1038,6 +695,45 @@ mod tests {
                 "SET LOCAL statement_timeout = '10000ms'".to_string(),
             ]
         );
+        let disabled_timeouts = TxOptions::default()
+            .lock_timeout(Duration::ZERO)
+            .statement_timeout(Duration::ZERO);
+        assert_eq!(
+            disabled_timeouts.postgres_timeout_sqls(),
+            vec![
+                "SET LOCAL lock_timeout = '0ms'".to_string(),
+                "SET LOCAL statement_timeout = '0ms'".to_string(),
+            ]
+        );
+        let sub_ms = TxOptions::default().lock_timeout(Duration::from_nanos(500));
+        assert_eq!(
+            sub_ms.postgres_timeout_sqls(),
+            vec!["SET LOCAL lock_timeout = '1ms'".to_string()]
+        );
+    }
+
+    #[test]
+    fn sqlite_memory_url_detection_only_matches_sqlite() {
+        assert!(is_sqlite_memory_url("sqlite::memory:"));
+        assert!(is_sqlite_memory_url("sqlite:file::memory:?cache=shared"));
+        assert!(is_sqlite_memory_url(":memory:"));
+        assert!(!is_sqlite_memory_url(
+            "postgres://user:pass@localhost/db?app=:memory:"
+        ));
+        assert!(!is_sqlite_memory_url(
+            "mysql://user:pass@localhost/:memory:"
+        ));
+        assert!(!is_sqlite_memory_url("sqlite:./data.db"));
+    }
+
+    #[test]
+    fn rls_unsupported_warning_fires_once_per_backend_flag() {
+        let warned_sqlite = std::sync::atomic::AtomicBool::new(false);
+        assert!(should_warn_rls(Backend::Sqlite, &warned_sqlite));
+        assert!(!should_warn_rls(Backend::Sqlite, &warned_sqlite));
+
+        let warned_pg = std::sync::atomic::AtomicBool::new(false);
+        assert!(!should_warn_rls(Backend::Postgres, &warned_pg));
     }
 
     #[cfg(feature = "sqlite")]
@@ -1073,5 +769,4 @@ mod tests {
         assert_eq!(val, 99);
         assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
-
 }

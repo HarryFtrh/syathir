@@ -4,6 +4,48 @@ use syn::{Data, DeriveInput, Fields, LitStr, Path};
 
 use crate::{pascal_to_snake, pluralize_snake};
 
+fn is_valid_sql_cast_type(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.is_empty() || !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
+        return false;
+    }
+    let mut i = 1;
+    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+        i += 1;
+    }
+    if i < bytes.len() && bytes[i] == b'(' {
+        i += 1;
+        let d1_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == d1_start {
+            return false;
+        }
+        if i < bytes.len() && bytes[i] == b',' {
+            i += 1;
+            let d2_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i == d2_start {
+                return false;
+            }
+        }
+        if i >= bytes.len() || bytes[i] != b')' {
+            return false;
+        }
+        i += 1;
+    }
+    if i < bytes.len() && bytes[i] == b'[' {
+        if i + 1 >= bytes.len() || bytes[i + 1] != b']' {
+            return false;
+        }
+        i += 2;
+    }
+    i == bytes.len()
+}
+
 pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let mut orm_crate: Path = syn::parse_quote!(::syathir::orm);
     let mut table_override: Option<String> = None;
@@ -204,7 +246,10 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
             continue;
         };
         let raw_ident = ident.to_string();
-        let mut col_name = raw_ident.strip_prefix("r#").unwrap_or(&raw_ident).to_string();
+        let mut col_name = raw_ident
+            .strip_prefix("r#")
+            .unwrap_or(&raw_ident)
+            .to_string();
         let mut cast_type: Option<String> = None;
         let mut scope_name: Option<String> = None;
         let mut is_pk = false;
@@ -214,6 +259,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
         let mut skip_insert = false;
         let mut skip_update = false;
 
+        let mut infer_scope = false;
         for attr in &field.attrs {
             if attr.path().is_ident("pk") {
                 is_pk = true;
@@ -229,22 +275,38 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 }
             } else if attr.path().is_ident("col") {
                 let lit: LitStr = attr.parse_args()?;
-                col_name = lit.value();
+                let raw_col = lit.value();
+                if raw_col.is_empty()
+                    || !raw_col
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    return Err(syn::Error::new_spanned(
+                        &lit,
+                        "#[col(...)] must contain a valid SQL column identifier (ASCII alphanumeric and `_`)",
+                    ));
+                }
+                col_name = raw_col;
             } else if attr.path().is_ident("cast") {
                 let lit: LitStr = attr.parse_args()?;
-                cast_type = Some(lit.value());
+                let raw_cast = lit.value();
+                if !is_valid_sql_cast_type(&raw_cast) {
+                    return Err(syn::Error::new_spanned(
+                        &lit,
+                        "#[cast(...)] must match ^[A-Za-z_][A-Za-z0-9_]*(\\([0-9]+(,[0-9]+)?\\))?(\\[\\])?$",
+                    ));
+                }
+                cast_type = Some(raw_cast);
             } else if attr.path().is_ident("tenant") {
                 scope_name = Some("tenant".to_string());
+                infer_scope = false;
             } else if attr.path().is_ident("scope") {
                 if matches!(attr.meta, syn::Meta::Path(_)) {
-                    let inferred = col_name
-                        .strip_suffix("_id")
-                        .unwrap_or(col_name.as_str())
-                        .to_string();
-                    scope_name = Some(inferred);
+                    infer_scope = true;
                 } else {
                     let lit: LitStr = attr.parse_args()?;
                     scope_name = Some(lit.value());
+                    infer_scope = false;
                 }
             } else if attr.path().is_ident("version") {
                 is_version = true;
@@ -255,6 +317,13 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
             } else if attr.path().is_ident("skip_update") {
                 skip_update = true;
             }
+        }
+        if infer_scope && scope_name.is_none() {
+            let inferred = col_name
+                .strip_suffix("_id")
+                .unwrap_or(col_name.as_str())
+                .to_string();
+            scope_name = Some(inferred);
         }
 
         if is_version {
@@ -368,7 +437,9 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 match &f.cast_type {
                     Some(ty) => {
                         let pg_expr = format!("{col}::{ty} AS {col}");
-                        let ansi_ty = if ty.eq_ignore_ascii_case("text") || ty.eq_ignore_ascii_case("varchar") {
+                        let ansi_ty = if ty.eq_ignore_ascii_case("text")
+                            || ty.eq_ignore_ascii_case("varchar")
+                        {
                             "CHAR"
                         } else {
                             ty.as_str()
@@ -389,7 +460,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
             .collect();
         quote! {
             fn select_cols_for_backend(backend: #orm_crate::Backend) -> ::std::vec::Vec<&'static str> {
-                vec![#(#arms),*]
+                ::std::vec![#(#arms),*]
             }
         }
     } else {
@@ -616,7 +687,10 @@ pub(crate) fn expand_from_row(input: &DeriveInput) -> syn::Result<TokenStream2> 
             continue;
         };
         let raw_ident = ident.to_string();
-        let mut col_name = raw_ident.strip_prefix("r#").unwrap_or(&raw_ident).to_string();
+        let mut col_name = raw_ident
+            .strip_prefix("r#")
+            .unwrap_or(&raw_ident)
+            .to_string();
         let mut skip = false;
         for attr in &field.attrs {
             if attr.path().is_ident("col") {
@@ -662,7 +736,9 @@ pub(crate) fn expand_from_query_result(input: &DeriveInput) -> syn::Result<Token
                     orm_crate = syn::parse_str::<Path>(&s.value())?;
                     Ok(())
                 } else {
-                    Err(meta.error("unsupported #[from_query_result(...)] attribute; expected `crate_path`"))
+                    Err(meta.error(
+                        "unsupported #[from_query_result(...)] attribute; expected `crate_path`",
+                    ))
                 }
             })?;
         }
@@ -687,7 +763,7 @@ pub(crate) fn expand_from_query_result(input: &DeriveInput) -> syn::Result<Token
         let Some(ident) = &field.ident else {
             continue;
         };
-        let col = ident.to_string();
+        let col = ident.to_string().trim_start_matches("r#").to_string();
         assigns.push(quote! {
             #ident: res.try_get(pre, #col)?
         });

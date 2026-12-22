@@ -10,7 +10,10 @@ use crate::schema::ir::{ResolvedType, Schema};
 
 fn field_input_type(ty: &ResolvedType) -> &'static str {
     match ty {
-        ResolvedType::Int | ResolvedType::BigInt | ResolvedType::Decimal(_) | ResolvedType::Double => "number",
+        ResolvedType::Int
+        | ResolvedType::BigInt
+        | ResolvedType::Decimal(_)
+        | ResolvedType::Double => "number",
         ResolvedType::Boolean => "checkbox",
         ResolvedType::DateTime => "datetime-local",
         ResolvedType::Text | ResolvedType::Json => "textarea",

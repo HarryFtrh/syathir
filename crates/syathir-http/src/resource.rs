@@ -227,7 +227,9 @@ mod tests {
 
         let obj = ResourceObject::new()
             .when_with(true, "computed", || 42)
-            .when_with(false, "skipped", || -> i32 { panic!("should not be called") })
+            .when_with(false, "skipped", || -> i32 {
+                panic!("should not be called")
+            })
             .when_not(false, "not_flag", "included")
             .when_not(true, "not_flag_skip", "excluded")
             .when_loaded(true, "posts", || vec!["post1", "post2"])
@@ -292,9 +294,7 @@ mod tests {
             .unwrap()
             .try_put("version", 1)
             .unwrap();
-        let obj2 = ResourceObject::new()
-            .try_put("framework", true)
-            .unwrap();
+        let obj2 = ResourceObject::new().try_put("framework", true).unwrap();
 
         let merged = obj1.merge(obj2).into_value();
         assert_eq!(merged["name"], "Syathir");
@@ -304,14 +304,12 @@ mod tests {
 
     #[test]
     fn test_resource_paginate_response_shape() {
-        let users = vec![
-            User {
-                id: 10,
-                email: "charlie@example.com".into(),
-                secret: "s3".into(),
-                admin: false,
-            },
-        ];
+        let users = vec![User {
+            id: 10,
+            email: "charlie@example.com".into(),
+            secret: "s3".into(),
+            admin: false,
+        }];
         let meta = PaginationMeta::new(1, 10, 1);
         let paginated = UserResource::paginated(&users, meta);
         assert!(paginated.get("data").is_some());

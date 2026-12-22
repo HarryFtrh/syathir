@@ -133,7 +133,6 @@ pub struct ForeignKeyRef {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Attribute {
-
     Primary,
     Autoincrement,
     Unique,

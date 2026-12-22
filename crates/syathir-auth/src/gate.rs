@@ -30,7 +30,7 @@ pub type BeforeHook = Arc<dyn Fn(Option<&User>, &str) -> Option<bool> + Send + S
 #[derive(Clone, Default)]
 pub struct Gate {
     abilities: Arc<RwLock<HashMap<String, Ability>>>,
-    before_hook: Arc<RwLock<Option<BeforeHook>>>,
+    before_hooks: Arc<RwLock<Vec<BeforeHook>>>,
 }
 
 impl Gate {
@@ -39,7 +39,10 @@ impl Gate {
     }
 
     pub fn before(&self, hook: BeforeHook) {
-        *self.before_hook.write().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+        self.before_hooks
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(hook);
     }
 
     pub fn define(&self, ability: impl Into<String>, check: Ability) {
@@ -50,13 +53,12 @@ impl Gate {
     }
 
     pub fn allows(&self, ability: &str, user: Option<&User>) -> bool {
-
-        let hook = self
-            .before_hook
+        let hooks = self
+            .before_hooks
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        if let Some(hook) = hook {
+        for hook in hooks {
             if let Some(granted) = hook(user, ability) {
                 return granted;
             }
@@ -78,6 +80,8 @@ impl Gate {
     pub fn authorize(&self, ability: &str, user: Option<&User>) -> Result<()> {
         if self.allows(ability, user) {
             Ok(())
+        } else if user.is_some() {
+            Err(SyathirError::Forbidden)
         } else {
             Err(SyathirError::Unauthorized)
         }
@@ -109,5 +113,51 @@ pub trait Policy<T: Send + Sync>: Send + Sync {
     async fn delete(&self, user: Option<&User>, resource: &T) -> bool {
         let _ = (user, resource);
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::user::Authorizable;
+
+    #[test]
+    fn before_hooks_append_and_evaluate_in_order() {
+        let gate = Gate::new();
+        gate.before(Arc::new(|user, ability| {
+            if ability == "blocked" {
+                return Some(false);
+            }
+            user.filter(|u| u.has_role("root")).map(|_| true)
+        }));
+        gate.before(Arc::new(|user, ability| {
+            if ability == "audit.read" {
+                return user.map(|u| u.has_role("auditor"));
+            }
+            None
+        }));
+
+        let root = User::new(1, "root@example.com", "Root").with_role("root");
+        let auditor = User::new(2, "aud@example.com", "Auditor").with_role("auditor");
+
+        assert!(gate.allows("anything", Some(&root)));
+        assert!(gate.allows("audit.read", Some(&auditor)));
+        assert!(!gate.allows("blocked", Some(&root)));
+        assert!(!gate.allows("other", Some(&auditor)));
+    }
+
+    #[test]
+    fn authorize_returns_forbidden_for_authenticated_and_unauthorized_for_guest() {
+        let gate = Gate::new();
+        let user = User::new(1, "u@example.com", "User");
+
+        assert!(matches!(
+            gate.authorize("admin.panel", Some(&user)),
+            Err(SyathirError::Forbidden)
+        ));
+        assert!(matches!(
+            gate.authorize("admin.panel", None),
+            Err(SyathirError::Unauthorized)
+        ));
     }
 }

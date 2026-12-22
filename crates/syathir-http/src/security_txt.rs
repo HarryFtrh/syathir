@@ -5,7 +5,6 @@ use axum::Router;
 
 #[derive(Debug, Clone)]
 pub struct SecurityTxtConfig {
-
     pub contacts: Vec<String>,
 
     pub expires: String,
@@ -24,7 +23,6 @@ pub struct SecurityTxtConfig {
 }
 
 impl SecurityTxtConfig {
-
     pub fn new(contact: impl Into<String>, expires: impl Into<String>) -> Self {
         Self {
             contacts: vec![contact.into()],

@@ -68,7 +68,6 @@ pub trait Job: Send + Sync {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct QueueStats {
-
     pub pending: u64,
 
     pub in_flight: u64,

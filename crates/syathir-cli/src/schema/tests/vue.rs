@@ -194,3 +194,47 @@ fn test_modular_domain_driven_generation() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_vue_excludes_sensitive_fields_from_types_and_views() {
+    let input = r#"
+model Account {
+    id
+    email string(120)
+    password_hash string(255)
+    secret string(255)
+    role string(32)
+    is_admin bool @default(false)
+    permissions text?
+}
+"#;
+    let ast = parse_str(input).unwrap();
+    let schema = validate_schema(&ast).unwrap();
+    let account = &schema.models[0];
+    let mgr = StubManager::new(".", None);
+
+    let ts = generate_ts_types(account, &schema.enums, &mgr);
+    let index_vue = generate_vue_index(account, &mgr);
+    let show_vue = generate_vue_show(account, &mgr);
+    let form_vue = generate_vue_form(account, &schema.enums, &mgr);
+
+    for out in [&ts, &index_vue, &show_vue, &form_vue] {
+        assert!(!out.contains("password_hash"));
+        assert!(!out.contains("secret"));
+    }
+    assert!(!form_vue.contains("id=\"role\""));
+    assert!(!form_vue.contains("id=\"is_admin\""));
+    assert!(!form_vue.contains("id=\"permissions\""));
+    let (_, create_part) = ts
+        .split_once("export interface CreateAccountInput {")
+        .unwrap();
+    let (create_body, update_body) = create_part
+        .split_once("export interface UpdateAccountInput {")
+        .unwrap();
+    for body in [create_body, update_body] {
+        assert!(body.contains("email"));
+        assert!(!body.contains("role"));
+        assert!(!body.contains("is_admin"));
+        assert!(!body.contains("permissions"));
+    }
+}

@@ -67,7 +67,8 @@ fn test_rust_code_generation() {
     assert!(ctrl_code.contains("db: Db,"));
     assert!(ctrl_code.contains("Query(pagination): Query<PaginationParams>"));
     assert!(ctrl_code.contains("PathId(id): PathId"));
-    assert!(ctrl_code.contains("ProductRepository::paginate(&db, pagination.page, pagination.per_page)"));
+    assert!(ctrl_code
+        .contains("ProductRepository::paginate(&db, pagination.page, pagination.per_page)"));
     assert!(!ctrl_code.contains("INSERT INTO"));
     assert!(!ctrl_code.contains("SELECT "));
     assert!(!ctrl_code.contains("Statement::from_sql"));
@@ -77,7 +78,10 @@ fn test_rust_code_generation() {
     assert!(ctrl_code.contains("pub fn router<S>() -> Router<S>"));
 
     assert!(ctrl_code.contains(r#""/{id}""#));
-    assert!(!ctrl_code.contains(r#""/:"#), "generated controller uses axum<0.8 `/:param` syntax");
+    assert!(
+        !ctrl_code.contains(r#""/:"#),
+        "generated controller uses axum<0.8 `/:param` syntax"
+    );
 
     let mod_code = generate_module_rs(model, &mgr);
     assert!(mod_code.contains("pub struct ProductModule;"));

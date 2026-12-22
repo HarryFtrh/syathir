@@ -140,7 +140,6 @@ impl AbacRule {
 }
 
 impl RbacPolicy {
-
     pub fn new<I, S>(super_roles: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -258,7 +257,9 @@ impl RbacPolicy {
         for req in requested_permissions {
             let req_str = req.as_ref().trim();
             if !self.allows(actor_role, actor_permissions, req_str) {
-                return Err("Privilege escalation blocked: cannot grant a permission you do not hold");
+                return Err(
+                    "Privilege escalation blocked: cannot grant a permission you do not hold",
+                );
             }
             // Prevent stripping an explicit `!deny` restriction via a broader wildcard grant
             // (e.g. actor has `["orders:*", "!orders:delete"]` and tries to grant `"orders:*"`).
@@ -266,7 +267,9 @@ impl RbacPolicy {
                 for ap in actor_permissions {
                     if let Some(denied) = ap.as_ref().trim().strip_prefix('!') {
                         let d = denied.trim();
-                        if !d.is_empty() && (permission_matches(req_str, d) || permission_matches(d, req_str)) {
+                        if !d.is_empty()
+                            && (permission_matches(req_str, d) || permission_matches(d, req_str))
+                        {
                             return Err("Privilege escalation blocked: cannot grant a wildcard covering a denied permission");
                         }
                     }
@@ -283,7 +286,11 @@ impl RbacPolicy {
         role_code: &str,
         granted_permissions: &[S],
     ) -> Vec<CaslRule> {
-        self.export_casl_rules_with(role_code, granted_permissions, &CaslMappingConfig::default())
+        self.export_casl_rules_with(
+            role_code,
+            granted_permissions,
+            &CaslMappingConfig::default(),
+        )
     }
 
     /// Export CASL-compatible `{ action, subject }` rules with custom prefix/action mappings.
@@ -311,8 +318,16 @@ impl RbacPolicy {
                         });
                     } else if let Some((subj, act)) = p.split_once(':') {
                         rules.push(CaslRule {
-                            action: if act == "*" { cfg.super_action.clone() } else { act.to_string() },
-                            subject: if subj == "*" { cfg.super_subject.clone() } else { subj.to_string() },
+                            action: if act == "*" {
+                                cfg.super_action.clone()
+                            } else {
+                                act.to_string()
+                            },
+                            subject: if subj == "*" {
+                                cfg.super_subject.clone()
+                            } else {
+                                subj.to_string()
+                            },
                             inverted: true,
                         });
                     }
@@ -335,7 +350,11 @@ impl RbacPolicy {
                 });
                 continue;
             }
-            if let Some(subject) = cfg.read_prefixes.iter().find_map(|pfx| p.strip_prefix(pfx.as_str())) {
+            if let Some(subject) = cfg
+                .read_prefixes
+                .iter()
+                .find_map(|pfx| p.strip_prefix(pfx.as_str()))
+            {
                 if !subject.is_empty() {
                     rules.push(CaslRule {
                         action: cfg.read_action.clone(),
@@ -446,6 +465,8 @@ impl RbacRegistry {
         role_code: &str,
         granted_permissions: &[S],
     ) -> bool {
+        let normalized = normalize_rbac_path(path);
+        let path = normalized.as_str();
         let Some(rule) = self.rules.iter().find(|r| {
             let pfx = r.path_prefix.as_str();
             if pfx == "/" {
@@ -454,16 +475,21 @@ impl RbacRegistry {
                 path.starts_with(pfx)
             } else {
                 path == pfx
-                    || (path.starts_with(pfx)
-                        && path.as_bytes().get(pfx.len()) == Some(&b'/'))
+                    || (path.starts_with(pfx) && path.as_bytes().get(pfx.len()) == Some(&b'/'))
             }
         }) else {
             if policy.is_super_role(role_code) {
-                return !granted_permissions.iter().any(|p| p.as_ref().trim() == "!*");
+                return !granted_permissions
+                    .iter()
+                    .any(|p| p.as_ref().trim() == "!*");
             }
             return false;
         };
-        let required = if is_read { &rule.read_any } else { &rule.write_any };
+        let required = if is_read {
+            &rule.read_any
+        } else {
+            &rule.write_any
+        };
         if required.is_empty() {
             return false;
         }
@@ -471,6 +497,58 @@ impl RbacRegistry {
             .iter()
             .any(|req| policy.allows(role_code, granted_permissions, req))
     }
+}
+
+fn decode_percent_once(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
+fn normalize_rbac_path(raw: &str) -> String {
+    let mut decoded = raw.to_string();
+    for _ in 0..3 {
+        let next = decode_percent_once(&decoded);
+        if next == decoded {
+            break;
+        }
+        decoded = next;
+    }
+    let replaced = decoded.replace('\\', "/");
+    let has_trailing_slash = replaced.ends_with('/');
+    let mut segments: Vec<&str> = Vec::new();
+    for seg in replaced.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            other => segments.push(other),
+        }
+    }
+    if segments.is_empty() {
+        return "/".to_string();
+    }
+    let mut out = String::from("/");
+    out.push_str(&segments.join("/"));
+    if has_trailing_slash && !out.ends_with('/') {
+        out.push('/');
+    }
+    out
 }
 
 #[cfg(feature = "database")]
@@ -482,7 +560,6 @@ pub struct EffectivePermissions {
     pub roles: Vec<String>,
     pub permissions: Vec<String>,
 }
-
 
 #[cfg(feature = "database")]
 mod seeder;

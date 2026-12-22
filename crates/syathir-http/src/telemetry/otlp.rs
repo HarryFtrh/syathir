@@ -15,9 +15,8 @@ use tracing_subscriber::layer::Context;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::Layer;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OtlpConfig {
-
     pub endpoint: String,
 
     pub service_name: String,
@@ -37,6 +36,65 @@ pub struct OtlpConfig {
     pub channel_capacity: usize,
 }
 
+impl fmt::Debug for OtlpConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_headers: HashMap<&str, &str> = self
+            .headers
+            .keys()
+            .map(|k| (k.as_str(), "[REDACTED]"))
+            .collect();
+        f.debug_struct("OtlpConfig")
+            .field("endpoint", &self.endpoint)
+            .field("service_name", &self.service_name)
+            .field("service_version", &self.service_version)
+            .field("environment", &self.environment)
+            .field("headers", &redacted_headers)
+            .field("max_batch_size", &self.max_batch_size)
+            .field("flush_interval", &self.flush_interval)
+            .field("timeout", &self.timeout)
+            .field("channel_capacity", &self.channel_capacity)
+            .finish()
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn parse_otlp_headers(raw: &str) -> HashMap<String, String> {
+    let mut headers = HashMap::new();
+    for entry in raw.split(',') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        if let Some((raw_k, raw_v)) = entry.split_once('=') {
+            let key = percent_decode(raw_k.trim()).trim().to_string();
+            let value = percent_decode(raw_v.trim()).trim().to_string();
+            if !key.is_empty() {
+                headers.insert(key, value);
+            }
+        }
+    }
+    headers
+}
+
 impl Default for OtlpConfig {
     fn default() -> Self {
         Self {
@@ -54,7 +112,6 @@ impl Default for OtlpConfig {
 }
 
 impl OtlpConfig {
-
     pub fn new(endpoint: impl Into<String>, service_name: impl Into<String>) -> Self {
         let raw_endpoint = endpoint.into();
         let normalized = if raw_endpoint.ends_with("/v1/traces") {
@@ -77,16 +134,15 @@ impl OtlpConfig {
             .or_else(|_| std::env::var("APP_NAME"))
             .unwrap_or_else(|_| "syathir-app".to_string());
         let env = syathir_core::env_or("APP_ENV", "local");
-        let timeout_ms = syathir_core::env_parse("OTEL_EXPORTER_OTLP_TIMEOUT", 10_000u64)
-            .unwrap_or(10_000);
+        let timeout_ms =
+            syathir_core::env_parse("OTEL_EXPORTER_OTLP_TIMEOUT", 10_000u64).unwrap_or(10_000);
         let batch_size = syathir_core::env_parse("OTEL_EXPORTER_OTLP_BATCH_SIZE", 64usize)
             .unwrap_or(64)
             .max(1);
         let flush_ms = syathir_core::env_parse("OTEL_EXPORTER_OTLP_FLUSH_INTERVAL_MS", 5_000u64)
             .unwrap_or(5_000)
             .max(100);
-        let capacity = syathir_core::env_parse("OTEL_CHANNEL_CAPACITY", 2048usize)
-            .unwrap_or(2048);
+        let capacity = syathir_core::env_parse("OTEL_CHANNEL_CAPACITY", 2048usize).unwrap_or(2048);
 
         let mut cfg = Self::new(endpoint, service_name)
             .with_environment(env)
@@ -94,6 +150,12 @@ impl OtlpConfig {
             .with_channel_capacity(capacity);
         cfg.max_batch_size = batch_size;
         cfg.flush_interval = Duration::from_millis(flush_ms);
+        if let Ok(raw) = std::env::var("OTEL_EXPORTER_OTLP_HEADERS") {
+            cfg.headers.extend(parse_otlp_headers(&raw));
+        }
+        if let Ok(raw) = std::env::var("OTEL_EXPORTER_OTLP_TRACES_HEADERS") {
+            cfg.headers.extend(parse_otlp_headers(&raw));
+        }
         Some(cfg)
     }
 
@@ -135,7 +197,6 @@ impl OtlpConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OtlpSpanData {
-
     pub trace_id: String,
 
     pub span_id: String,
@@ -283,31 +344,37 @@ impl Visit for SpanFieldVisitor<'_> {
         {
             self.trace_id_override = Some(value.to_ascii_lowercase());
         }
-        if field.name() == "error" || (field.name() == "otel.status_code" && value.eq_ignore_ascii_case("ERROR")) {
+        if field.name() == "error"
+            || (field.name() == "otel.status_code" && value.eq_ignore_ascii_case("ERROR"))
+        {
             *self.is_error = true;
         }
-        self.attributes.insert(field.name().to_string(), value.to_string());
+        self.attributes
+            .insert(field.name().to_string(), value.to_string());
     }
 
     fn record_bool(&mut self, field: &Field, value: bool) {
         if field.name() == "error" && value {
             *self.is_error = true;
         }
-        self.attributes.insert(field.name().to_string(), value.to_string());
+        self.attributes
+            .insert(field.name().to_string(), value.to_string());
     }
 
     fn record_i64(&mut self, field: &Field, value: i64) {
         if field.name() == "http.status_code" && value >= 500 {
             *self.is_error = true;
         }
-        self.attributes.insert(field.name().to_string(), value.to_string());
+        self.attributes
+            .insert(field.name().to_string(), value.to_string());
     }
 
     fn record_u64(&mut self, field: &Field, value: u64) {
         if field.name() == "http.status_code" && value >= 500 {
             *self.is_error = true;
         }
-        self.attributes.insert(field.name().to_string(), value.to_string());
+        self.attributes
+            .insert(field.name().to_string(), value.to_string());
     }
 
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
@@ -342,23 +409,39 @@ fn generate_span_id_hex(id: &Id) -> String {
 pub struct OtlpLayer {
     #[cfg(feature = "otlp")]
     sender: Option<tokio::sync::mpsc::Sender<OtlpSpanData>>,
+    #[cfg(feature = "otlp")]
+    flush_tx: Option<tokio::sync::mpsc::Sender<tokio::sync::oneshot::Sender<usize>>>,
     buffer: Option<OtlpSpanBuffer>,
 }
 
 impl OtlpLayer {
-
     pub fn with_buffer(buffer: OtlpSpanBuffer) -> Self {
         Self {
             #[cfg(feature = "otlp")]
             sender: None,
+            #[cfg(feature = "otlp")]
+            flush_tx: None,
             buffer: Some(buffer),
         }
+    }
+
+    pub async fn flush_now(&self) -> usize {
+        #[cfg(feature = "otlp")]
+        if let Some(flush_tx) = &self.flush_tx {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if flush_tx.send(tx).await.is_ok() {
+                if let Ok(Ok(count)) = tokio::time::timeout(Duration::from_secs(10), rx).await {
+                    return count;
+                }
+            }
+        }
+        0
     }
 
     #[cfg(feature = "otlp")]
     pub fn spawn_exporter(config: OtlpConfig) -> (Self, OtlpExporterHandle) {
         let (tx, mut rx) = mpsc::channel::<OtlpSpanData>(config.channel_capacity.max(64));
-        let (flush_tx, mut flush_rx) = mpsc::channel::<tokio::sync::oneshot::Sender<()>>(8);
+        let (flush_tx, mut flush_rx) = mpsc::channel::<tokio::sync::oneshot::Sender<usize>>(8);
 
         let client = reqwest::Client::builder()
             .timeout(config.timeout.max(Duration::from_millis(100)))
@@ -367,7 +450,8 @@ impl OtlpLayer {
 
         tokio::spawn(async move {
             let mut batch = Vec::with_capacity(config.max_batch_size);
-            let mut ticker = tokio::time::interval(config.flush_interval.max(Duration::from_millis(100)));
+            let mut ticker =
+                tokio::time::interval(config.flush_interval.max(Duration::from_millis(100)));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
             loop {
@@ -397,10 +481,11 @@ impl OtlpLayer {
                         while let Ok(span) = rx.try_recv() {
                             batch.push(span);
                         }
+                        let flushed = batch.len();
                         if !batch.is_empty() {
                             send_otlp_batch(&client, &config, &mut batch).await;
                         }
-                        let _ = ack.send(());
+                        let _ = ack.send(flushed);
                     }
                 }
             }
@@ -409,6 +494,7 @@ impl OtlpLayer {
         (
             Self {
                 sender: Some(tx),
+                flush_tx: Some(flush_tx.clone()),
                 buffer: None,
             },
             OtlpExporterHandle { flush_tx },
@@ -417,19 +503,28 @@ impl OtlpLayer {
 }
 
 #[cfg(feature = "otlp")]
+pub type OtlpFlushHandle = OtlpExporterHandle;
+
+#[cfg(feature = "otlp")]
 #[derive(Clone)]
 pub struct OtlpExporterHandle {
-    flush_tx: mpsc::Sender<tokio::sync::oneshot::Sender<()>>,
+    flush_tx: mpsc::Sender<tokio::sync::oneshot::Sender<usize>>,
 }
 
 #[cfg(feature = "otlp")]
 impl OtlpExporterHandle {
-
     pub async fn flush(&self) {
+        let _ = self.flush_now().await;
+    }
+
+    pub async fn flush_now(&self) -> usize {
         let (tx, rx) = tokio::sync::oneshot::channel();
         if self.flush_tx.send(tx).await.is_ok() {
-            let _ = tokio::time::timeout(Duration::from_secs(10), rx).await;
+            if let Ok(Ok(count)) = tokio::time::timeout(Duration::from_secs(10), rx).await {
+                return count;
+            }
         }
+        0
     }
 }
 
@@ -475,7 +570,6 @@ where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
     fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
-
         let target = attrs.metadata().target();
         if target.starts_with("reqwest")
             || target.starts_with("hyper")
@@ -589,7 +683,8 @@ mod tests {
     #[test]
     fn test_otlp_layer_captures_parent_child_spans_and_builds_valid_otlp_json() {
         let buffer = OtlpSpanBuffer::new();
-        let subscriber = tracing_subscriber::registry().with(OtlpLayer::with_buffer(buffer.clone()));
+        let subscriber =
+            tracing_subscriber::registry().with(OtlpLayer::with_buffer(buffer.clone()));
 
         tracing::subscriber::with_default(subscriber, || {
             let root = tracing::info_span!(
@@ -621,7 +716,10 @@ mod tests {
             child_span.parent_span_id.as_deref(),
             Some(root_span.span_id.as_str())
         );
-        assert_eq!(root_span.attributes.get("http.method").map(String::as_str), Some("POST"));
+        assert_eq!(
+            root_span.attributes.get("http.method").map(String::as_str),
+            Some("POST")
+        );
         assert!(!root_span.is_error);
 
         let cfg = OtlpConfig::new("http://collector:4318", "checkout-api")
@@ -641,5 +739,16 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[test]
+    fn test_parse_otlp_headers() {
+        let parsed = parse_otlp_headers("Authorization=Bearer%20tok123, x-tenant = acme%2B1 ,");
+        assert_eq!(
+            parsed.get("Authorization").map(String::as_str),
+            Some("Bearer tok123")
+        );
+        assert_eq!(parsed.get("x-tenant").map(String::as_str), Some("acme+1"));
+        assert_eq!(parsed.len(), 2);
     }
 }

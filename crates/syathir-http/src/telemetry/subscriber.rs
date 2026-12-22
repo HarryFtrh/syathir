@@ -1,7 +1,9 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use chrono::Utc;
 use tracing_subscriber::fmt::MakeWriter;
@@ -13,7 +15,6 @@ use crate::telemetry::otlp::{OtlpConfig, OtlpLayer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogFormat {
-
     Pretty,
 
     Json,
@@ -23,7 +24,6 @@ pub enum LogFormat {
 
 #[derive(Debug, Clone)]
 pub struct TelemetryConfig {
-
     pub format: LogFormat,
 
     pub default_filter: String,
@@ -70,7 +70,6 @@ impl Default for TelemetryConfig {
 }
 
 impl TelemetryConfig {
-
     pub fn production() -> Self {
         Self {
             format: LogFormat::Json,
@@ -93,7 +92,8 @@ impl TelemetryConfig {
 
     pub fn from_env() -> Self {
         let is_prod = syathir_core::is_production_like();
-        let format_str = syathir_core::env_or("LOG_FORMAT", if is_prod { "json" } else { "pretty" });
+        let format_str =
+            syathir_core::env_or("LOG_FORMAT", if is_prod { "json" } else { "pretty" });
         let format = match format_str.trim().to_ascii_lowercase().as_str() {
             "json" => LogFormat::Json,
             "compact" => LogFormat::Compact,
@@ -112,7 +112,11 @@ impl TelemetryConfig {
     pub fn from_app_config(cfg: &syathir_core::AppConfig) -> Self {
         let format_str = syathir_core::env_or(
             "LOG_FORMAT",
-            if cfg.server.env.is_production() { "json" } else { "pretty" },
+            if cfg.server.env.is_production() {
+                "json"
+            } else {
+                "pretty"
+            },
         );
         let format = match format_str.trim().to_ascii_lowercase().as_str() {
             "json" => LogFormat::Json,
@@ -144,6 +148,41 @@ impl TelemetryConfig {
     }
 }
 
+const LOG_WRITER_CHANNEL_CAPACITY: usize = 4096;
+
+static DROPPED_LOG_EVENTS: AtomicU64 = AtomicU64::new(0);
+
+/// Returns the cumulative number of file-log writes dropped due to channel backpressure.
+pub fn dropped_log_events() -> u64 {
+    DROPPED_LOG_EVENTS.load(Ordering::Relaxed)
+}
+
+#[cfg(feature = "otlp")]
+static OTLP_EXPORTER_HANDLE: std::sync::OnceLock<crate::telemetry::otlp::OtlpExporterHandle> =
+    std::sync::OnceLock::new();
+
+/// Returns the active global [`crate::telemetry::otlp::OtlpExporterHandle`] registered by
+/// [`init_subscriber`], if OTLP export was started.
+#[cfg(feature = "otlp")]
+pub fn otlp_handle() -> Option<crate::telemetry::otlp::OtlpExporterHandle> {
+    OTLP_EXPORTER_HANDLE.get().cloned()
+}
+
+/// Flushes any buffered OTLP spans registered by [`init_subscriber`], returning the number of
+/// spans flushed (or `0` if OTLP is not active).
+#[cfg(feature = "otlp")]
+pub async fn flush_otlp() -> usize {
+    match OTLP_EXPORTER_HANDLE.get() {
+        Some(handle) => handle.flush_now().await,
+        None => 0,
+    }
+}
+
+enum LogWriterMsg {
+    Bytes(Vec<u8>),
+    Flush(mpsc::SyncSender<()>),
+}
+
 struct DailyFileState {
     date_tag: String,
     file: Option<File>,
@@ -151,21 +190,18 @@ struct DailyFileState {
 
 #[derive(Clone)]
 struct DailyFileMakeWriter {
-    base_path: PathBuf,
-    rotate_daily: bool,
-    state: Arc<Mutex<DailyFileState>>,
+    tx: mpsc::SyncSender<LogWriterMsg>,
 }
 
 impl DailyFileMakeWriter {
     fn new(base_path: PathBuf, rotate_daily: bool) -> Self {
-        Self {
-            base_path,
-            rotate_daily,
-            state: Arc::new(Mutex::new(DailyFileState {
-                date_tag: String::new(),
-                file: None,
-            })),
-        }
+        let (tx, rx) = mpsc::sync_channel::<LogWriterMsg>(LOG_WRITER_CHANNEL_CAPACITY);
+        let _ = std::thread::Builder::new()
+            .name("syathir-log-writer".to_string())
+            .spawn(move || {
+                Self::writer_loop(base_path, rotate_daily, rx);
+            });
+        Self { tx }
     }
 
     fn resolve_path(base: &Path, rotate_daily: bool, date_tag: &str) -> PathBuf {
@@ -184,15 +220,14 @@ impl DailyFileMakeWriter {
         }
     }
 
-    fn write_bytes(&self, buf: &[u8]) -> io::Result<usize> {
-        let today = if self.rotate_daily {
+    fn ensure_open(base_path: &Path, rotate_daily: bool, state: &mut DailyFileState) {
+        let today = if rotate_daily {
             Utc::now().format("%Y-%m-%d").to_string()
         } else {
             String::new()
         };
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.file.is_none() || (self.rotate_daily && guard.date_tag != today) {
-            let target = Self::resolve_path(&self.base_path, self.rotate_daily, &today);
+        if state.file.is_none() || (rotate_daily && state.date_tag != today) {
+            let target = Self::resolve_path(base_path, rotate_daily, &today);
             if let Some(parent) = target.parent() {
                 if !parent.as_os_str().is_empty() {
                     let _ = fs::create_dir_all(parent);
@@ -205,20 +240,53 @@ impl DailyFileMakeWriter {
                 use std::os::unix::fs::OpenOptionsExt;
                 opts.mode(0o600);
             }
-            guard.file = opts.open(&target).ok();
-            guard.date_tag = today;
-        }
-        if let Some(ref mut f) = guard.file {
-            f.write(buf)
-        } else {
-            Ok(buf.len())
+            state.file = opts.open(&target).ok();
+            state.date_tag = today;
         }
     }
 
+    fn writer_loop(base_path: PathBuf, rotate_daily: bool, rx: mpsc::Receiver<LogWriterMsg>) {
+        let mut state = DailyFileState {
+            date_tag: String::new(),
+            file: None,
+        };
+        while let Ok(msg) = rx.recv() {
+            match msg {
+                LogWriterMsg::Bytes(buf) => {
+                    Self::ensure_open(&base_path, rotate_daily, &mut state);
+                    if let Some(ref mut f) = state.file {
+                        let _ = f.write_all(&buf);
+                    }
+                }
+                LogWriterMsg::Flush(ack) => {
+                    if let Some(ref mut f) = state.file {
+                        let _ = f.flush();
+                    }
+                    let _ = ack.try_send(());
+                }
+            }
+        }
+        if let Some(ref mut f) = state.file {
+            let _ = f.flush();
+        }
+    }
+
+    fn write_bytes(&self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        // Non-blocking send so logging never stalls Tokio worker threads or deadlocks
+        // under backpressure; excess events are dropped if the bounded queue is full.
+        if self.tx.try_send(LogWriterMsg::Bytes(buf.to_vec())).is_err() {
+            DROPPED_LOG_EVENTS.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(buf.len())
+    }
+
     fn flush_file(&self) -> io::Result<()> {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(ref mut f) = guard.file {
-            f.flush()?;
+        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+        if self.tx.try_send(LogWriterMsg::Flush(ack_tx)).is_ok() {
+            let _ = ack_rx.recv_timeout(Duration::from_secs(2));
         }
         Ok(())
     }
@@ -255,9 +323,15 @@ pub fn init_subscriber(config: TelemetryConfig) -> bool {
     #[cfg(feature = "otlp")]
     let otlp_layer = config.otlp.and_then(|otlp_cfg| {
         if tokio::runtime::Handle::try_current().is_ok() {
-            let (layer, _handle) = OtlpLayer::spawn_exporter(otlp_cfg);
+            let (layer, handle) = OtlpLayer::spawn_exporter(otlp_cfg);
+            let _ = OTLP_EXPORTER_HANDLE.set(handle);
             Some(layer)
         } else {
+            eprintln!(
+                "syathir-http: OTLP exporter is configured (endpoint={}), \
+                 but no active Tokio runtime was found; call init_subscriber inside an async runtime.",
+                otlp_cfg.endpoint
+            );
             None
         }
     });

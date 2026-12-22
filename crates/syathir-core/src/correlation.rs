@@ -25,7 +25,10 @@ where
     F: std::future::Future<Output = T>,
 {
     CURRENT_CORRELATION
-        .scope(RefCell::new(ctx), CURRENT_SQL_LOG.scope(RefCell::new(Vec::new()), fut))
+        .scope(
+            RefCell::new(ctx),
+            CURRENT_SQL_LOG.scope(RefCell::new(Vec::new()), fut),
+        )
         .await
 }
 
@@ -80,7 +83,9 @@ static SQL_OBSERVERS: OnceLock<RwLock<Vec<SqlObserver>>> = OnceLock::new();
 
 pub fn register_sql_observer(observer: SqlObserver) {
     let lock = SQL_OBSERVERS.get_or_init(|| RwLock::new(Vec::new()));
-    lock.write().unwrap_or_else(|e| e.into_inner()).push(observer);
+    lock.write()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(observer);
 }
 
 pub fn notify_sql_observers(obs: &SqlObservation) {

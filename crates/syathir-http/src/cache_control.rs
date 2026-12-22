@@ -22,7 +22,6 @@ pub struct CacheControl {
 }
 
 impl CacheControl {
-
     pub fn new() -> Self {
         Self::default()
     }
@@ -174,7 +173,6 @@ impl From<CacheControl> for HeaderValue {
 }
 
 pub trait WithCacheControl {
-
     fn with_cache_control(self, cc: CacheControl) -> Self;
 
     fn with_vary(self, headers: &[&str]) -> Self;
@@ -182,7 +180,8 @@ pub trait WithCacheControl {
 
 impl WithCacheControl for Response {
     fn with_cache_control(mut self, cc: CacheControl) -> Self {
-        self.headers_mut().insert(CACHE_CONTROL, cc.to_header_value());
+        self.headers_mut()
+            .insert(CACHE_CONTROL, cc.to_header_value());
         self
     }
 
@@ -197,9 +196,25 @@ impl WithCacheControl for Response {
     }
 }
 
+fn is_restricted_cache_control(headers: &axum::http::HeaderMap) -> bool {
+    headers.get_all(CACHE_CONTROL).iter().any(|val| {
+        val.to_str().ok().is_none_or(|raw| {
+            raw.split(',').any(|directive| {
+                let name = directive
+                    .split('=')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                matches!(name.as_str(), "private" | "no-store" | "no-cache")
+            })
+        })
+    })
+}
+
 /// Apply public `Cache-Control: max-age=..., stale-while-revalidate=...` and `Cache-Status` headers
 /// for unauthenticated responses, automatically downgrading authenticated or cookie-setting responses
-/// to `private, no-store`.
+/// to `private, no-store` without overriding existing `private`, `no-store`, or `no-cache` headers.
 pub async fn swr_cache_control_middleware(
     req: axum::extract::Request,
     next: axum::middleware::Next,
@@ -210,8 +225,13 @@ pub async fn swr_cache_control_middleware(
         *req.method(),
         axum::http::Method::GET | axum::http::Method::HEAD
     );
-    let has_auth = req.headers().contains_key(axum::http::header::AUTHORIZATION)
-        || req.headers().contains_key(axum::http::header::COOKIE);
+    let has_auth = req
+        .headers()
+        .contains_key(axum::http::header::AUTHORIZATION)
+        || req.headers().contains_key(axum::http::header::COOKIE)
+        || req
+            .headers()
+            .contains_key(axum::http::header::HeaderName::from_static("x-api-key"));
     let state_app_name = req
         .extensions()
         .get::<std::sync::Arc<syathir_core::AppState>>()
@@ -220,17 +240,19 @@ pub async fn swr_cache_control_middleware(
     if !is_cacheable_method || !resp.status().is_success() {
         return resp;
     }
+    if is_restricted_cache_control(resp.headers()) {
+        return resp;
+    }
     if has_auth || resp.headers().contains_key(axum::http::header::SET_COOKIE) {
-        resp.headers_mut().insert(
-            CACHE_CONTROL,
-            HeaderValue::from_static("private, no-store"),
-        );
+        resp.headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
         return resp;
     }
     let cc = CacheControl::public()
         .max_age(Duration::from_secs(fresh_seconds as u64))
         .stale_while_revalidate(Duration::from_secs(stale_seconds as u64));
-    resp.headers_mut().insert(CACHE_CONTROL, cc.to_header_value());
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, cc.to_header_value());
 
     let raw_name = state_app_name.or_else(|| std::env::var("APP_NAME").ok());
     let app_token: String = raw_name
@@ -297,5 +319,118 @@ mod tests {
         let headers = res.headers();
         assert_eq!(headers.get(CACHE_CONTROL).unwrap(), "public, max-age=300");
         assert_eq!(headers.get(VARY).unwrap(), "Accept-Encoding, Accept");
+    }
+
+    #[tokio::test]
+    async fn test_swr_preserves_restricted_cache_control_and_respects_auth_headers() {
+        use axum::routing::get;
+        use axum::Router;
+        use tower::ServiceExt;
+
+        let app = Router::new()
+            .route(
+                "/private",
+                get(|| async {
+                    Response::builder()
+                        .status(200)
+                        .header(CACHE_CONTROL, "private, max-age=60")
+                        .body(axum::body::Body::from("secret"))
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/no-store",
+                get(|| async {
+                    Response::builder()
+                        .status(200)
+                        .header(CACHE_CONTROL, "no-store")
+                        .body(axum::body::Body::from("secret"))
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/no-cache",
+                get(|| async {
+                    Response::builder()
+                        .status(200)
+                        .header(CACHE_CONTROL, "no-cache, must-revalidate")
+                        .body(axum::body::Body::from("fresh"))
+                        .unwrap()
+                }),
+            )
+            .route("/open", get(|| async { "ok" }))
+            .layer(axum::middleware::from_fn(
+                |req: axum::extract::Request, next: axum::middleware::Next| {
+                    swr_cache_control_middleware(req, next, 60, 120)
+                },
+            ));
+
+        for (path, expected) in [
+            ("/private", "private, max-age=60"),
+            ("/no-store", "no-store"),
+            ("/no-cache", "no-cache, must-revalidate"),
+        ] {
+            let res = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(path)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.headers().get(CACHE_CONTROL).unwrap(), expected);
+
+            // Restricted handler directive is preserved even on authenticated requests.
+            let authed_res = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(path)
+                        .header(axum::http::header::AUTHORIZATION, "Bearer tok")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(authed_res.headers().get(CACHE_CONTROL).unwrap(), expected);
+        }
+
+        for (hdr, val) in [
+            ("authorization", "Bearer tok"),
+            ("cookie", "sid=abc"),
+            ("x-api-key", "sk_live_123"),
+        ] {
+            let res = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri("/open")
+                        .header(hdr, val)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                res.headers().get(CACHE_CONTROL).unwrap(),
+                "private, no-store"
+            );
+        }
+
+        let public_res = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/open")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            public_res.headers().get(CACHE_CONTROL).unwrap(),
+            "public, max-age=60, stale-while-revalidate=120"
+        );
     }
 }

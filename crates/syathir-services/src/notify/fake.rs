@@ -1,7 +1,7 @@
-use std::sync::Arc;
 use crate::notify::channels::MemoryDatabase;
 use crate::notify::notification::DatabaseNotification;
 use crate::notify::notifier::Notifier;
+use std::sync::Arc;
 
 #[derive(Clone, Default)]
 pub struct NotifierFake {
@@ -39,9 +39,12 @@ impl NotifierFake {
     pub async fn assert_sent_times(&self, notifiable_key: &str, times: usize) {
         let items = self.db.for_user(notifiable_key).await;
         assert_eq!(
-            items.len(), times,
+            items.len(),
+            times,
             "Expected {} notifications sent to `{}`, but found {}.",
-            times, notifiable_key, items.len()
+            times,
+            notifiable_key,
+            items.len()
         );
     }
 
@@ -83,7 +86,10 @@ mod tests {
         fn via(&self) -> Vec<Channel> {
             vec![Channel::Database]
         }
-        async fn to_database(&self, _notifiable: &dyn Notifiable) -> Result<Option<serde_json::Value>> {
+        async fn to_database(
+            &self,
+            _notifiable: &dyn Notifiable,
+        ) -> Result<Option<serde_json::Value>> {
             Ok(Some(json!({"msg": "Welcome to Syathir!"})))
         }
     }

@@ -1,6 +1,6 @@
+use anyhow::Result;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use anyhow::Result;
 
 pub struct WizardConfig {
     pub name: String,
@@ -49,7 +49,9 @@ pub fn prompt_wizard(default_name: Option<&str>, default_path: &Path) -> Result<
 
     println!("\n\x1b[1;32m? Scaffold Flutter / Dart Mobile Client?\x1b[0m");
     println!("  1) No (Web / API only)");
-    println!("  2) Yes (Scaffold mobile/lib with Dart models, Bearer Auth service, and M3 screens)");
+    println!(
+        "  2) Yes (Scaffold mobile/lib with Dart models, Bearer Auth service, and M3 screens)"
+    );
     print!("Choice [1]: ");
     stdout.flush()?;
     let mut mobile_input = String::new();

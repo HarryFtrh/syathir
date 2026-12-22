@@ -19,7 +19,7 @@ All Syathir v3.0 CLI commands use clean, **space-separated subcommands** (legacy
 | `syathir repl [-e "<expr>"] [--allow-write]` | Interactive database/app REPL (read-only by default) |
 | `syathir doctor [--json]` | Run environment, DB, Redis, search, `.gitignore`/`.env`, and `cargo-audit` CVE checks |
 | `syathir check [--schema schema.syathir]` | Run preflight validation against project & schema |
-| `syathir docs [--port 3333]` | Serve local OpenAPI / docs preview |
+| `syathir docs [--port 3333]` | Serve local Markdown documentation preview |
 | `syathir lsp` | Start Syathir Language Server for `schema.syathir` |
 | `syathir down [--secret <s>] [--retry 60]` / `syathir up` | Toggle maintenance mode |
 
@@ -69,7 +69,7 @@ syathir split module billing --grpc
 | `syathir db status` | Show applied & pending migrations |
 | `syathir db seed [--force]` | Run transactional SQL seeders (`db/seeders/*.sql`) |
 | `syathir db setup` | Run migrations + SQL seeders in one step |
-| `syathir db fresh [--seed]` | Drop all tables, re-migrate, and optionally seed |
+| `syathir db fresh [--seed] [--force]` | Rollback migrations, re-migrate, and optionally seed (`--force` required in production) |
 | `syathir db wipe [--force]` | Drop all tables in the target database |
 | `syathir auth create-admin --email <e> --password <p> [--role super_admin]` | Create/update an admin user directly in DB with Argon2id hash |
 | `syathir backup run [--keep 7] [--key <k>]` / `syathir backup restore <file> -o <out>` | Encrypted database backup & restore |
@@ -101,7 +101,7 @@ Semua perintah CLI Syathir v3.0 menggunakan **subcommand dipisah spasi** (format
 | `syathir repl [-e "<expr>"] [--allow-write]` | REPL interaktif untuk cek DB/app (default read-only) |
 | `syathir doctor [--json]` | Cek environment, DB, Redis, search, `.gitignore`/`.env`, dan audit CVE `cargo-audit` |
 | `syathir check [--schema schema.syathir]` | Validasi preflight project & schema |
-| `syathir docs [--port 3333]` | Preview dokumentasi/OpenAPI lokal |
+| `syathir docs [--port 3333]` | Preview dokumentasi Markdown lokal |
 | `syathir lsp` | Jalankan Language Server untuk `schema.syathir` |
 | `syathir down [--secret <s>]` / `syathir up` | Aktifkan / matikan mode maintenance |
 
@@ -151,7 +151,7 @@ syathir split module billing --grpc
 | `syathir db status` | Lihat status migrasi |
 | `syathir db seed [--force]` | Jalankan SQL seeder transaksional (`db/seeders/*.sql`) |
 | `syathir db setup` | Jalankan migrasi + SQL seeder sekaligus |
-| `syathir db fresh [--seed]` | Hapus semua tabel, migrasi ulang, dan opsional seed |
+| `syathir db fresh [--seed] [--force]` | Rollback migrasi, migrasi ulang, dan opsional seed (`--force` wajib di production) |
 | `syathir db wipe [--force]` | Kosongkan semua tabel di database |
 | `syathir auth create-admin --email <e> --password <p> [--role super_admin]` | Buat/update user admin langsung di DB dengan hash Argon2id |
 | `syathir backup run [--keep 7]` / `syathir backup restore <file> -o <out>` | Backup & restore database terenkripsi |

@@ -259,10 +259,7 @@ async fn record_transactions_relations_and_batch_preload_without_sea_orm() {
     let first_item: Option<OrderItem> = order1.has_one(&db, "order_id").await.unwrap();
     assert!(first_item.is_some());
 
-    let parent_cust: Option<Customer> = order1
-        .belongs_to(&db, order1.customer_id)
-        .await
-        .unwrap();
+    let parent_cust: Option<Customer> = order1.belongs_to(&db, order1.customer_id).await.unwrap();
     assert_eq!(parent_cust.unwrap().name, "Acme Trading Co");
 
     let orders = Order::all(&db).await.unwrap();
@@ -277,13 +274,12 @@ async fn record_transactions_relations_and_batch_preload_without_sea_orm() {
     assert_eq!(items_by_order.get(&order1_id).unwrap().len(), 2);
     assert_eq!(items_by_order.get(&order2_id).unwrap().len(), 1);
 
-    let cust_by_id = preload_belongs_to::<Customer, _, _, _>(
-        &db,
-        orders.iter().map(|o| o.customer_id),
-        |c| c.id,
-    )
-    .await
-    .unwrap();
+    let cust_by_id =
+        preload_belongs_to::<Customer, _, _, _>(&db, orders.iter().map(|o| o.customer_id), |c| {
+            c.id
+        })
+        .await
+        .unwrap();
     assert_eq!(cust_by_id.len(), 1);
     assert_eq!(cust_by_id.get(&cust_id).unwrap().name, "Acme Trading Co");
 }
@@ -382,7 +378,10 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
 
     let t1_search = InventoryItem::query(&db)
         .where_eq("tenant_id", 1_i64)
-        .where_group(|g| g.where_like("sku", "%SKU-101%").or_where_like("name", "%Bubble%"))
+        .where_group(|g| {
+            g.where_like("sku", "%SKU-101%")
+                .or_where_like("name", "%Bubble%")
+        })
         .order_asc("price")
         .get()
         .await
@@ -525,9 +524,10 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
         .unwrap();
     assert_eq!(roles.len(), 2);
 
-    let preloaded = preload_many_to_many::<AppRole, i64, _>(&db, [uid], "user_roles", "user_id", "role_id")
-        .await
-        .unwrap();
+    let preloaded =
+        preload_many_to_many::<AppRole, i64, _>(&db, [uid], "user_roles", "user_id", "role_id")
+            .await
+            .unwrap();
     assert_eq!(preloaded.get(&uid).map(Vec::len), Some(2));
 }
 
@@ -674,14 +674,23 @@ async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_
 
     c3_updated.delete(&db).await.unwrap();
     assert_eq!(UuidCustomer::count(&db).await.unwrap(), 2);
-    assert_eq!(UuidCustomer::query_with_trashed(&db).count().await.unwrap(), 3);
-    assert_eq!(UuidCustomer::query_only_trashed(&db).count().await.unwrap(), 1);
+    assert_eq!(
+        UuidCustomer::query_with_trashed(&db).count().await.unwrap(),
+        3
+    );
+    assert_eq!(
+        UuidCustomer::query_only_trashed(&db).count().await.unwrap(),
+        1
+    );
 
     c3_updated.restore(&db).await.unwrap();
     assert_eq!(UuidCustomer::count(&db).await.unwrap(), 3);
 
     c3_updated.force_delete(&db).await.unwrap();
-    assert_eq!(UuidCustomer::query_with_trashed(&db).count().await.unwrap(), 2);
+    assert_eq!(
+        UuidCustomer::query_with_trashed(&db).count().await.unwrap(),
+        2
+    );
 
     UuidInvoice::create(
         &db,
@@ -710,9 +719,17 @@ async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_
 
     let filter_status: Option<&str> = Some("PARTIAL");
     let unpaid = UuidInvoice::query(&db)
-        .where_column(UuidInvoice::COL_PAID_AMOUNT, "<", UuidInvoice::COL_TOTAL_AMOUNT)
-        .when(true, |q| q.where_raw("total_amount >= ?", vec![50_000_i64.into_param()]))
-        .when_some(filter_status, |q, st| q.where_eq(UuidInvoice::COL_STATUS, st))
+        .where_column(
+            UuidInvoice::COL_PAID_AMOUNT,
+            "<",
+            UuidInvoice::COL_TOTAL_AMOUNT,
+        )
+        .when(true, |q| {
+            q.where_raw("total_amount >= ?", vec![50_000_i64.into_param()])
+        })
+        .when_some(filter_status, |q, st| {
+            q.where_eq(UuidInvoice::COL_STATUS, st)
+        })
         .order_raw("total_amount DESC")
         .for_update_skip_locked()
         .get()
@@ -752,7 +769,11 @@ async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_
     assert_eq!(without_inv[0].id, "cust-002");
 
     let summaries: Vec<CustomerInvoiceSummary> = UuidCustomer::query(&db)
-        .with_count(UuidInvoice::TABLE, UuidInvoice::COL_CUSTOMER_ID, "orders_count")
+        .with_count(
+            UuidInvoice::TABLE,
+            UuidInvoice::COL_CUSTOMER_ID,
+            "orders_count",
+        )
         .order_asc(UuidCustomer::COL_ID)
         .get_as()
         .await
@@ -766,7 +787,11 @@ async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_
         .select(&["uuid_customers.tier"])
         .select_raw("SUM(uuid_invoices.total_amount) AS total_revenue")
         .select_raw("COUNT(uuid_invoices.id) AS inv_count")
-        .join("uuid_invoices", "uuid_invoices.customer_id", "uuid_customers.id")
+        .join(
+            "uuid_invoices",
+            "uuid_invoices.customer_id",
+            "uuid_customers.id",
+        )
         .group_by(&["uuid_customers.tier"])
         .get_as()
         .await
@@ -955,22 +980,17 @@ async fn scoped_db_and_tx_enforce_fail_closed_tenant_isolation_and_typed_columns
     // Fail-closed: unscoped `&Db` query/create on `@tenant` Record must be rejected
     let unscoped_err = ScopedOrder::query(&db).get().await.unwrap_err();
     assert!(matches!(unscoped_err, SyathirError::Forbidden));
-    let unscoped_create_err = ScopedOrder::create(
-        &db,
-        &[(ScopedOrder::COL_CODE, "BAD-001".into_param())],
-    )
-    .await
-    .unwrap_err();
+    let unscoped_create_err =
+        ScopedOrder::create(&db, &[(ScopedOrder::COL_CODE, "BAD-001".into_param())])
+            .await
+            .unwrap_err();
     assert!(matches!(unscoped_create_err, SyathirError::Forbidden));
 
     // Scoped create + typed Column queries for Tenant 7
     let t7 = db.for_tenant("7").unwrap();
-    let created_7 = ScopedOrder::create(
-        &t7,
-        &[(ScopedOrder::COL_CODE, "SO-701".into_param())],
-    )
-    .await
-    .unwrap();
+    let created_7 = ScopedOrder::create(&t7, &[(ScopedOrder::COL_CODE, "SO-701".into_param())])
+        .await
+        .unwrap();
     assert_eq!(created_7.tenant_id, 7);
 
     // Cross-tenant write attempt inside Tenant 7 is blocked

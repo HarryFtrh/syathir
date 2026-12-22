@@ -16,7 +16,6 @@ pub const DEFAULT_SIGNATURE_TOLERANCE_SECS: u64 = 300;
 pub struct HttpMessageSigner;
 
 impl HttpMessageSigner {
-
     pub fn sign(
         key_id: &str,
         secret: &[u8],
@@ -25,10 +24,15 @@ impl HttpMessageSigner {
         path: &str,
         authority: &str,
     ) -> Result<(String, String)> {
+        if secret.is_empty() {
+            return Err(SyathirError::Validation(
+                "HTTP signature HMAC secret must not be empty".into(),
+            ));
+        }
         if label.is_empty()
-            || !label
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-' | b'.'))
+            || !label.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-' | b'.')
+            })
         {
             return Err(SyathirError::Validation(
                 "Invalid RFC 9421 signature label".into(),
@@ -49,9 +53,8 @@ impl HttpMessageSigner {
             .unwrap_or_default()
             .as_secs();
 
-        let sig_params = format!(
-            "(\"@method\" \"@path\" \"@authority\");created={created};keyid=\"{key_id}\""
-        );
+        let sig_params =
+            format!("(\"@method\" \"@path\" \"@authority\");created={created};keyid=\"{key_id}\"");
 
         let base_string = format!(
             "\"@method\": {}\n\"@path\": {}\n\"@authority\": {}\n\"@signature-params\": {}",
@@ -82,6 +85,11 @@ fn verify_hmac_signature(
     tolerance_secs: u64,
     build_base_string: impl FnOnce(&str) -> String,
 ) -> Result<bool> {
+    if secret.is_empty() {
+        return Err(SyathirError::Validation(
+            "HTTP signature HMAC secret must not be empty".into(),
+        ));
+    }
     let prefix = format!("{label}=");
     let Some(sig_params) = signature_input_hdr.strip_prefix(&prefix) else {
         return Ok(false);
@@ -145,7 +153,9 @@ fn verify_hmac_signature(
     mac.update(base_string.as_bytes());
     let computed = mac.finalize().into_bytes();
 
-    Ok(bool::from(expected_bytes.as_slice().ct_eq(computed.as_slice())))
+    Ok(bool::from(
+        expected_bytes.as_slice().ct_eq(computed.as_slice()),
+    ))
 }
 
 impl HttpMessageSigner {
@@ -191,10 +201,15 @@ impl HttpMessageSigner {
         ttl_secs: u64,
     ) -> Result<(String, String, String)> {
         use sha2::Digest;
+        if secret.is_empty() {
+            return Err(SyathirError::Validation(
+                "HTTP signature HMAC secret must not be empty".into(),
+            ));
+        }
         if label.is_empty()
-            || !label
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-' | b'.'))
+            || !label.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-' | b'.')
+            })
         {
             return Err(SyathirError::Validation(
                 "Invalid RFC 9421 signature label".into(),
@@ -215,7 +230,8 @@ impl HttpMessageSigner {
             .unwrap_or_default()
             .as_secs();
         let expires = created.saturating_add(ttl_secs);
-        let body_digest_b64 = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(body));
+        let body_digest_b64 =
+            base64::engine::general_purpose::STANDARD.encode(Sha256::digest(body));
         let content_digest = format!("sha-256=:{body_digest_b64}:");
 
         let sig_params = format!(
@@ -267,7 +283,8 @@ impl HttpMessageSigner {
         tolerance_secs: u64,
     ) -> Result<bool> {
         use sha2::Digest;
-        let body_digest_b64 = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(body));
+        let body_digest_b64 =
+            base64::engine::general_purpose::STANDARD.encode(Sha256::digest(body));
         let content_digest = format!("sha-256=:{body_digest_b64}:");
         let normalized_query = if query.is_empty() {
             "?".to_string()
@@ -317,14 +334,7 @@ mod tests {
         assert!(signature.starts_with("sig1=:"));
 
         let ok = HttpMessageSigner::verify(
-            secret,
-            label,
-            method,
-            path,
-            authority,
-            &sig_input,
-            &signature,
-            300,
+            secret, label, method, path, authority, &sig_input, &signature, 300,
         )
         .unwrap();
         assert!(ok);
@@ -341,5 +351,21 @@ mod tests {
         )
         .unwrap();
         assert!(!tampered);
+    }
+
+    #[test]
+    fn test_rfc9421_rejects_empty_secret() {
+        assert!(HttpMessageSigner::sign("k1", b"", "sig1", "GET", "/a", "ex.com").is_err());
+        assert!(HttpMessageSigner::sign_full(
+            "k1", b"", "sig1", "GET", "/a", "", "ex.com", b"", 60
+        )
+        .is_err());
+        assert!(
+            HttpMessageSigner::verify(b"", "sig1", "GET", "/a", "ex.com", "", "", 300).is_err()
+        );
+        assert!(HttpMessageSigner::verify_full(
+            b"", "sig1", "GET", "/a", "", "ex.com", b"", "", "", 300
+        )
+        .is_err());
     }
 }

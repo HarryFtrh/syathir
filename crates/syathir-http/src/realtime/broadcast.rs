@@ -30,7 +30,6 @@ pub struct ClusterEnvelope {
 
 #[async_trait]
 pub trait ChannelAuthorizer: Send + Sync {
-
     async fn authorize(&self, channel: &str, token: Option<&str>) -> bool;
 }
 
@@ -50,13 +49,16 @@ where
 
 #[async_trait]
 pub trait BroadcastClusterDriver: Send + Sync {
-
-    async fn publish(&self, channel: &str, message: &BroadcastMessage) -> std::result::Result<(), String>;
+    async fn publish(
+        &self,
+        channel: &str,
+        message: &BroadcastMessage,
+    ) -> std::result::Result<(), String>;
 }
 
 #[cfg(feature = "redis")]
 pub struct RedisBroadcastClusterDriver {
-    conn: crate::redis_conn::SharedRedisConn,
+    conn: syathir_redis::SharedRedisConn,
     prefix: String,
     node_id: String,
 }
@@ -74,7 +76,7 @@ impl RedisBroadcastClusterDriver {
         let client = redis::Client::open(redis_url)
             .map_err(|e| format!("Failed to open Redis client for broadcasting: {e}"))?;
         Ok(Self {
-            conn: crate::redis_conn::SharedRedisConn::new(client),
+            conn: syathir_redis::SharedRedisConn::new(client),
             prefix: syathir_core::env_or("BROADCAST_REDIS_PREFIX", "syathir:broadcast"),
             node_id: node_id.into(),
         })
@@ -100,7 +102,11 @@ impl RedisBroadcastClusterDriver {
 #[cfg(feature = "redis")]
 #[async_trait]
 impl BroadcastClusterDriver for RedisBroadcastClusterDriver {
-    async fn publish(&self, channel: &str, message: &BroadcastMessage) -> std::result::Result<(), String> {
+    async fn publish(
+        &self,
+        channel: &str,
+        message: &BroadcastMessage,
+    ) -> std::result::Result<(), String> {
         use redis::AsyncCommands;
         let mut conn = self.get_conn().await?;
         let topic = format!("{}:{}", self.prefix, channel);
@@ -114,7 +120,10 @@ impl BroadcastClusterDriver for RedisBroadcastClusterDriver {
             if e.is_io_error() || e.is_connection_dropped() {
                 self.reset_conn().await;
                 let mut fresh = self.get_conn().await?;
-                let _: () = fresh.publish(&topic, &payload).await.map_err(|err| err.to_string())?;
+                let _: () = fresh
+                    .publish(&topic, &payload)
+                    .await
+                    .map_err(|err| err.to_string())?;
             } else {
                 return Err(e.to_string());
             }
@@ -123,11 +132,15 @@ impl BroadcastClusterDriver for RedisBroadcastClusterDriver {
     }
 }
 
+const DEFAULT_MAX_BROADCAST_CHANNELS: usize = 10_000;
+const DEFAULT_BROADCAST_CLUSTER_CONCURRENCY: usize = 256;
+
 #[derive(Clone)]
 pub struct BroadcastHub {
     node_id: String,
     channels: Arc<RwLock<HashMap<String, broadcast::Sender<BroadcastMessage>>>>,
     buffer_capacity: usize,
+    max_channels: usize,
     authorizer: Option<Arc<dyn ChannelAuthorizer>>,
     cluster: Option<Arc<dyn BroadcastClusterDriver>>,
 }
@@ -139,15 +152,24 @@ impl Default for BroadcastHub {
 }
 
 impl BroadcastHub {
-
     pub fn new() -> Self {
+        let max_channels =
+            syathir_core::env_parse("BROADCAST_MAX_CHANNELS", DEFAULT_MAX_BROADCAST_CHANNELS)
+                .unwrap_or(DEFAULT_MAX_BROADCAST_CHANNELS)
+                .max(16);
         Self {
             node_id: uuid::Uuid::new_v4().to_string(),
             channels: Arc::new(RwLock::new(HashMap::new())),
             buffer_capacity: DEFAULT_CHANNEL_BUFFER_CAPACITY,
+            max_channels,
             authorizer: None,
             cluster: None,
         }
+    }
+
+    pub fn with_max_channels(mut self, max_channels: usize) -> Self {
+        self.max_channels = max_channels.max(16);
+        self
     }
 
     pub fn node_id(&self) -> &str {
@@ -171,7 +193,8 @@ impl BroadcastHub {
 
     #[cfg(feature = "redis")]
     pub fn with_redis_cluster(self, redis_url: &str) -> std::result::Result<Self, String> {
-        let driver = RedisBroadcastClusterDriver::new_with_node_id(redis_url, self.node_id.clone())?;
+        let driver =
+            RedisBroadcastClusterDriver::new_with_node_id(redis_url, self.node_id.clone())?;
         Ok(self.with_cluster(driver))
     }
 
@@ -207,9 +230,7 @@ impl BroadcastHub {
                             .await;
                     }
                 } else if let Ok(raw) = serde_json::from_str::<BroadcastMessage>(&payload) {
-                    let _ = hub
-                        .publish_local(&raw.channel, &raw.event, raw.data)
-                        .await;
+                    let _ = hub.publish_local(&raw.channel, &raw.event, raw.data).await;
                 }
             }
         })
@@ -254,8 +275,15 @@ impl BroadcastHub {
         if let Some(cluster) = &self.cluster {
             static CLUSTER_PUBLISH_SEM: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> =
                 std::sync::OnceLock::new();
-            let sem = CLUSTER_PUBLISH_SEM
-                .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(256)));
+            let sem = CLUSTER_PUBLISH_SEM.get_or_init(|| {
+                let permits = syathir_core::env_parse(
+                    "BROADCAST_CLUSTER_CONCURRENCY",
+                    DEFAULT_BROADCAST_CLUSTER_CONCURRENCY,
+                )
+                .unwrap_or(DEFAULT_BROADCAST_CLUSTER_CONCURRENCY)
+                .max(1);
+                Arc::new(tokio::sync::Semaphore::new(permits))
+            });
             if let Ok(permit) = sem.clone().try_acquire_owned() {
                 let cluster = cluster.clone();
                 let ch = channel.to_string();
@@ -281,15 +309,14 @@ impl BroadcastHub {
     }
 
     pub async fn subscribe(&self, channel: &str) -> broadcast::Receiver<BroadcastMessage> {
-        const MAX_BROADCAST_CHANNELS: usize = 10_000;
         let mut guard = self.channels.write().await;
         if guard.len() >= 128 && !guard.contains_key(channel) {
             guard.retain(|_, tx| tx.receiver_count() > 0);
         }
-        if !guard.contains_key(channel) && guard.len() >= MAX_BROADCAST_CHANNELS {
+        if !guard.contains_key(channel) && guard.len() >= self.max_channels {
             tracing::warn!(
                 channel,
-                max_channels = MAX_BROADCAST_CHANNELS,
+                max_channels = self.max_channels,
                 "BroadcastHub channel cap reached; rejecting new channel subscription"
             );
             let (tx, rx) = broadcast::channel(1);
@@ -325,9 +352,9 @@ impl BroadcastHub {
     }
 }
 
-pub async fn sse_channel_handler(
-    State(hub): State<Arc<BroadcastHub>>,
-    Path(channel): Path<String>,
+async fn sse_channel_stream(
+    hub: Arc<BroadcastHub>,
+    channel: String,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     use futures_util::StreamExt;
     let rx = hub.subscribe(&channel).await;
@@ -351,6 +378,16 @@ pub async fn sse_channel_handler(
         .unwrap_or(15)
         .max(1);
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(keep_alive_secs)))
+}
+
+pub async fn sse_channel_handler(
+    State(hub): State<Arc<BroadcastHub>>,
+    Path(channel): Path<String>,
+) -> Response {
+    if !hub.can_access(&channel, None).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    sse_channel_stream(hub, channel).await.into_response()
 }
 
 fn extract_cookie_session_token_with_name(
@@ -377,7 +414,9 @@ pub async fn authorized_sse_channel_handler(
     auth_cfg: Option<axum::Extension<syathir_core::config::AuthConfig>>,
     headers: HeaderMap,
 ) -> Response {
-    let cookie_name = auth_cfg.as_ref().map(|axum::Extension(c)| c.cookie_name.as_str());
+    let cookie_name = auth_cfg
+        .as_ref()
+        .map(|axum::Extension(c)| c.cookie_name.as_str());
     let auth_token = headers
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
@@ -395,7 +434,7 @@ pub async fn authorized_sse_channel_handler(
         return StatusCode::FORBIDDEN.into_response();
     }
 
-    let mut resp = sse_channel_handler(State(hub), Path(channel)).await.into_response();
+    let mut resp = sse_channel_stream(hub, channel).await.into_response();
     resp.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-cache, no-transform"),
@@ -431,7 +470,9 @@ pub async fn broadcasting_auth_handler(
     headers: HeaderMap,
     axum::Json(payload): axum::Json<BroadcastAuthRequest>,
 ) -> Response {
-    let cookie_name = auth_cfg.as_ref().map(|axum::Extension(c)| c.cookie_name.as_str());
+    let cookie_name = auth_cfg
+        .as_ref()
+        .map(|axum::Extension(c)| c.cookie_name.as_str());
     let auth_token = headers
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
@@ -476,7 +517,10 @@ pub async fn broadcasting_auth_handler(
             .into_response();
     }
 
-    if !hub.can_access(&payload.channel_name, auth_token.as_deref()).await {
+    if !hub
+        .can_access(&payload.channel_name, auth_token.as_deref())
+        .await
+    {
         return StatusCode::FORBIDDEN.into_response();
     }
     let ring = match syathir_core::DomainKeyRing::resolve(
@@ -492,7 +536,9 @@ pub async fn broadcasting_auth_handler(
             .into_response();
         }
     };
-    let Ok(mut mac) = <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(ring.primary_bytes()) else {
+    let Ok(mut mac) =
+        <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(ring.primary_bytes())
+    else {
         return crate::problem::ProblemDetails::internal_server_error(
             "Broadcast signing key is invalid",
         )
@@ -536,7 +582,9 @@ mod tests {
         let hub = BroadcastHub::new();
         let mut rx = hub.subscribe("orders").await;
 
-        let sent = hub.publish("orders", "created", json!({ "id": 101, "total": 50000 })).await;
+        let sent = hub
+            .publish("orders", "created", json!({ "id": 101, "total": 50000 }))
+            .await;
         assert_eq!(sent, 1);
 
         let received = rx.recv().await.unwrap();
@@ -583,11 +631,20 @@ mod tests {
 
         assert!(!hub.can_access("private-user.100", None).await);
 
-        assert!(!hub.can_access("private-user.100", Some("wrong-token")).await);
+        assert!(
+            !hub.can_access("private-user.100", Some("wrong-token"))
+                .await
+        );
 
-        assert!(hub.can_access("private-user.100", Some("valid-secret-token")).await);
+        assert!(
+            hub.can_access("private-user.100", Some("valid-secret-token"))
+                .await
+        );
 
-        assert!(!hub.can_access("private-admin", Some("valid-secret-token")).await);
+        assert!(
+            !hub.can_access("private-admin", Some("valid-secret-token"))
+                .await
+        );
     }
 
     #[tokio::test]

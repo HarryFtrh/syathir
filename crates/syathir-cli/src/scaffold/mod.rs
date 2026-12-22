@@ -2,10 +2,10 @@ mod frontend;
 mod ui_kit;
 mod vue_kit;
 
+use crate::commands::runtime::to_snake;
+use anyhow::{bail, Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
-use anyhow::{bail, Context, Result};
-use crate::commands::runtime::to_snake;
 
 pub fn new_app(name: &str, parent: &Path, frontend: &str) -> Result<()> {
     let input_path = Path::new(name);
@@ -41,18 +41,29 @@ pub fn new_app(name: &str, parent: &Path, frontend: &str) -> Result<()> {
     let is_api = frontend.eq_ignore_ascii_case("api") || frontend.eq_ignore_ascii_case("none");
 
     let (syathir_dep, syathir_dev_dep) = {
-        let mut cur = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let mut found = None;
-        for _ in 0..5 {
-            let candidate = cur.join("crates/syathir");
-            if candidate.join("Cargo.toml").exists() {
-                found = Some(candidate);
-                break;
+        let local_opt = std::env::var("SYATHIR_LOCAL_PATH")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"));
+        let found = match local_opt.as_deref() {
+            Some("1") | Some("true") | Some("auto") => {
+                let mut cur = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                let mut detected = None;
+                for _ in 0..5 {
+                    let candidate = cur.join("crates/syathir");
+                    if candidate.join("Cargo.toml").exists() {
+                        detected = Some(candidate);
+                        break;
+                    }
+                    if !cur.pop() {
+                        break;
+                    }
+                }
+                detected
             }
-            if !cur.pop() {
-                break;
-            }
-        }
+            Some(explicit) => Some(PathBuf::from(explicit)),
+            None => None,
+        };
         if let Some(path) = found {
             let abs = path.canonicalize().unwrap_or(path);
             let s = abs.to_string_lossy();
@@ -153,12 +164,8 @@ codegen-units = 1
     let pg_pass = generate_secret_hex(16)?;
     let redis_pass = generate_secret_hex(16)?;
     let mut app_key_bytes = [0u8; 32];
-    getrandom::fill(&mut app_key_bytes)
-        .map_err(|e| anyhow::anyhow!("CSPRNG failed: {e}"))?;
-    let app_key = base64::Engine::encode(
-        &base64::engine::general_purpose::STANDARD,
-        app_key_bytes,
-    );
+    getrandom::fill(&mut app_key_bytes).map_err(|e| anyhow::anyhow!("CSPRNG failed: {e}"))?;
+    let app_key = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, app_key_bytes);
     let env_content = format!(
         r#"# Application & Runtime
 APP_NAME={slug}
@@ -304,7 +311,7 @@ pub struct Config {
 
 impl Config {
     pub fn load() -> Result<Self> {
-        let app = AppConfig::from_env()?;
+        let app = AppConfig::load_layered(".").or_else(|_| AppConfig::from_env())?;
 
         Ok(Self {
             app,
@@ -429,23 +436,19 @@ async fn main() -> Result<()> {{
 </svg>
 "##,
         )?;
-        fs::write(
-            public_dir.join("robots.txt"),
-            "User-agent: *\nAllow: /\n",
-        )?;
+        fs::write(public_dir.join("robots.txt"), "User-agent: *\nAllow: /\n")?;
     }
 
     let is_svelte = !is_api && frontend.eq_ignore_ascii_case("svelte");
     let is_react = !is_api && frontend.eq_ignore_ascii_case("react");
 
     if is_api {
-
     } else if is_svelte {
         fs::write(
             root.join("package.json"),
             format!(
                 r#"{{
-  "name": "{name}",
+  "name": "{slug}",
   "private": true,
   "type": "module",
   "scripts": {{
@@ -509,7 +512,7 @@ export default {
             root.join("package.json"),
             format!(
                 r#"{{
-  "name": "{name}",
+  "name": "{slug}",
   "private": true,
   "type": "module",
   "scripts": {{
@@ -577,7 +580,7 @@ export default {
             root.join("package.json"),
             format!(
                 r#"{{
-  "name": "{name}",
+  "name": "{slug}",
   "private": true,
   "type": "module",
   "scripts": {{
@@ -682,11 +685,11 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
         fs::write(root.join("public/.gitkeep"), "")?;
     }
 
-
+    let pkg_ver = env!("CARGO_PKG_VERSION");
     fs::write(
         root.join("AGENTS.md"),
         format!(
-            r#"# {slug} — Syathir v3.0.1 Agent & Engineering Guide
+            r#"# {slug} — Syathir v{pkg_ver} Agent & Engineering Guide
 
 ## Architecture & Conventions
 - **Modular Monolith**: Organize domain slices under `src/modules/<domain>/` (`mod.rs`, `routes.rs`, `api.rs`, `domain.rs`). Never import another module's private `domain` or `routes` — communicate only via `api.rs`, `Contract<T>`, or `EventBus`.
@@ -758,16 +761,22 @@ model User {
     println!(" [✓] Initialized `config/default.toml`, `src/config.rs`, `src/modules/`, and `schema.syathir`\n");
     println!("Next steps:");
     println!("  1. cd {}", slug);
-    println!("  2. syathir db init-system             # Generate PostgreSQL system tables migration");
+    println!(
+        "  2. syathir db init-system             # Generate PostgreSQL system tables migration"
+    );
     println!("  3. syathir db setup                   # Apply SQL migrations & seeders");
     println!("  4. syathir auth create-admin          # Create first admin account (Argon2id)");
     if !is_api {
-        println!("  5. npm install && npm run build       # Build frontend assets into public/build/");
+        println!(
+            "  5. npm install && npm run build       # Build frontend assets into public/build/"
+        );
         println!("  6. cargo run                          # Launch HTTP server");
     } else {
         println!("  5. cargo run                          # Launch HTTP server");
     }
-    println!("  * Security check: run `syathir doctor` (checks .env git hygiene & cargo-audit CVEs).\n");
+    println!(
+        "  * Security check: run `syathir doctor` (checks .env git hygiene & cargo-audit CVEs).\n"
+    );
     Ok(())
 }
 

@@ -20,7 +20,9 @@ pub fn create_materialized_view_sql(name: &str, select_sql: &str) -> Result<Stri
             "Materialized view SELECT SQL cannot be empty".into(),
         ));
     }
-    Ok(format!("CREATE MATERIALIZED VIEW IF NOT EXISTS {view} AS {body}"))
+    Ok(format!(
+        "CREATE MATERIALIZED VIEW IF NOT EXISTS {view} AS {body}"
+    ))
 }
 
 /// Build `REFRESH MATERIALIZED VIEW [CONCURRENTLY] <name>`.

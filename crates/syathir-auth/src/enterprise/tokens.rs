@@ -54,9 +54,9 @@ impl SessionRegistry {
 
     #[cfg(feature = "redis")]
     pub fn redis(redis_url: &str) -> Result<Self> {
-        Ok(Self::with_store(Arc::new(RedisSessionRegistryStore::from_url(
-            redis_url,
-        )?)))
+        Ok(Self::with_store(Arc::new(
+            RedisSessionRegistryStore::from_url(redis_url)?,
+        )))
     }
 
     pub fn derive_session_id(raw_token: &str) -> String {
@@ -83,6 +83,7 @@ impl SessionRegistry {
             created_at: now,
             last_used_at: now,
             expires_at: None,
+            refresh_family_id: None,
         };
         self.mem_fallback.register_sync(rec)
     }
@@ -104,7 +105,8 @@ impl SessionRegistry {
 
     pub fn revoke_others(&self, user_id: i64, keep_session_id: &str) -> usize {
         self.warn_if_external("revoke_others");
-        self.mem_fallback.revoke_others_sync(user_id, keep_session_id)
+        self.mem_fallback
+            .revoke_others_sync(user_id, keep_session_id)
     }
 
     pub async fn register_async(
@@ -129,12 +131,27 @@ impl SessionRegistry {
             created_at: now,
             last_used_at: now,
             expires_at,
+            refresh_family_id: None,
         };
         self.store.register_session(rec).await
     }
 
     pub async fn touch_async(&self, session_id: &str) -> Result<bool> {
         self.store.touch_session(session_id).await
+    }
+
+    pub async fn get_async(&self, session_id: &str) -> Result<Option<DeviceSession>> {
+        self.store.get_session(session_id).await
+    }
+
+    pub async fn attach_refresh_family_async(
+        &self,
+        session_id: &str,
+        family_id: &str,
+    ) -> Result<bool> {
+        self.store
+            .attach_refresh_family(session_id, family_id)
+            .await
     }
 
     pub async fn list_for_user_async(&self, user_id: i64) -> Result<Vec<DeviceSession>> {
@@ -146,7 +163,9 @@ impl SessionRegistry {
     }
 
     pub async fn revoke_others_async(&self, user_id: i64, keep_session_id: &str) -> Result<usize> {
-        self.store.revoke_other_sessions(user_id, keep_session_id).await
+        self.store
+            .revoke_other_sessions(user_id, keep_session_id)
+            .await
     }
 
     pub async fn revoke_all_for_user_async(&self, user_id: i64) -> Result<usize> {
@@ -180,7 +199,11 @@ pub struct ImpersonationAuditEvent {
 }
 
 impl ImpersonationContext {
-    pub fn start(actor_user_id: i64, target_user_id: i64, reason: impl Into<String>) -> (Self, ImpersonationAuditEvent) {
+    pub fn start(
+        actor_user_id: i64,
+        target_user_id: i64,
+        reason: impl Into<String>,
+    ) -> (Self, ImpersonationAuditEvent) {
         let now = chrono::Utc::now();
         let reason_str = reason.into();
         let ctx = Self {
@@ -210,6 +233,16 @@ impl ImpersonationContext {
     }
 }
 
+const MAX_CONSUMED_PURPOSE_JTIS: usize = 50_000;
+
+static CONSUMED_PURPOSE_JTIS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, i64>>,
+> = std::sync::OnceLock::new();
+
+fn consumed_purpose_jtis() -> &'static std::sync::Mutex<std::collections::HashMap<String, i64>> {
+    CONSUMED_PURPOSE_JTIS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 fn sign_purpose_token(purpose: &str, subject: &str, ttl_secs: u64, secret: &str) -> Result<String> {
     if secret.len() < 16 {
         return Err(SyathirError::Config(
@@ -218,8 +251,13 @@ fn sign_purpose_token(purpose: &str, subject: &str, ttl_secs: u64, secret: &str)
     }
     let ttl_i64 = i64::try_from(ttl_secs).unwrap_or(i64::MAX);
     let exp = chrono::Utc::now().timestamp().saturating_add(ttl_i64);
+    let mut jti_bytes = [0u8; 16];
+    getrandom::fill(&mut jti_bytes).map_err(|e| {
+        SyathirError::Internal(format!("OS CSPRNG error generating token jti: {e}"))
+    })?;
+    let jti = hex::encode(jti_bytes);
     let encoded_subject = URL_SAFE_NO_PAD.encode(subject.as_bytes());
-    let payload = format!("{purpose}|{encoded_subject}|{exp}");
+    let payload = format!("{purpose}|{encoded_subject}|{exp}|{jti}");
     let encoded_payload = URL_SAFE_NO_PAD.encode(payload.as_bytes());
     let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
         .map_err(|_| SyathirError::Config("Invalid signing secret".into()))?;
@@ -228,15 +266,17 @@ fn sign_purpose_token(purpose: &str, subject: &str, ttl_secs: u64, secret: &str)
     Ok(format!("{encoded_payload}.{sig}"))
 }
 
-fn verify_purpose_token(purpose: &str, token: &str, secret: &str) -> Result<String> {
+fn verify_purpose_token_parts(
+    purpose: &str,
+    token: &str,
+    secret: &str,
+) -> Result<(String, i64, Option<String>)> {
     if secret.len() < 16 {
         return Err(SyathirError::Config(
             "Signing secret must be at least 16 bytes".into(),
         ));
     }
-    let (encoded_payload, encoded_sig) = token
-        .split_once('.')
-        .ok_or(SyathirError::Unauthorized)?;
+    let (encoded_payload, encoded_sig) = token.split_once('.').ok_or(SyathirError::Unauthorized)?;
     let provided_sig = URL_SAFE_NO_PAD
         .decode(encoded_sig)
         .map_err(|_| SyathirError::Unauthorized)?;
@@ -254,13 +294,18 @@ fn verify_purpose_token(purpose: &str, token: &str, secret: &str) -> Result<Stri
         .decode(encoded_payload)
         .map_err(|_| SyathirError::Unauthorized)?;
     let payload = String::from_utf8(raw).map_err(|_| SyathirError::Unauthorized)?;
-    let mut parts = payload.splitn(3, '|');
+    let mut parts = payload.splitn(4, '|');
     let tok_purpose = parts.next().ok_or(SyathirError::Unauthorized)?;
     let encoded_subject = parts.next().ok_or(SyathirError::Unauthorized)?;
     let exp: i64 = parts
         .next()
         .and_then(|s| s.parse().ok())
         .ok_or(SyathirError::Unauthorized)?;
+    let jti = parts
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
 
     if tok_purpose != purpose || chrono::Utc::now().timestamp() > exp {
         return Err(SyathirError::Unauthorized);
@@ -268,7 +313,40 @@ fn verify_purpose_token(purpose: &str, token: &str, secret: &str) -> Result<Stri
     let subject_bytes = URL_SAFE_NO_PAD
         .decode(encoded_subject)
         .map_err(|_| SyathirError::Unauthorized)?;
-    String::from_utf8(subject_bytes).map_err(|_| SyathirError::Unauthorized)
+    let subject = String::from_utf8(subject_bytes).map_err(|_| SyathirError::Unauthorized)?;
+    Ok((subject, exp, jti))
+}
+
+fn verify_purpose_token(purpose: &str, token: &str, secret: &str) -> Result<String> {
+    verify_purpose_token_parts(purpose, token, secret).map(|(subj, _, _)| subj)
+}
+
+fn verify_and_consume_purpose_token(purpose: &str, token: &str, secret: &str) -> Result<String> {
+    let (subject, exp, jti_opt) = verify_purpose_token_parts(purpose, token, secret)?;
+    let replay_key = jti_opt.unwrap_or_else(|| {
+        let digest = Sha256::digest(token.as_bytes());
+        format!("tok:{}", hex::encode(digest))
+    });
+    let scoped_key = format!("{purpose}:{replay_key}");
+    let now = chrono::Utc::now().timestamp();
+    let mut guard = consumed_purpose_jtis()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.retain(|_, &mut stored_exp| stored_exp >= now);
+    if guard.contains_key(&scoped_key) {
+        return Err(SyathirError::Unauthorized);
+    }
+    if guard.len() >= MAX_CONSUMED_PURPOSE_JTIS {
+        if let Some(oldest) = guard
+            .iter()
+            .min_by_key(|(_, &stored_exp)| stored_exp)
+            .map(|(k, _)| k.clone())
+        {
+            guard.remove(&oldest);
+        }
+    }
+    guard.insert(scoped_key, exp);
+    Ok(subject)
 }
 
 pub fn generate_magic_link_token(email: &str, ttl_secs: u64, secret: &str) -> Result<String> {
@@ -277,6 +355,10 @@ pub fn generate_magic_link_token(email: &str, ttl_secs: u64, secret: &str) -> Re
 
 pub fn verify_magic_link_token(token: &str, secret: &str) -> Result<String> {
     verify_purpose_token("magic_link", token, secret)
+}
+
+pub fn verify_and_consume_magic_link_token(token: &str, secret: &str) -> Result<String> {
+    verify_and_consume_purpose_token("magic_link", token, secret)
 }
 
 pub fn generate_email_verification_token(
@@ -291,3 +373,6 @@ pub fn verify_email_verification_token(token: &str, secret: &str) -> Result<Stri
     verify_purpose_token("email_verify", token, secret)
 }
 
+pub fn verify_and_consume_email_verification_token(token: &str, secret: &str) -> Result<String> {
+    verify_and_consume_purpose_token("email_verify", token, secret)
+}

@@ -367,14 +367,19 @@ mod tests {
         fs::create_dir_all(dir.join("components")).unwrap();
         fs::write(dir.join("components/VModal.vue"), "custom").unwrap();
         write_vue_kit(&dir).unwrap();
-        assert_eq!(fs::read_to_string(dir.join("components/VModal.vue")).unwrap(), "custom");
+        assert_eq!(
+            fs::read_to_string(dir.join("components/VModal.vue")).unwrap(),
+            "custom"
+        );
         let table = fs::read_to_string(dir.join("components/VDataTable.vue")).unwrap();
         assert!(table.contains("overflowAnchor: 'none'"));
         assert!(table.contains("sticky top-0"));
         assert!(table.contains("emit('loadMore', nextCursor)"));
         let ability = fs::read_to_string(dir.join("composables/useAbility.js")).unwrap();
         assert!(ability.contains("startsWith('!')"));
-        assert!(fs::read_to_string(dir.join("directives/can.js")).unwrap().contains("app.directive('can', vCan)"));
+        assert!(fs::read_to_string(dir.join("directives/can.js"))
+            .unwrap()
+            .contains("app.directive('can', vCan)"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
-use async_trait::async_trait;
 use crate::driver::{QueryResult, Value};
+use async_trait::async_trait;
 use syathir_core::{Result, SyathirError};
 
 use crate::query_builder::{DbExec, QueryBuilder};
@@ -72,7 +72,9 @@ impl FromRowValue for crate::Decimal {
     fn from_row_col(row: &Row, col: &str) -> Result<Self> {
         if let Ok(s) = row.try_get::<String>("", col) {
             return s.trim().parse::<crate::Decimal>().map_err(|e| {
-                SyathirError::Database(format!("Failed to parse Decimal column `{col}` (`{s}`): {e}"))
+                SyathirError::Database(format!(
+                    "Failed to parse Decimal column `{col}` (`{s}`): {e}"
+                ))
             });
         }
         if let Ok(i) = row.try_get::<i64>("", col) {
@@ -100,7 +102,6 @@ impl<T: FromRowValue> FromRowValue for Option<T> {
 
 #[async_trait]
 pub trait Record: Sized + Send + Sync {
-
     const TABLE: &'static str;
 
     const PK: &'static str = "id";
@@ -332,10 +333,15 @@ pub trait Record: Sized + Send + Sync {
             if let Some(existing_row) = existing {
                 for (scol, sval) in &scope_pairs {
                     let row_matches = match sval {
-                        Value::BigInt(Some(n)) => existing_row.try_get::<i64>("", scol).ok() == Some(*n),
-                        Value::Int(Some(n)) => existing_row.try_get::<i64>("", scol).ok() == Some(i64::from(*n)),
+                        Value::BigInt(Some(n)) => {
+                            existing_row.try_get::<i64>("", scol).ok() == Some(*n)
+                        }
+                        Value::Int(Some(n)) => {
+                            existing_row.try_get::<i64>("", scol).ok() == Some(i64::from(*n))
+                        }
                         Value::String(Some(s)) => {
-                            existing_row.try_get::<String>("", scol).ok().as_deref() == Some(s.as_str())
+                            existing_row.try_get::<String>("", scol).ok().as_deref()
+                                == Some(s.as_str())
                         }
                         _ => false,
                     };
@@ -599,7 +605,11 @@ pub trait Record: Sized + Send + Sync {
             .await
     }
 
-    async fn morph_many<C: Record, E: DbExec>(&self, exec: &E, morph_prefix: &str) -> Result<Vec<C>> {
+    async fn morph_many<C: Record, E: DbExec>(
+        &self,
+        exec: &E,
+        morph_prefix: &str,
+    ) -> Result<Vec<C>> {
         let type_col = format!("{morph_prefix}_type");
         let id_col = format!("{morph_prefix}_id");
         C::query(exec)
@@ -609,7 +619,11 @@ pub trait Record: Sized + Send + Sync {
             .await
     }
 
-    async fn morph_one<C: Record, E: DbExec>(&self, exec: &E, morph_prefix: &str) -> Result<Option<C>> {
+    async fn morph_one<C: Record, E: DbExec>(
+        &self,
+        exec: &E,
+        morph_prefix: &str,
+    ) -> Result<Option<C>> {
         let type_col = format!("{morph_prefix}_type");
         let id_col = format!("{morph_prefix}_id");
         C::query(exec)
@@ -760,12 +774,7 @@ where
 }
 
 fn parse_scope_param(raw: &str) -> Value {
-    let trimmed = raw.trim();
-    if let Ok(n) = trimmed.parse::<i64>() {
-        n.into_param()
-    } else {
-        trimmed.to_string().into_param()
-    }
+    crate::scoped::parse_scope_value(raw)
 }
 
 fn resolve_scope_pairs<E: DbExec>(
@@ -822,8 +831,10 @@ fn bind_scopes_to_qb<'a, E: DbExec>(
 }
 
 fn is_empty_scope_placeholder(v: &Value) -> bool {
-    matches!(v, Value::BigInt(Some(0)) | Value::BigInt(None) | Value::Int(Some(0)) | Value::Int(None))
-        || matches!(v, Value::String(Some(s)) if s.is_empty())
+    matches!(
+        v,
+        Value::BigInt(Some(0)) | Value::BigInt(None) | Value::Int(Some(0)) | Value::Int(None)
+    ) || matches!(v, Value::String(Some(s)) if s.is_empty())
         || matches!(v, Value::String(None))
 }
 

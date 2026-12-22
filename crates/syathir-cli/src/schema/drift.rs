@@ -70,8 +70,8 @@ impl DriftReport {
 
 pub fn pg_type_family(ty: &ResolvedType) -> &'static str {
     match ty {
-        ResolvedType::Id | ResolvedType::BigInt => "bigint",
-        ResolvedType::Int => "integer",
+        // PostgreSQL codegen (`sql.rs`) emits `BIGINT` for `ResolvedType::Int`.
+        ResolvedType::Id | ResolvedType::BigInt | ResolvedType::Int => "bigint",
         ResolvedType::String(_) | ResolvedType::Text | ResolvedType::Enum { .. } => "text",
         ResolvedType::Decimal(_) => "numeric",
         ResolvedType::Double => "double",
@@ -137,7 +137,9 @@ pub fn detect_schema_drift(schema: &Schema, live: &[LiveColumn]) -> DriftReport 
         for field in &model.fields {
             expected_cols.insert(field.name.as_str());
             let Some(live_col) = live_cols.get(field.name.as_str()) else {
-                report.missing_columns.push((table.clone(), field.name.clone()));
+                report
+                    .missing_columns
+                    .push((table.clone(), field.name.clone()));
                 continue;
             };
             let expected = pg_type_family(&field.field_type);
@@ -166,12 +168,16 @@ pub fn detect_schema_drift(schema: &Schema, live: &[LiveColumn]) -> DriftReport 
         let implicit = implicit_columns(model);
         for imp_col in &implicit {
             if !expected_cols.contains(imp_col) && !live_cols.contains_key(imp_col) {
-                report.missing_columns.push((table.clone(), (*imp_col).to_string()));
+                report
+                    .missing_columns
+                    .push((table.clone(), (*imp_col).to_string()));
             }
         }
         for live_name in live_cols.keys() {
             if !expected_cols.contains(live_name) && !implicit.contains(live_name) {
-                report.extra_columns.push((table.clone(), live_name.to_string()));
+                report
+                    .extra_columns
+                    .push((table.clone(), live_name.to_string()));
             }
         }
     }
@@ -240,8 +246,14 @@ mod tests {
         ];
         let report = detect_schema_drift(&schema, &live);
         assert!(!report.is_clean());
-        assert_eq!(report.missing_columns, vec![("products".into(), "note".into())]);
-        assert_eq!(report.extra_columns, vec![("products".into(), "legacy".into())]);
+        assert_eq!(
+            report.missing_columns,
+            vec![("products".into(), "note".into())]
+        );
+        assert_eq!(
+            report.extra_columns,
+            vec![("products".into(), "legacy".into())]
+        );
         assert_eq!(report.extra_tables, vec!["orders".to_string()]);
         assert_eq!(report.type_mismatches.len(), 1);
         assert_eq!(report.type_mismatches[0].column, "price");

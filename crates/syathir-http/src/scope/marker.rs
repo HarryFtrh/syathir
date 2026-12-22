@@ -1,5 +1,4 @@
 pub trait ScopeMarker: Clone + Send + Sync + 'static {
-
     const SCOPE_NAME: &'static str;
 
     const JWT_CLAIM: &'static str;

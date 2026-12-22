@@ -157,7 +157,10 @@ fn test_parser_composite_keys_m2m_and_rich_types() {
     let role = &schema.models[0];
     assert_eq!(role.many_to_many.len(), 1);
     assert_eq!(role.many_to_many[0].target_model, "Permission");
-    assert_eq!(role.many_to_many[0].pivot_table.as_deref(), Some("role_permissions"));
+    assert_eq!(
+        role.many_to_many[0].pivot_table.as_deref(),
+        Some("role_permissions")
+    );
 
     let rp = &schema.models[2];
     assert_eq!(rp.primary_keys, vec!["role_id", "permission_id"]);
@@ -184,7 +187,16 @@ fn test_parser_polymorphic_morph_directive() {
 
     let schema = parse_str(source).expect("parsing schema with @morph should succeed");
     let model = &schema.models[0];
-    assert!(model.fields.iter().any(|f| f.name == "commentable_id" && f.field_type == FieldType::Id));
-    assert!(model.fields.iter().any(|f| f.name == "commentable_type" && f.field_type == FieldType::String(None)));
-    assert!(model.composite_indexes.iter().any(|idx| idx == &vec!["commentable_type".to_string(), "commentable_id".to_string()]));
+    assert!(model
+        .fields
+        .iter()
+        .any(|f| f.name == "commentable_id" && f.field_type == FieldType::Id));
+    assert!(model
+        .fields
+        .iter()
+        .any(|f| f.name == "commentable_type" && f.field_type == FieldType::String(None)));
+    assert!(model
+        .composite_indexes
+        .iter()
+        .any(|idx| idx == &vec!["commentable_type".to_string(), "commentable_id".to_string()]));
 }

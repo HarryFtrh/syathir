@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publish all 8 Syathir v3 workspace crates to crates.io in verified topological order
+# Publish all 9 Syathir v3 workspace crates to crates.io in verified topological order
 # (respecting both [dependencies] and [dev-dependencies] without cycles).
 #
 # Usage:
@@ -35,9 +35,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Exact topological DAG order across all 8 v3 workspace crates
+# Exact topological DAG order across all 9 v3 workspace crates
 CRATES=(
   "syathir-core"
+  "syathir-redis"
   "syathir-macros"
   "syathir-orm"
   "syathir-http"

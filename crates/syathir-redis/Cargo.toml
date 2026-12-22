@@ -1,0 +1,21 @@
+[package]
+name = "syathir-redis"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+documentation.workspace = true
+rust-version.workspace = true
+readme = "../../README.md"
+description = "Shared auto-reconnecting multiplexed Redis connection helper for Syathir"
+
+[lints]
+workspace = true
+
+[dependencies]
+redis = { workspace = true }
+tokio = { version = "1", default-features = false, features = ["sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["macros", "rt"] }

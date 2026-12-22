@@ -204,7 +204,11 @@ fn find_balanced_if_end(body: &str) -> Option<(Option<usize>, usize)> {
             i += 6;
             continue;
         }
-        if depth == 1 && top_else_idx.is_none() && rem.starts_with("@else") && is_directive_boundary(&rem[5..]) {
+        if depth == 1
+            && top_else_idx.is_none()
+            && rem.starts_with("@else")
+            && is_directive_boundary(&rem[5..])
+        {
             top_else_idx = Some(i);
             i += 5;
             continue;
@@ -233,7 +237,11 @@ fn find_balanced_foreach_end(body: &str) -> Option<(Option<usize>, usize)> {
             i += 11;
             continue;
         }
-        if depth == 1 && top_empty_idx.is_none() && rem.starts_with("@empty") && is_directive_boundary(&rem[6..]) {
+        if depth == 1
+            && top_empty_idx.is_none()
+            && rem.starts_with("@empty")
+            && is_directive_boundary(&rem[6..])
+        {
             top_empty_idx = Some(i);
             i += 6;
             continue;
@@ -337,65 +345,82 @@ fn render_scoped(template: &str, data: &serde_json::Value, depth: usize) -> Stri
                         None => (None, item_var.trim()),
                     };
                     if !list_path.is_empty() && !item_name.is_empty() {
-                        if let Some((empty_idx, end_idx)) = find_balanced_foreach_end(after_header) {
+                        if let Some((empty_idx, end_idx)) = find_balanced_foreach_end(after_header)
+                        {
                             let loop_body = match empty_idx {
                                 Some(e_idx) => &after_header[..e_idx],
                                 None => &after_header[..end_idx],
                             };
-                            let empty_body = empty_idx.map(|e_idx| &after_header[e_idx + 6..end_idx]);
+                            let empty_body =
+                                empty_idx.map(|e_idx| &after_header[e_idx + 6..end_idx]);
 
                             match get_json_value(data, list_path) {
                                 Some(serde_json::Value::Array(arr)) if !arr.is_empty() => {
                                     let count = arr.len();
-                                    let base_map = data.as_object().cloned().unwrap_or_default();
+                                    let mut loop_val = serde_json::Value::Object(
+                                        data.as_object().cloned().unwrap_or_default(),
+                                    );
+                                    let key_slot = key_name.filter(|k| !k.is_empty());
                                     for (idx, elem) in arr.iter().enumerate() {
-                                        let mut child_map = base_map.clone();
-                                        if let Some(k) = key_name {
-                                            if !k.is_empty() {
-                                                child_map.insert(k.to_string(), serde_json::json!(idx));
+                                        if let serde_json::Value::Object(ref mut loop_map) =
+                                            loop_val
+                                        {
+                                            if let Some(k) = key_slot {
+                                                loop_map
+                                                    .insert(k.to_string(), serde_json::json!(idx));
                                             }
+                                            loop_map.insert(item_name.to_string(), elem.clone());
+                                            loop_map.insert(
+                                                "loop".to_string(),
+                                                serde_json::json!({
+                                                    "index": idx,
+                                                    "iteration": idx + 1,
+                                                    "first": idx == 0,
+                                                    "last": idx + 1 == count,
+                                                    "count": count,
+                                                }),
+                                            );
                                         }
-                                        child_map.insert(item_name.to_string(), elem.clone());
-                                        child_map.insert(
-                                            "loop".to_string(),
-                                            serde_json::json!({
-                                                "index": idx,
-                                                "iteration": idx + 1,
-                                                "first": idx == 0,
-                                                "last": idx + 1 == count,
-                                                "count": count,
-                                            }),
-                                        );
-                                        let child_val = serde_json::Value::Object(child_map);
-                                        out.push_str(&render_scoped(loop_body, &child_val, depth + 1));
+                                        out.push_str(&render_scoped(
+                                            loop_body,
+                                            &loop_val,
+                                            depth + 1,
+                                        ));
                                     }
                                 }
                                 Some(serde_json::Value::Object(obj)) if !obj.is_empty() => {
                                     let count = obj.len();
-                                    let base_map = data.as_object().cloned().unwrap_or_default();
+                                    let mut loop_val = serde_json::Value::Object(
+                                        data.as_object().cloned().unwrap_or_default(),
+                                    );
+                                    let key_slot = key_name.filter(|k| !k.is_empty());
                                     for (idx, (k_str, elem)) in obj.iter().enumerate() {
-                                        let mut child_map = base_map.clone();
-                                        if let Some(k) = key_name {
-                                            if !k.is_empty() {
-                                                child_map.insert(
+                                        if let serde_json::Value::Object(ref mut loop_map) =
+                                            loop_val
+                                        {
+                                            if let Some(k) = key_slot {
+                                                loop_map.insert(
                                                     k.to_string(),
                                                     serde_json::Value::String(k_str.clone()),
                                                 );
                                             }
+                                            loop_map.insert(item_name.to_string(), elem.clone());
+                                            loop_map.insert(
+                                                "loop".to_string(),
+                                                serde_json::json!({
+                                                    "index": idx,
+                                                    "iteration": idx + 1,
+                                                    "first": idx == 0,
+                                                    "last": idx + 1 == count,
+                                                    "count": count,
+                                                }),
+                                            );
                                         }
-                                        child_map.insert(item_name.to_string(), elem.clone());
-                                        child_map.insert(
-                                            "loop".to_string(),
-                                            serde_json::json!({
-                                                "index": idx,
-                                                "iteration": idx + 1,
-                                                "first": idx == 0,
-                                                "last": idx + 1 == count,
-                                                "count": count,
-                                            }),
-                                        );
-                                        let child_val = serde_json::Value::Object(child_map);
-                                        out.push_str(&render_scoped(loop_body, &child_val, depth + 1));
+                                        out.push_str(&render_scoped(
+                                            loop_body,
+                                            &loop_val,
+                                            depth + 1,
+                                        ));
                                     }
                                 }
                                 _ => {
@@ -511,4 +536,3 @@ fn interpolate_variables(template: &str, data: &serde_json::Value) -> String {
 
     out
 }
-

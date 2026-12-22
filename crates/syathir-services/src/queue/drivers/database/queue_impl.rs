@@ -48,11 +48,9 @@ impl Queue for DatabaseQueue {
             return Ok(());
         }
         use syathir_orm::TransactionTrait;
-        let txn = self
-            .db
-            .begin()
-            .await
-            .map_err(|e| SyathirError::Database(format!("Failed to begin tx for batch push: {e}")))?;
+        let txn = self.db.begin().await.map_err(|e| {
+            SyathirError::Database(format!("Failed to begin tx for batch push: {e}"))
+        })?;
         for job in jobs {
             let name = job.job_name();
             let payload = job.serialize_payload()?;
@@ -85,7 +83,10 @@ impl Queue for DatabaseQueue {
                 .await?;
             if let Ok(mut map) = self.job_backoffs.write() {
                 if map.len() > 4096 {
-                    map.clear();
+                    map.retain(|k, _| !k.starts_with("job-"));
+                    if map.len() > 4096 {
+                        map.clear();
+                    }
                 }
                 map.insert(id, backoff);
                 map.insert(name.to_string(), backoff);
@@ -111,7 +112,9 @@ impl Queue for DatabaseQueue {
             format!("SELECT COUNT(*) AS c FROM {table} WHERE queue = ? AND reserved_at IS NULL AND available_at <= ?")
         };
         let in_flight_sql = if pg {
-            format!("SELECT COUNT(*) AS c FROM {table} WHERE queue = $1 AND reserved_at IS NOT NULL")
+            format!(
+                "SELECT COUNT(*) AS c FROM {table} WHERE queue = $1 AND reserved_at IS NOT NULL"
+            )
         } else {
             format!("SELECT COUNT(*) AS c FROM {table} WHERE queue = ? AND reserved_at IS NOT NULL")
         };
@@ -224,7 +227,10 @@ mod failed_table_tests {
             .with_table("bg_jobs")
             .with_failed_table("bg_dead_letters");
         queue.ensure_table().await.unwrap();
-        let id = queue.push_payload("mail.send", "{\"to\":\"a@b.c\"}", 1).await.unwrap();
+        let id = queue
+            .push_payload("mail.send", "{\"to\":\"a@b.c\"}", 1)
+            .await
+            .unwrap();
         queue.move_to_failed(&id, "smtp down").await.unwrap();
         let failed = queue.failed_jobs(10).await.unwrap();
         assert_eq!(failed.len(), 1);

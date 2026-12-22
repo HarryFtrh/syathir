@@ -6,7 +6,6 @@ use syathir_core::Result;
 
 #[async_trait]
 pub trait Listener<E: Event>: Send + Sync + 'static {
-
     async fn handle(&self, event: &E) -> Result<()>;
 }
 

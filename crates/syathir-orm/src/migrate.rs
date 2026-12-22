@@ -1,8 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
 use crate::driver::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
+use chrono::Utc;
 use syathir_core::{Result, SyathirError};
 
 use crate::db::{Backend, Db};
@@ -29,12 +29,11 @@ pub struct MigrationStatus {
 }
 
 impl Migrator {
-
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dirs: vec![dir.into()],
             embedded: Vec::new(),
-            table_name: "syathir_migrations".to_string(),
+            table_name: syathir_core::env_or("MIGRATIONS_TABLE", "syathir_migrations"),
         }
     }
 
@@ -46,7 +45,7 @@ impl Migrator {
                 .iter()
                 .map(|(n, sql)| (n.trim_end_matches(".sql").to_string(), (*sql).to_string()))
                 .collect(),
-            table_name: "syathir_migrations".to_string(),
+            table_name: syathir_core::env_or("MIGRATIONS_TABLE", "syathir_migrations"),
         }
     }
 
@@ -54,7 +53,7 @@ impl Migrator {
         Self {
             dirs: dirs.into_iter().collect(),
             embedded: Vec::new(),
-            table_name: "syathir_migrations".to_string(),
+            table_name: syathir_core::env_or("MIGRATIONS_TABLE", "syathir_migrations"),
         }
     }
 
@@ -107,6 +106,60 @@ impl Migrator {
                     continue;
                 }
                 let body = fs::read_to_string(&path)?
+                    .trim_start_matches('\u{feff}')
+                    .to_string();
+                let (up, down) = split_migration(&body);
+                files.push(MigrationFile {
+                    name,
+                    path,
+                    up,
+                    down,
+                });
+            }
+        }
+        for (name, body) in &self.embedded {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let clean = body.trim_start_matches('\u{feff}');
+            let (up, down) = split_migration(clean);
+            files.push(MigrationFile {
+                name: name.clone(),
+                path: PathBuf::from(format!("<embedded>/{name}.sql")),
+                up,
+                down,
+            });
+        }
+        files.sort_by(|a, b| a.name.cmp(&b.name));
+        files.dedup_by(|a, b| a.name == b.name);
+        Ok(files)
+    }
+
+    async fn discover_async(&self) -> Result<Vec<MigrationFile>> {
+        let mut files = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for dir in &self.dirs {
+            if !tokio::fs::try_exists(dir).await.unwrap_or(false) {
+                continue;
+            }
+            let mut entries = tokio::fs::read_dir(dir).await?;
+            while let Some(entry) = entries.next_entry().await? {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("sql") {
+                    continue;
+                }
+                let name = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .ok_or_else(|| {
+                        SyathirError::Config(format!("bad migration name: {}", path.display()))
+                    })?
+                    .to_string();
+                if !seen.insert(name.clone()) {
+                    continue;
+                }
+                let body = tokio::fs::read_to_string(&path)
+                    .await?
                     .trim_start_matches('\u{feff}')
                     .to_string();
                 let (up, down) = split_migration(&body);
@@ -194,7 +247,7 @@ impl Migrator {
     }
 
     pub async fn status(&self, db: &Db) -> Result<Vec<MigrationStatus>> {
-        let files = self.discover()?;
+        let files = self.discover_async().await?;
         let applied = self.applied(db).await?;
         let map: std::collections::HashMap<_, _> = applied.into_iter().collect();
         Ok(files
@@ -211,15 +264,15 @@ impl Migrator {
     }
 
     pub async fn up(&self, db: &Db) -> Result<Vec<String>> {
-        let lock_key = migrator_lock_key(&self.dirs);
+        let lock_key = migrator_lock_key_async(&self.dirs).await;
         let lock = acquire_migration_lock(db, lock_key).await?;
         let res = self.up_unlocked(db).await;
-        release_migration_lock(lock, lock_key).await;
+        lock.release().await;
         res
     }
 
     async fn up_unlocked(&self, db: &Db) -> Result<Vec<String>> {
-        let files = self.discover()?;
+        let files = self.discover_async().await?;
         let applied: std::collections::HashSet<_> = self
             .applied(db)
             .await?
@@ -248,10 +301,10 @@ impl Migrator {
     }
 
     pub async fn down(&self, db: &Db, steps: u32) -> Result<Vec<String>> {
-        let lock_key = migrator_lock_key(&self.dirs);
+        let lock_key = migrator_lock_key_async(&self.dirs).await;
         let lock = acquire_migration_lock(db, lock_key).await?;
         let res = self.down_unlocked(db, steps).await;
-        release_migration_lock(lock, lock_key).await;
+        lock.release().await;
         res
     }
 
@@ -261,7 +314,7 @@ impl Migrator {
         if applied.is_empty() {
             return Ok(Vec::new());
         }
-        let files = self.discover()?;
+        let files = self.discover_async().await?;
         let by_name: std::collections::HashMap<_, _> =
             files.into_iter().map(|f| (f.name.clone(), f)).collect();
 
@@ -300,21 +353,124 @@ impl Migrator {
     }
 }
 
-fn migrator_lock_key(dirs: &[PathBuf]) -> i64 {
+async fn migrator_lock_key_async(dirs: &[PathBuf]) -> i64 {
     let mut key = String::from("syathir_migrate:");
     if let Some(first) = dirs.first() {
-        let canonical = fs::canonicalize(first).unwrap_or_else(|_| first.clone());
+        let canonical = tokio::fs::canonicalize(first)
+            .await
+            .unwrap_or_else(|_| first.clone());
         key.push_str(&canonical.to_string_lossy());
     }
     crate::fnv1a_i64(&key)
 }
 
-pub(crate) enum MigrationLock {
+enum MigrationLockInner {
     #[cfg(feature = "postgres")]
-    Postgres(sqlx::pool::PoolConnection<sqlx::Postgres>),
+    Postgres(sqlx::pool::PoolConnection<sqlx::Postgres>, i64),
     #[cfg(feature = "mysql")]
     MySql(sqlx::pool::PoolConnection<sqlx::MySql>, String),
     None,
+}
+
+/// Cancel-safe RAII guard for a database migration advisory lock.
+///
+/// On normal completion, call [`Self::release`] to unlock explicitly before
+/// returning the connection to the pool. If dropped early (future cancellation
+/// or panic), `Drop` spawns an async unlock task on the current Tokio runtime
+/// (or detaches the connection if no runtime is active) so the session lock is
+/// never leaked back into the connection pool.
+pub(crate) struct MigrationLock {
+    inner: Option<MigrationLockInner>,
+}
+
+impl MigrationLock {
+    pub(crate) async fn release(mut self) {
+        let Some(inner) = self.inner.take() else {
+            return;
+        };
+        match inner {
+            #[cfg(feature = "postgres")]
+            MigrationLockInner::Postgres(mut c, key) => {
+                if let Err(err) = sqlx::query("SELECT pg_advisory_unlock($1)")
+                    .bind(key)
+                    .execute(&mut *c)
+                    .await
+                {
+                    tracing::warn!(
+                        key,
+                        error = %err,
+                        "Failed to release PostgreSQL migration advisory lock"
+                    );
+                }
+            }
+            #[cfg(feature = "mysql")]
+            MigrationLockInner::MySql(mut c, lock_name) => {
+                if let Err(err) = sqlx::query("SELECT RELEASE_LOCK(?)")
+                    .bind(&lock_name)
+                    .execute(&mut *c)
+                    .await
+                {
+                    tracing::warn!(
+                        error = %err,
+                        lock_name = %lock_name,
+                        "Failed to release MySQL migration advisory lock"
+                    );
+                }
+            }
+            MigrationLockInner::None => {}
+        }
+    }
+}
+
+impl Drop for MigrationLock {
+    fn drop(&mut self) {
+        let Some(inner) = self.inner.take() else {
+            return;
+        };
+        match inner {
+            #[cfg(feature = "postgres")]
+            MigrationLockInner::Postgres(mut c, key) => {
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        if let Err(err) = sqlx::query("SELECT pg_advisory_unlock($1)")
+                            .bind(key)
+                            .execute(&mut *c)
+                            .await
+                        {
+                            tracing::warn!(
+                                key,
+                                error = %err,
+                                "Failed to release PostgreSQL migration advisory lock during drop cleanup"
+                            );
+                        }
+                    });
+                } else {
+                    let _ = c.detach();
+                }
+            }
+            #[cfg(feature = "mysql")]
+            MigrationLockInner::MySql(mut c, lock_name) => {
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        if let Err(err) = sqlx::query("SELECT RELEASE_LOCK(?)")
+                            .bind(&lock_name)
+                            .execute(&mut *c)
+                            .await
+                        {
+                            tracing::warn!(
+                                error = %err,
+                                lock_name = %lock_name,
+                                "Failed to release MySQL migration advisory lock during drop cleanup"
+                            );
+                        }
+                    });
+                } else {
+                    let _ = c.detach();
+                }
+            }
+            MigrationLockInner::None => {}
+        }
+    }
 }
 
 pub(crate) async fn acquire_migration_lock(db: &Db, key: i64) -> Result<MigrationLock> {
@@ -326,7 +482,9 @@ pub(crate) async fn acquire_migration_lock(db: &Db, key: i64) -> Result<Migratio
             .execute(&mut *conn)
             .await
             .map_err(db_err)?;
-        return Ok(MigrationLock::Postgres(conn));
+        return Ok(MigrationLock {
+            inner: Some(MigrationLockInner::Postgres(conn, key)),
+        });
     }
 
     #[cfg(feature = "mysql")]
@@ -343,38 +501,15 @@ pub(crate) async fn acquire_migration_lock(db: &Db, key: i64) -> Result<Migratio
                 "Failed to acquire MySQL migration advisory lock `{lock_name}` within timeout"
             )));
         }
-        return Ok(MigrationLock::MySql(conn, lock_name));
+        return Ok(MigrationLock {
+            inner: Some(MigrationLockInner::MySql(conn, lock_name)),
+        });
     }
 
     let _ = (db, key);
-    Ok(MigrationLock::None)
-}
-
-pub(crate) async fn release_migration_lock(lock: MigrationLock, key: i64) {
-    let _ = key;
-    match lock {
-        #[cfg(feature = "postgres")]
-        MigrationLock::Postgres(mut c) => {
-            if let Err(err) = sqlx::query("SELECT pg_advisory_unlock($1)")
-                .bind(key)
-                .execute(&mut *c)
-                .await
-            {
-                tracing::warn!(error = %err, "Failed to release PostgreSQL migration advisory lock");
-            }
-        }
-        #[cfg(feature = "mysql")]
-        MigrationLock::MySql(mut c, lock_name) => {
-            if let Err(err) = sqlx::query("SELECT RELEASE_LOCK(?)")
-                .bind(&lock_name)
-                .execute(&mut *c)
-                .await
-            {
-                tracing::warn!(error = %err, lock_name = %lock_name, "Failed to release MySQL migration advisory lock");
-            }
-        }
-        MigrationLock::None => {}
-    }
+    Ok(MigrationLock {
+        inner: Some(MigrationLockInner::None),
+    })
 }
 
 fn split_migration(body: &str) -> (String, String) {
@@ -403,7 +538,6 @@ fn split_migration(body: &str) -> (String, String) {
                 down.push('\n');
             }
             Section::None => {
-
                 up.push_str(line);
                 up.push('\n');
             }
@@ -413,7 +547,6 @@ fn split_migration(body: &str) -> (String, String) {
     if body.to_ascii_lowercase().contains("migrate:up")
         || body.to_ascii_lowercase().contains("+migrate up")
     {
-
         let mut up2 = String::new();
         let mut down2 = String::new();
         let mut section = Section::None;
@@ -464,7 +597,13 @@ fn has_no_transaction_directive(sql: &str) -> bool {
     })
 }
 
-async fn exec_migration_up(db: &Db, table: &str, name: &str, up_sql: &str, batch: i32) -> Result<()> {
+async fn exec_migration_up(
+    db: &Db,
+    table: &str,
+    name: &str,
+    up_sql: &str,
+    batch: i32,
+) -> Result<()> {
     let script = up_sql.trim();
     if has_no_transaction_directive(script) {
         if !script.is_empty() {
@@ -566,7 +705,7 @@ impl SqlSeeder {
         Self {
             dir: dir.into(),
             embedded: Vec::new(),
-            table_name: "syathir_seeders".to_string(),
+            table_name: syathir_core::env_or("SEEDERS_TABLE", "syathir_seeders"),
         }
     }
 
@@ -578,7 +717,7 @@ impl SqlSeeder {
                 .iter()
                 .map(|(n, sql)| (n.trim_end_matches(".sql").to_string(), (*sql).to_string()))
                 .collect(),
-            table_name: "syathir_seeders".to_string(),
+            table_name: syathir_core::env_or("SEEDERS_TABLE", "syathir_seeders"),
         }
     }
 
@@ -646,19 +785,42 @@ impl SqlSeeder {
         Ok(out)
     }
 
+    async fn discover_async(&self) -> Result<Vec<(String, PathBuf)>> {
+        let is_dir = tokio::fs::metadata(&self.dir)
+            .await
+            .map(|m| m.is_dir())
+            .unwrap_or(false);
+        if !is_dir {
+            return Ok(Vec::new());
+        }
+        let mut entries = tokio::fs::read_dir(&self.dir).await?;
+        let mut files: Vec<(String, PathBuf)> = Vec::new();
+        while let Some(entry) = entries.next_entry().await? {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("sql") {
+                continue;
+            }
+            if let Some(stem) = path.file_stem() {
+                files.push((stem.to_string_lossy().to_string(), path));
+            }
+        }
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(files)
+    }
+
     pub async fn run(&self, db: &Db, force: bool) -> Result<Vec<String>> {
-        let lock_key = migrator_lock_key(&[self.dir.join("__syathir_seed__")]);
+        let lock_key = migrator_lock_key_async(&[self.dir.join("__syathir_seed__")]).await;
         let lock = acquire_migration_lock(db, lock_key).await?;
         let res = self.run_unlocked(db, force).await;
-        release_migration_lock(lock, lock_key).await;
+        lock.release().await;
         res
     }
 
     async fn run_unlocked(&self, db: &Db, force: bool) -> Result<Vec<String>> {
         let applied = self.applied(db).await?;
         let mut items: Vec<(String, String)> = Vec::new();
-        for (name, path) in self.discover()? {
-            let body = fs::read_to_string(&path)?;
+        for (name, path) in self.discover_async().await? {
+            let body = tokio::fs::read_to_string(&path).await?;
             items.push((name, body));
         }
         for (name, body) in &self.embedded {
@@ -689,12 +851,20 @@ impl SqlSeeder {
                     format!("INSERT INTO {table} (seeder) VALUES (?)"),
                 ),
             };
-            txn.execute(Statement::from_sql_and_values(backend, &del, [name.clone().into()]))
-                .await
-                .map_err(db_err)?;
-            txn.execute(Statement::from_sql_and_values(backend, &ins, [name.clone().into()]))
-                .await
-                .map_err(db_err)?;
+            txn.execute(Statement::from_sql_and_values(
+                backend,
+                &del,
+                [name.clone().into()],
+            ))
+            .await
+            .map_err(db_err)?;
+            txn.execute(Statement::from_sql_and_values(
+                backend,
+                &ins,
+                [name.clone().into()],
+            ))
+            .await
+            .map_err(db_err)?;
             txn.commit().await.map_err(db_err)?;
             ran.push(name);
         }
@@ -773,9 +943,12 @@ pub fn default_migrator(app_root: impl AsRef<Path>) -> Migrator {
 }
 
 pub async fn boot_database_url(app_root: impl AsRef<Path>, url: &str) -> Result<crate::Db> {
-    let root = app_root.as_ref();
+    let root = app_root.as_ref().to_path_buf();
     let db = Db::connect(url).await?;
-    let ran = default_migrator(root).up(&db).await?;
+    let migrator = tokio::task::spawn_blocking(move || default_migrator(&root))
+        .await
+        .map_err(|e| SyathirError::Internal(format!("migrator discovery task failed: {e}")))?;
+    let ran = migrator.up(&db).await?;
     if ran.is_empty() {
         tracing::info!("migrations: up to date");
     } else {
@@ -787,11 +960,19 @@ pub async fn boot_database_url(app_root: impl AsRef<Path>, url: &str) -> Result<
 pub async fn boot_database(app_root: impl AsRef<Path>) -> Result<crate::Db> {
     use crate::Db;
 
-    let root = app_root.as_ref();
-    let url = resolve_database_url(root)?;
+    let root = app_root.as_ref().to_path_buf();
+    let root_for_url = root.clone();
+    let url = tokio::task::spawn_blocking(move || resolve_database_url(&root_for_url))
+        .await
+        .map_err(|e| {
+            SyathirError::Internal(format!("database url resolution task failed: {e}"))
+        })??;
     let db = Db::connect(&url).await?;
     tracing::info!(backend = ?db.backend(), "connected to database");
-    let ran = default_migrator(root).up(&db).await?;
+    let migrator = tokio::task::spawn_blocking(move || default_migrator(&root))
+        .await
+        .map_err(|e| SyathirError::Internal(format!("migrator discovery task failed: {e}")))?;
+    let ran = migrator.up(&db).await?;
     if ran.is_empty() {
         tracing::info!("migrations: up to date");
     } else {
@@ -848,7 +1029,11 @@ mod tests {
         let dir = tempdir().unwrap();
         let seed_dir = dir.path().join("seeders");
         fs::create_dir_all(&seed_dir).unwrap();
-        fs::write(seed_dir.join("002_more.sql"), "INSERT INTO tags (label) VALUES ('b');").unwrap();
+        fs::write(
+            seed_dir.join("002_more.sql"),
+            "INSERT INTO tags (label) VALUES ('b');",
+        )
+        .unwrap();
         fs::write(
             seed_dir.join("001_base.sql"),
             "CREATE TABLE IF NOT EXISTS tags (label TEXT NOT NULL);\nINSERT INTO tags (label) VALUES ('a');",
@@ -858,7 +1043,10 @@ mod tests {
 
         let db = Db::memory().await.unwrap();
         let seeder = SqlSeeder::new(&seed_dir);
-        assert_eq!(seeder.run(&db, false).await.unwrap(), vec!["001_base", "002_more"]);
+        assert_eq!(
+            seeder.run(&db, false).await.unwrap(),
+            vec!["001_base", "002_more"]
+        );
         assert!(seeder.run(&db, false).await.unwrap().is_empty());
         assert_eq!(seeder.run(&db, true).await.unwrap().len(), 2);
         let rows = db
@@ -870,7 +1058,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rows.len(), 4);
-        assert!(SqlSeeder::new(dir.path().join("missing")).run(&db, false).await.unwrap().is_empty());
+        assert!(SqlSeeder::new(dir.path().join("missing"))
+            .run(&db, false)
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]
@@ -986,10 +1178,7 @@ DROP TABLE users;
         let rolled = migrator.down(&db, 2).await.unwrap();
         assert_eq!(
             rolled,
-            vec![
-                "01_early_name_applied_second",
-                "02_late_name_applied_first"
-            ]
+            vec!["01_early_name_applied_second", "02_late_name_applied_first"]
         );
     }
 }

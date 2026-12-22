@@ -3,11 +3,12 @@ use syathir::orm::{ConnectionTrait, DatabaseBackend, Db, SqlExt, Statement, Valu
 #[tokio::test]
 async fn test_postgres_rls_jsonb_fts_and_skip_locked() {
     let Ok(pg_url) = std::env::var("TEST_POSTGRES_URL") else {
-
         return;
     };
 
-    let db = Db::postgres(&pg_url).await.expect("connect to TEST_POSTGRES_URL");
+    let db = Db::postgres(&pg_url)
+        .await
+        .expect("connect to TEST_POSTGRES_URL");
 
     db.exec("DROP TABLE IF EXISTS _syathir_ci_items", ())
         .await
@@ -23,9 +24,12 @@ async fn test_postgres_rls_jsonb_fts_and_skip_locked() {
     )
     .await
     .unwrap();
-    db.exec("ALTER TABLE _syathir_ci_items ENABLE ROW LEVEL SECURITY", ())
-        .await
-        .unwrap();
+    db.exec(
+        "ALTER TABLE _syathir_ci_items ENABLE ROW LEVEL SECURITY",
+        (),
+    )
+    .await
+    .unwrap();
     db.exec("ALTER TABLE _syathir_ci_items FORCE ROW LEVEL SECURITY", ())
         .await
         .unwrap();
@@ -93,9 +97,10 @@ async fn test_postgres_rls_jsonb_fts_and_skip_locked() {
                         Value::from("tags"),
                         Value::from("Packing Tape"),
                     ],
-                ))
-                .await
-                .map_err(|e| syathir::SyathirError::Internal(e.to_string()))?;
+                ),
+            )
+            .await
+            .map_err(|e| syathir::SyathirError::Internal(e.to_string()))?;
             assert_eq!(rows.len(), 1);
             Ok(())
         })
@@ -145,17 +150,27 @@ async fn test_postgres_rls_jsonb_fts_and_skip_locked() {
             "PgCiJob"
         }
     }
-    syathir::queue::Queue::push(&*pg_queue, Box::new(PgCiJob)).await.unwrap();
+    syathir::queue::Queue::push(&*pg_queue, Box::new(PgCiJob))
+        .await
+        .unwrap();
     let worker = syathir::queue::Worker::new(pg_queue).without_restart_signal();
     assert!(worker.process_next().await.unwrap());
 
-    let _ = db.exec("DROP TABLE IF EXISTS _syathir_pg_ci_jobs_failed", ()).await;
-    let _ = db.exec("DROP TABLE IF EXISTS _syathir_pg_ci_jobs", ()).await;
+    let _ = db
+        .exec("DROP TABLE IF EXISTS _syathir_pg_ci_jobs_failed", ())
+        .await;
+    let _ = db
+        .exec("DROP TABLE IF EXISTS _syathir_pg_ci_jobs", ())
+        .await;
     let _ = migrator.down(&db, 1).await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-#[cfg(all(feature = "redis-cache", feature = "redis-feature", feature = "redis-limiter"))]
+#[cfg(all(
+    feature = "redis-cache",
+    feature = "redis-feature",
+    feature = "redis-limiter"
+))]
 #[tokio::test]
 async fn test_redis_cache_feature_and_limiter_roundtrip() {
     let Ok(redis_url) = std::env::var("TEST_REDIS_URL") else {
@@ -170,7 +185,11 @@ async fn test_redis_cache_feature_and_limiter_roundtrip() {
         RedisDriver::connect(&redis_url).expect("connect redis cache"),
     ));
     cache
-        .put("syathir:ci:ping", &"pong", std::time::Duration::from_secs(30))
+        .put(
+            "syathir:ci:ping",
+            &"pong",
+            std::time::Duration::from_secs(30),
+        )
         .await
         .unwrap();
     let got: Option<String> = cache.get("syathir:ci:ping").await.unwrap();
@@ -191,7 +210,11 @@ async fn test_redis_cache_feature_and_limiter_roundtrip() {
     assert!(status.allowed);
 }
 
-#[cfg(all(feature = "postgres", feature = "database-queue", feature = "database-auth"))]
+#[cfg(all(
+    feature = "postgres",
+    feature = "database-queue",
+    feature = "database-auth"
+))]
 #[tokio::test]
 async fn test_postgres_migrator_seeder_outbox_and_rbac_integration() {
     let Ok(db_url) = std::env::var("TEST_DATABASE_URL") else {
@@ -228,17 +251,26 @@ async fn test_postgres_migrator_seeder_outbox_and_rbac_integration() {
     .unwrap();
 
     let migrator = Migrator::new(&mig_dir).with_table("ci_syathir_migrations");
-    let _ = db.exec("DROP TABLE IF EXISTS ci_syathir_migrations", ()).await;
+    let _ = db
+        .exec("DROP TABLE IF EXISTS ci_syathir_migrations", ())
+        .await;
     let _ = db.exec("DROP TABLE IF EXISTS ci_items", ()).await;
     let ran = migrator.up(&db).await.expect("pg migrator up");
     assert_eq!(ran.len(), 2);
 
     let seeder = SqlSeeder::new(&seed_dir);
-    let _ = db.exec("DELETE FROM syathir_seeders WHERE seeder = '001_ci_seed'", ()).await;
+    let _ = db
+        .exec(
+            "DELETE FROM syathir_seeders WHERE seeder = '001_ci_seed'",
+            (),
+        )
+        .await;
     assert_eq!(seeder.run(&db, false).await.unwrap(), vec!["001_ci_seed"]);
     assert!(seeder.run(&db, false).await.unwrap().is_empty());
 
-    let outbox = DatabaseOutbox::from_db(&db).with_table("ci_event_outbox").unwrap();
+    let outbox = DatabaseOutbox::from_db(&db)
+        .with_table("ci_event_outbox")
+        .unwrap();
     outbox.ensure_table().await.unwrap();
     let tx = db.begin().await.unwrap();
     outbox
@@ -258,9 +290,12 @@ async fn test_postgres_migrator_seeder_outbox_and_rbac_integration() {
         .upsert_role("CI_MANAGER", "CI Manager", None, false)
         .await
         .unwrap();
-    rbac.seed_permissions(&[("ci:read", "ci", "Read CI"), ("ci:delete", "ci", "Delete CI")])
-        .await
-        .unwrap();
+    rbac.seed_permissions(&[
+        ("ci:read", "ci", "Read CI"),
+        ("ci:delete", "ci", "Delete CI"),
+    ])
+    .await
+    .unwrap();
     rbac.set_role_permissions(role_id, &["ci:read".into(), "ci:delete".into()])
         .await
         .unwrap();
@@ -280,7 +315,9 @@ async fn test_postgres_migrator_seeder_outbox_and_rbac_integration() {
 
     let _ = db.exec("DROP TABLE IF EXISTS ci_event_outbox", ()).await;
     let _ = db.exec("DROP TABLE IF EXISTS ci_items", ()).await;
-    let _ = db.exec("DROP TABLE IF EXISTS ci_syathir_migrations", ()).await;
+    let _ = db
+        .exec("DROP TABLE IF EXISTS ci_syathir_migrations", ())
+        .await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
@@ -307,8 +344,14 @@ async fn test_redis_token_store_roundtrip_and_revoke_all() {
         .await
         .unwrap();
 
-    assert_eq!(store.subject(&long_tok).await.unwrap().as_deref(), Some("ci-user-1"));
-    assert_eq!(store.subject(&short_tok).await.unwrap().as_deref(), Some("ci-user-1"));
+    assert_eq!(
+        store.subject(&long_tok).await.unwrap().as_deref(),
+        Some("ci-user-1")
+    );
+    assert_eq!(
+        store.subject(&short_tok).await.unwrap().as_deref(),
+        Some("ci-user-1")
+    );
 
     let revoked = store.revoke_all_for_subject("ci-user-1").await.unwrap();
     assert!(revoked >= 2);

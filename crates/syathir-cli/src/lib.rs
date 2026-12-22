@@ -77,7 +77,10 @@ pub fn run() -> Result<()> {
                     let conf = wizard::prompt_wizard(maybe_name.as_deref(), &path)?;
                     new_app(&conf.name, &conf.path, &conf.frontend)?;
                     if conf.flutter {
-                        println!("\x1b[1;32m✓ Scaffolding Flutter client for `{}`...\x1b[0m", conf.name);
+                        println!(
+                            "\x1b[1;32m✓ Scaffolding Flutter client for `{}`...\x1b[0m",
+                            conf.name
+                        );
                         let project_dir = conf.path.join(to_snake(&conf.name));
                         let schema_file = project_dir.join("schema.syathir");
                         if schema_file.exists() {
@@ -250,7 +253,9 @@ pub fn run() -> Result<()> {
         } => pollster_run(repl::run_repl(&path, execute, allow_write))?,
         Commands::Db { action } => match *action {
             DbCmd::Migrate { path } => pollster_run(migrate_cmd(path))?,
-            DbCmd::Fresh { seed, path } => pollster_run(migrate_fresh_cmd(path, seed))?,
+            DbCmd::Fresh { seed, force, path } => {
+                pollster_run(migrate_fresh_cmd(path, seed, force))?
+            }
             DbCmd::Rollback { path, steps } => pollster_run(rollback_cmd(path, steps))?,
             DbCmd::Status { path } => pollster_run(migration_status_cmd(path))?,
             DbCmd::Diff {
@@ -303,9 +308,7 @@ pub fn run() -> Result<()> {
             QueueCmd::Failed { queue, limit, path } => {
                 pollster_run(queue_failed_cmd(path, queue, limit))?
             }
-            QueueCmd::Retry { id, queue, path } => {
-                pollster_run(queue_retry_cmd(path, queue, id))?
-            }
+            QueueCmd::Retry { id, queue, path } => pollster_run(queue_retry_cmd(path, queue, id))?,
             QueueCmd::Flush { queue, path } => pollster_run(queue_flush_cmd(path, queue))?,
             QueueCmd::Restart { path } => queue_restart_cmd(&path)?,
             QueueCmd::Pause { path } => queue_pause_cmd(&path)?,
@@ -355,7 +358,13 @@ pub fn run() -> Result<()> {
                 database_url,
                 path,
             } => {
-                backup::run_backup(&path, &output_dir, keep, key.as_deref(), database_url.as_deref())?;
+                backup::run_backup(
+                    &path,
+                    &output_dir,
+                    keep,
+                    key.as_deref(),
+                    database_url.as_deref(),
+                )?;
             }
             BackupCmd::Restore {
                 file,

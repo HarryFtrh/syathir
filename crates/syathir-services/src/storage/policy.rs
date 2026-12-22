@@ -6,7 +6,6 @@ use crate::storage::Driver;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageWebpMode {
-
     AutoConvert { quality: u8 },
 
     StrictWebpOnly,
@@ -26,7 +25,10 @@ pub enum DetectedKind {
 
 impl DetectedKind {
     pub fn is_image(self) -> bool {
-        matches!(self, Self::Webp | Self::Jpeg | Self::Png | Self::Gif | Self::Bmp)
+        matches!(
+            self,
+            Self::Webp | Self::Jpeg | Self::Png | Self::Gif | Self::Bmp
+        )
     }
 
     pub fn ext(self) -> &'static str {
@@ -92,7 +94,6 @@ pub struct SecureUpload {
 }
 
 impl SecureUpload {
-
     pub fn new(disk: Arc<dyn Driver>, directory: impl Into<String>) -> Self {
         Self {
             disk,
@@ -150,15 +151,18 @@ impl SecureUpload {
         )
         .map_err(|msg| SyathirError::Validation(msg.to_string()))?;
 
-        let (final_bytes, final_kind, converted) = if kind.is_image() && kind != DetectedKind::Webp {
+        let (final_bytes, final_kind, converted) = if kind.is_image() && kind != DetectedKind::Webp
+        {
             match self.webp_mode {
                 ImageWebpMode::StrictWebpOnly => {
                     return Err(SyathirError::Validation(
-                        "Only WebP images are accepted (convert image to WebP before uploading)".into(),
+                        "Only WebP images are accepted (convert image to WebP before uploading)"
+                            .into(),
                     ));
                 }
                 ImageWebpMode::AutoConvert { quality } => {
-                    let webp_bytes = convert_to_webp_via_cwebp(bytes, quality.clamp(1, 100)).await?;
+                    let webp_bytes =
+                        convert_to_webp_via_cwebp(bytes, quality.clamp(1, 100)).await?;
                     (webp_bytes, DetectedKind::Webp, true)
                 }
                 ImageWebpMode::AllowOriginal => (bytes.to_vec(), kind, false),
@@ -192,7 +196,10 @@ async fn convert_to_webp_via_cwebp(input: &[u8], quality: u8) -> Result<Vec<u8>>
     let cwebp_bin = syathir_core::env_or("CWEBP_BIN", "cwebp");
     let cwebp_trimmed = cwebp_bin.trim();
     let cwebp_path = std::path::Path::new(cwebp_trimmed);
-    let cwebp_basename = cwebp_path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let cwebp_basename = cwebp_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
     if cwebp_trimmed.is_empty()
         || cwebp_trimmed.bytes().any(|b| b < 0x20 || b == 0x7F)
         || cwebp_path
@@ -230,7 +237,6 @@ async fn convert_to_webp_via_cwebp(input: &[u8], quality: u8) -> Result<Vec<u8>>
     let mut stderr = child.stderr.take();
 
     let run = async {
-
         let write_fut = async {
             if let Some(ref mut s) = stdin {
                 if let Err(e) = s.write_all(input).await {
@@ -251,7 +257,9 @@ async fn convert_to_webp_via_cwebp(input: &[u8], quality: u8) -> Result<Vec<u8>>
                 out.take(max_webp_out + 1)
                     .read_to_end(&mut buf)
                     .await
-                    .map_err(|e| SyathirError::Internal(format!("Failed reading cwebp stdout: {e}")))?;
+                    .map_err(|e| {
+                        SyathirError::Internal(format!("Failed reading cwebp stdout: {e}"))
+                    })?;
             }
             if buf.len() > max_webp_out as usize {
                 return Err(SyathirError::Validation(
@@ -267,7 +275,9 @@ async fn convert_to_webp_via_cwebp(input: &[u8], quality: u8) -> Result<Vec<u8>>
                 err.take(MAX_STDERR_OUT)
                     .read_to_end(&mut buf)
                     .await
-                    .map_err(|e| SyathirError::Internal(format!("Failed reading cwebp stderr: {e}")))?;
+                    .map_err(|e| {
+                        SyathirError::Internal(format!("Failed reading cwebp stderr: {e}"))
+                    })?;
             }
             Ok::<Vec<u8>, SyathirError>(buf)
         };
@@ -277,7 +287,9 @@ async fn convert_to_webp_via_cwebp(input: &[u8], quality: u8) -> Result<Vec<u8>>
             .wait()
             .await
             .map_err(|e| SyathirError::Internal(format!("cwebp execution failed: {e}")))?;
-        Ok::<(std::process::ExitStatus, Vec<u8>, Vec<u8>), SyathirError>((status, out_bytes, err_bytes))
+        Ok::<(std::process::ExitStatus, Vec<u8>, Vec<u8>), SyathirError>((
+            status, out_bytes, err_bytes,
+        ))
     };
 
     let (status, out_bytes, err_bytes) =
@@ -307,7 +319,9 @@ mod tests {
 
     #[tokio::test]
     async fn secure_upload_enforces_webp_magic_bytes_and_encrypts_at_rest() {
-        let enc = Arc::new(EncryptedDisk::from_secret(MemoryDisk::default(), "test-key").unwrap());
+        let enc = Arc::new(
+            EncryptedDisk::from_secret(MemoryDisk::default(), "test-key-16-bytes-long!").unwrap(),
+        );
         let uploader = SecureUpload::new(enc.clone(), "avatars")
             .webp_mode(ImageWebpMode::StrictWebpOnly)
             .allow_pdf(true);

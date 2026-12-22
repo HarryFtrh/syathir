@@ -223,7 +223,8 @@ impl reqwest::dns::Resolve for SafeAlertDnsResolver {
                             "Blocked webhook alert to private/reserved IP {} for host {host}",
                             addr.ip()
                         ),
-                    )) as Box<dyn std::error::Error + Send + Sync>);
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
                 }
                 safe.push(addr);
             }
@@ -244,8 +245,11 @@ pub struct WebhookAlertSink {
 #[cfg(feature = "http-client")]
 impl WebhookAlertSink {
     pub fn new(url: impl Into<String>) -> Self {
+        let timeout_secs = syathir_core::env_parse("ALERT_WEBHOOK_TIMEOUT_SECS", 5u64)
+            .unwrap_or(5)
+            .max(1);
         let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(timeout_secs))
             .redirect(reqwest::redirect::Policy::none())
             .dns_resolver(Arc::new(SafeAlertDnsResolver))
             .build()
@@ -291,10 +295,9 @@ impl ScheduleAlertSink for WebhookAlertSink {
         if let Some(ref token) = self.bearer_token {
             req = req.bearer_auth(token);
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| syathir_core::SyathirError::Internal(format!("Webhook alert error: {e}")))?;
+        let resp = req.send().await.map_err(|e| {
+            syathir_core::SyathirError::Internal(format!("Webhook alert error: {e}"))
+        })?;
         if !resp.status().is_success() {
             return Err(syathir_core::SyathirError::Internal(format!(
                 "Webhook alert returned HTTP {}",

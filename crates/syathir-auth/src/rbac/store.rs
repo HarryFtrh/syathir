@@ -9,8 +9,7 @@ struct CachedEffective {
 }
 
 #[cfg(feature = "database")]
-type EffectiveCache =
-    std::collections::HashMap<(i64, Option<(String, String)>), CachedEffective>;
+type EffectiveCache = std::collections::HashMap<(i64, Option<(String, String)>), CachedEffective>;
 
 #[cfg(feature = "database")]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,9 +30,15 @@ impl Default for RbacTables {
         Self {
             roles: syathir_core::env_or("RBAC_ROLES_TABLE", "roles"),
             permissions: syathir_core::env_or("RBAC_PERMISSIONS_TABLE", "permissions"),
-            role_permissions: syathir_core::env_or("RBAC_ROLE_PERMISSIONS_TABLE", "role_permissions"),
+            role_permissions: syathir_core::env_or(
+                "RBAC_ROLE_PERMISSIONS_TABLE",
+                "role_permissions",
+            ),
             user_roles: syathir_core::env_or("RBAC_USER_ROLES_TABLE", "user_roles"),
-            user_permissions: syathir_core::env_or("RBAC_USER_PERMISSIONS_TABLE", "user_permissions"),
+            user_permissions: syathir_core::env_or(
+                "RBAC_USER_PERMISSIONS_TABLE",
+                "user_permissions",
+            ),
             users: syathir_core::env_or("RBAC_USERS_TABLE", "users"),
             users_id_col: syathir_core::env_or("RBAC_USERS_ID_COL", "id"),
             users_role_id_col: syathir_core::env_or("RBAC_USERS_ROLE_ID_COL", "role_id"),
@@ -79,7 +84,7 @@ pub struct DatabaseRbacStore {
     cache_ttl: std::time::Duration,
     cache_max_entries: usize,
     #[cfg(feature = "redis")]
-    redis: Option<crate::redis_conn::SharedRedisConn>,
+    redis: Option<syathir_redis::SharedRedisConn>,
     #[cfg(feature = "redis")]
     redis_prefix: String,
 }
@@ -87,16 +92,25 @@ pub struct DatabaseRbacStore {
 #[cfg(feature = "database")]
 impl DatabaseRbacStore {
     pub fn from_db(db: &syathir_orm::Db) -> Self {
+        let cache_ttl_secs = syathir_core::env_parse("AUTH_RBAC_CACHE_TTL_SECS", 60u64)
+            .unwrap_or(60)
+            .max(1);
+        let cache_max_entries = syathir_core::env_parse(
+            "AUTH_RBAC_CACHE_MAX_ENTRIES",
+            DEFAULT_RBAC_CACHE_MAX_ENTRIES,
+        )
+        .unwrap_or(DEFAULT_RBAC_CACHE_MAX_ENTRIES)
+        .max(1);
         Self {
             db: db.clone(),
             tables: RbacTables::default(),
             cache: std::sync::Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-            cache_ttl: std::time::Duration::from_secs(60),
-            cache_max_entries: DEFAULT_RBAC_CACHE_MAX_ENTRIES,
+            cache_ttl: std::time::Duration::from_secs(cache_ttl_secs),
+            cache_max_entries,
             #[cfg(feature = "redis")]
             redis: None,
             #[cfg(feature = "redis")]
-            redis_prefix: "syathir:rbac".to_string(),
+            redis_prefix: syathir_core::env_or("AUTH_RBAC_REDIS_PREFIX", "syathir:rbac"),
         }
     }
 
@@ -123,15 +137,16 @@ impl DatabaseRbacStore {
 
     #[cfg(feature = "redis")]
     pub fn with_redis_url(mut self, redis_url: &str) -> syathir_core::Result<Self> {
-        let client = redis::Client::open(redis_url)
-            .map_err(|e| syathir_core::SyathirError::Config(format!("Invalid Redis RBAC URL: {e}")))?;
-        self.redis = Some(crate::redis_conn::SharedRedisConn::new(client));
+        let client = redis::Client::open(redis_url).map_err(|e| {
+            syathir_core::SyathirError::Config(format!("Invalid Redis RBAC URL: {e}"))
+        })?;
+        self.redis = Some(syathir_redis::SharedRedisConn::new(client));
         Ok(self)
     }
 
     #[cfg(feature = "redis")]
     pub fn with_redis_client(mut self, client: redis::Client) -> Self {
-        self.redis = Some(crate::redis_conn::SharedRedisConn::new(client));
+        self.redis = Some(syathir_redis::SharedRedisConn::new(client));
         self
     }
 
@@ -141,8 +156,11 @@ impl DatabaseRbacStore {
             if let Ok(mut conn) = redis.get().await {
                 let gkey = format!("{}:v:global", self.redis_prefix);
                 let ukey = format!("{}:v:user:{user_id}", self.redis_prefix);
-                let res: std::result::Result<(Option<u64>, Option<u64>), _> =
-                    redis::cmd("MGET").arg(&gkey).arg(&ukey).query_async(&mut conn).await;
+                let res: std::result::Result<(Option<u64>, Option<u64>), _> = redis::cmd("MGET")
+                    .arg(&gkey)
+                    .arg(&ukey)
+                    .query_async(&mut conn)
+                    .await;
                 match res {
                     Ok((gv, uv)) => return (gv.unwrap_or(0), uv.unwrap_or(0)),
                     Err(_) => {
@@ -163,7 +181,11 @@ impl DatabaseRbacStore {
         if let Some(ref redis) = self.redis {
             if let Ok(mut conn) = redis.get().await {
                 let gkey = format!("{}:v:global", self.redis_prefix);
-                if let Err(e) = redis::cmd("INCR").arg(&gkey).query_async::<u64>(&mut conn).await {
+                if let Err(e) = redis::cmd("INCR")
+                    .arg(&gkey)
+                    .query_async::<u64>(&mut conn)
+                    .await
+                {
                     redis.invalidate().await;
                     tracing::warn!(error = %e, "Failed to bump global RBAC cache version in Redis");
                 }
@@ -176,7 +198,11 @@ impl DatabaseRbacStore {
         if let Some(ref redis) = self.redis {
             if let Ok(mut conn) = redis.get().await {
                 let ukey = format!("{}:v:user:{user_id}", self.redis_prefix);
-                if let Err(e) = redis::cmd("INCR").arg(&ukey).query_async::<u64>(&mut conn).await {
+                if let Err(e) = redis::cmd("INCR")
+                    .arg(&ukey)
+                    .query_async::<u64>(&mut conn)
+                    .await
+                {
                     redis.invalidate().await;
                     tracing::warn!(user_id, error = %e, "Failed to bump user RBAC cache version in Redis");
                 }
@@ -191,7 +217,10 @@ impl DatabaseRbacStore {
     }
 
     pub async fn invalidate_user(&self, user_id: i64) {
-        self.cache.write().await.retain(|(uid, _), _| *uid != user_id);
+        self.cache
+            .write()
+            .await
+            .retain(|(uid, _), _| *uid != user_id);
         self.bump_user_version(user_id).await;
     }
 
@@ -305,7 +334,9 @@ impl DatabaseRbacStore {
             .query_one(&sel_sql, syathir_orm::params![code.to_string()])
             .await
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?
-            .ok_or_else(|| syathir_core::SyathirError::Database("Upserted role not found".into()))?;
+            .ok_or_else(|| {
+                syathir_core::SyathirError::Database("Upserted role not found".into())
+            })?;
         self.invalidate_all().await;
         Ok(row.i64_or("id", 0))
     }
@@ -427,7 +458,13 @@ impl DatabaseRbacStore {
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
         Ok(rows
             .into_iter()
-            .filter_map(|r| Some((r.i64("id")?, r.str("code")?, r.str("module").unwrap_or_default())))
+            .filter_map(|r| {
+                Some((
+                    r.i64("id")?,
+                    r.str("code")?,
+                    r.str("module").unwrap_or_default(),
+                ))
+            })
             .collect())
     }
 
@@ -545,7 +582,10 @@ impl DatabaseRbacStore {
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))
     }
 
-    pub async fn load_role_permissions(&self, role_code: &str) -> syathir_core::Result<Vec<String>> {
+    pub async fn load_role_permissions(
+        &self,
+        role_code: &str,
+    ) -> syathir_core::Result<Vec<String>> {
         self.tables.validate()?;
         let t = &self.tables;
         let sql = format!(
@@ -566,7 +606,10 @@ impl DatabaseRbacStore {
         Ok(rows.iter().filter_map(|r| r.str("code")).collect())
     }
 
-    pub async fn get_role_permissions_by_id(&self, role_id: i64) -> syathir_core::Result<Vec<String>> {
+    pub async fn get_role_permissions_by_id(
+        &self,
+        role_id: i64,
+    ) -> syathir_core::Result<Vec<String>> {
         self.tables.validate()?;
         let t = &self.tables;
         let sql = format!(
@@ -585,7 +628,11 @@ impl DatabaseRbacStore {
         Ok(rows.iter().filter_map(|r| r.str("code")).collect())
     }
 
-    pub async fn set_role_permissions(&self, role_id: i64, codes: &[String]) -> syathir_core::Result<()> {
+    pub async fn set_role_permissions(
+        &self,
+        role_id: i64,
+        codes: &[String],
+    ) -> syathir_core::Result<()> {
         self.tables.validate()?;
         let t = &self.tables;
         let backend = self.db.backend();
@@ -971,14 +1018,17 @@ impl DatabaseRbacStore {
                     cache.clear();
                 }
             }
-            cache.insert(
-                cache_key,
-                CachedEffective {
-                    value: result.clone(),
-                    expires_at: std::time::Instant::now() + self.cache_ttl,
-                    version_stamp,
-                },
-            );
+            let now = std::time::Instant::now();
+            if let Some(expires_at) = now.checked_add(self.cache_ttl) {
+                cache.insert(
+                    cache_key,
+                    CachedEffective {
+                        value: result.clone(),
+                        expires_at,
+                        version_stamp,
+                    },
+                );
+            }
         }
         Ok(result)
     }
@@ -993,7 +1043,9 @@ impl DatabaseRbacStore {
         }
         let mut combined = EffectivePermissions::default();
         for &(k, v) in scopes {
-            let eff = self.effective_user_permissions(user_id, Some((k, v))).await?;
+            let eff = self
+                .effective_user_permissions(user_id, Some((k, v)))
+                .await?;
             for r in eff.roles {
                 if !combined.roles.contains(&r) {
                     combined.roles.push(r);
@@ -1040,4 +1092,3 @@ impl DatabaseRbacStore {
         Ok(())
     }
 }
-

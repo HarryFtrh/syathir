@@ -86,7 +86,8 @@ async fn documented_examples_compile_and_run() {
 
     let hub = WebSocketHub::new();
     hub.join("orders_room", "client_42").await;
-    hub.broadcast("orders_room", WsMessage::Text("ok".into())).await;
+    hub.broadcast("orders_room", WsMessage::Text("ok".into()))
+        .await;
 
     assert!(!faker::email().is_empty());
     assert_eq!(Faker::with_seed(42).name(), Faker::with_seed(42).name());
@@ -122,5 +123,8 @@ async fn documented_examples_compile_and_run() {
         }
     );
 
-    assert!(!WebhookVerifier::verify_sha512_parts(&[b"a", b"b"], "deadbeef"));
+    assert!(!WebhookVerifier::verify_sha512_parts(
+        &[b"a", b"b"],
+        "deadbeef"
+    ));
 }

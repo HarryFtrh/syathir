@@ -7,8 +7,20 @@ mod enterprise_tests {
     #[test]
     fn device_session_registry_tracks_and_revokes_other_devices() {
         let reg = SessionRegistry::new();
-        reg.register("sess-1", 42, Some("192.0.2.1".into()), Some("Chrome".into()), vec!["read".into()]);
-        reg.register("sess-2", 42, Some("192.0.2.2".into()), Some("Safari".into()), vec!["read".into(), "write".into()]);
+        reg.register(
+            "sess-1",
+            42,
+            Some("192.0.2.1".into()),
+            Some("Chrome".into()),
+            vec!["read".into()],
+        );
+        reg.register(
+            "sess-2",
+            42,
+            Some("192.0.2.2".into()),
+            Some("Safari".into()),
+            vec!["read".into(), "write".into()],
+        );
         reg.register("sess-3", 99, None, None, vec![]);
 
         assert_eq!(reg.list_for_user(42).len(), 2);
@@ -36,14 +48,39 @@ mod enterprise_tests {
     fn magic_link_and_email_verification_tokens_are_purpose_isolated() {
         let secret = "super-secret-32-byte-signing-key-for-tests";
         let magic = generate_magic_link_token("alice@example.com", 300, secret).unwrap();
-        assert_eq!(verify_magic_link_token(&magic, secret).unwrap(), "alice@example.com");
+        assert_eq!(
+            verify_magic_link_token(&magic, secret).unwrap(),
+            "alice@example.com"
+        );
 
         assert!(verify_email_verification_token(&magic, secret).is_err());
 
         let verify = generate_email_verification_token("bob@example.com", 300, secret).unwrap();
-        assert_eq!(verify_email_verification_token(&verify, secret).unwrap(), "bob@example.com");
+        assert_eq!(
+            verify_email_verification_token(&verify, secret).unwrap(),
+            "bob@example.com"
+        );
         assert!(verify_magic_link_token(&verify, secret).is_err());
         assert!(verify_email_verification_token(&verify, "wrong-secret").is_err());
+    }
+
+    #[test]
+    fn verify_and_consume_purpose_tokens_reject_replay() {
+        let secret = "super-secret-32-byte-signing-key-for-tests";
+        let magic = generate_magic_link_token("once@example.com", 300, secret).unwrap();
+        assert_eq!(
+            verify_and_consume_magic_link_token(&magic, secret).unwrap(),
+            "once@example.com"
+        );
+        assert!(verify_and_consume_magic_link_token(&magic, secret).is_err());
+
+        let email_tok =
+            generate_email_verification_token("verify@example.com", 300, secret).unwrap();
+        assert_eq!(
+            verify_and_consume_email_verification_token(&email_tok, secret).unwrap(),
+            "verify@example.com"
+        );
+        assert!(verify_and_consume_email_verification_token(&email_tok, secret).is_err());
     }
 
     #[cfg(feature = "database")]

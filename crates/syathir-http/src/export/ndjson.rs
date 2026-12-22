@@ -18,7 +18,6 @@ pub struct NdjsonStream<S> {
 }
 
 impl<S> NdjsonStream<S> {
-
     pub fn new(stream: S) -> Self {
         Self { stream }
     }
@@ -115,9 +114,12 @@ where
     type Rejection = Response;
 
     async fn from_request(req: Request, _state: &S) -> std::result::Result<Self, Self::Rejection> {
-        let default_limit = syathir_core::SecurityConfig::default()
-            .body_limit_bytes
-            .max(1024);
+        let default_limit = syathir_core::env_parse(
+            "APP_BODY_LIMIT_BYTES",
+            syathir_core::DEFAULT_BODY_LIMIT_BYTES,
+        )
+        .unwrap_or(syathir_core::DEFAULT_BODY_LIMIT_BYTES)
+        .max(1024);
         let max_bytes = syathir_core::env_parse("NDJSON_MAX_BYTES", default_limit)
             .unwrap_or(default_limit)
             .max(1024);
@@ -169,7 +171,8 @@ where
                         "detail": format!("Failed to parse line {}: {e}", line_num + 1),
                         "line": line_num + 1
                     });
-                    let mut res = (StatusCode::UNPROCESSABLE_ENTITY, axum::Json(body)).into_response();
+                    let mut res =
+                        (StatusCode::UNPROCESSABLE_ENTITY, axum::Json(body)).into_response();
                     res.headers_mut().insert(
                         header::CONTENT_TYPE,
                         HeaderValue::from_static("application/problem+json"),
@@ -218,7 +221,11 @@ mod tests {
             "application/x-ndjson; charset=utf-8"
         );
         assert_eq!(
-            res.headers().get("x-accel-buffering").unwrap().to_str().unwrap(),
+            res.headers()
+                .get("x-accel-buffering")
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "no"
         );
 
@@ -282,9 +289,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_ndjson_stream_error_is_valid_json_with_special_chars() {
-        let stream = futures_util::stream::iter(vec![Err::<MetricPoint, _>(
-            "boom \"quoted\"\nline2",
-        )]);
+        let stream =
+            futures_util::stream::iter(vec![Err::<MetricPoint, _>("boom \"quoted\"\nline2")]);
 
         let app = Router::new().route("/stream", get(|| async move { ndjson(stream) }));
         let req = Request::builder()

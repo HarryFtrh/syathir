@@ -102,7 +102,10 @@ pub(super) fn decode_pg_numeric_bytes(bytes: &[u8]) -> std::result::Result<Strin
 }
 
 #[cfg(feature = "postgres")]
-pub(super) fn pg_try_get_string<I>(r: &sqlx::postgres::PgRow, idx: I) -> std::result::Result<String, DbErr>
+pub(super) fn pg_try_get_string<I>(
+    r: &sqlx::postgres::PgRow,
+    idx: I,
+) -> std::result::Result<String, DbErr>
 where
     I: sqlx::ColumnIndex<sqlx::postgres::PgRow> + Copy,
 {
@@ -158,16 +161,30 @@ where
             .try_get::<serde_json::Value, I>(idx)
             .map(|v| v.to_string())
             .map_err(DbErr::from),
-        "INT8" => r.try_get::<i64, I>(idx).map(|n| n.to_string()).map_err(DbErr::from),
-        "INT4" => r.try_get::<i32, I>(idx).map(|n| n.to_string()).map_err(DbErr::from),
-        "INT2" => r.try_get::<i16, I>(idx).map(|n| n.to_string()).map_err(DbErr::from),
-        "BOOL" => r.try_get::<bool, I>(idx).map(|b| b.to_string()).map_err(DbErr::from),
+        "INT8" => r
+            .try_get::<i64, I>(idx)
+            .map(|n| n.to_string())
+            .map_err(DbErr::from),
+        "INT4" => r
+            .try_get::<i32, I>(idx)
+            .map(|n| n.to_string())
+            .map_err(DbErr::from),
+        "INT2" => r
+            .try_get::<i16, I>(idx)
+            .map(|n| n.to_string())
+            .map_err(DbErr::from),
+        "BOOL" => r
+            .try_get::<bool, I>(idx)
+            .map(|b| b.to_string())
+            .map_err(DbErr::from),
         _ => match raw.format() {
             sqlx::postgres::PgValueFormat::Text => raw
                 .as_str()
                 .map(|s| s.to_string())
                 .map_err(|e| DbErr::custom(e.to_string())),
-            sqlx::postgres::PgValueFormat::Binary => r.try_get::<String, I>(idx).map_err(DbErr::from),
+            sqlx::postgres::PgValueFormat::Binary => {
+                r.try_get::<String, I>(idx).map_err(DbErr::from)
+            }
         },
     }
 }
@@ -340,12 +357,14 @@ impl TryGetable for f64 {
 impl TryGetable for uuid::Uuid {
     fn try_get_by_name(row: &QueryResult, col: &str) -> std::result::Result<Self, DbErr> {
         let s = String::try_get_by_name(row, col)?;
-        uuid::Uuid::parse_str(s.trim()).map_err(|e| DbErr::custom(format!("Invalid UUID '{s}': {e}")))
+        uuid::Uuid::parse_str(s.trim())
+            .map_err(|e| DbErr::custom(format!("Invalid UUID '{s}': {e}")))
     }
 
     fn try_get_by_idx(row: &QueryResult, idx: usize) -> std::result::Result<Self, DbErr> {
         let s = String::try_get_by_idx(row, idx)?;
-        uuid::Uuid::parse_str(s.trim()).map_err(|e| DbErr::custom(format!("Invalid UUID '{s}': {e}")))
+        uuid::Uuid::parse_str(s.trim())
+            .map_err(|e| DbErr::custom(format!("Invalid UUID '{s}': {e}")))
     }
 }
 

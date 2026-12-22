@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct JwksKey {
-
     pub kty: String,
 
     #[serde(rename = "use", skip_serializing_if = "Option::is_none")]
@@ -31,7 +30,6 @@ pub struct JwksKey {
 }
 
 impl JwksKey {
-
     pub fn rsa(
         kid: impl Into<String>,
         alg: impl Into<String>,
@@ -100,7 +98,6 @@ pub struct JwksSet {
 }
 
 impl JwksSet {
-
     pub fn new() -> Self {
         Self { keys: Vec::new() }
     }
@@ -151,7 +148,10 @@ mod tests {
         set.add_key(okp_key);
 
         assert_eq!(set.keys.len(), 2);
-        assert_eq!(set.find_by_kid("ec-1").unwrap().crv.as_deref(), Some("P-256"));
+        assert_eq!(
+            set.find_by_kid("ec-1").unwrap().crv.as_deref(),
+            Some("P-256")
+        );
         assert_eq!(set.find_by_kid("ed-1").unwrap().kty, "OKP");
     }
 }

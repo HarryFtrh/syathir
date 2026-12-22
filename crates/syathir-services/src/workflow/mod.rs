@@ -26,9 +26,8 @@ pub enum SignalWaitResult<T> {
     TimedOut,
 }
 
-type CompensationHook = Box<
-    dyn FnOnce() -> std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync,
->;
+type CompensationHook =
+    Box<dyn FnOnce() -> std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync>;
 
 fn default_workflow_version() -> u32 {
     1
@@ -74,6 +73,13 @@ pub enum WorkflowOutcome<T> {
 pub trait WorkflowStore: Send + Sync {
     async fn load(&self, id: &str) -> Result<Option<WorkflowState>>;
     async fn save(&self, state: &WorkflowState) -> Result<()>;
+
+    /// Delivers a signal payload to a workflow.
+    ///
+    /// Returns `Ok(false)` without mutating state when:
+    /// - the workflow does not exist,
+    /// - the workflow has already finished (`Completed` or `Failed`) or already timed out waiting for `signal`, or
+    /// - a payload for `signal` already exists (**first-write-wins**: duplicate deliveries are ignored rather than silently overwriting the persisted signal).
     async fn deliver_signal(&self, id: &str, signal: &str, payload: Value) -> Result<bool>;
 }
 
@@ -105,9 +111,14 @@ impl WorkflowStore for MemoryWorkflowStore {
                     .or_insert_with(|| step_v.clone());
             }
             for (sig_k, sig_v) in &existing.signals {
-                merged.signals.entry(sig_k.clone()).or_insert_with(|| sig_v.clone());
+                merged
+                    .signals
+                    .entry(sig_k.clone())
+                    .or_insert_with(|| sig_v.clone());
             }
-            if existing.status == WorkflowStatus::Completed && merged.status != WorkflowStatus::Completed {
+            if existing.status == WorkflowStatus::Completed
+                && merged.status != WorkflowStatus::Completed
+            {
                 merged.status = WorkflowStatus::Completed;
                 if merged.output.is_none() {
                     merged.output = existing.output.clone();
@@ -130,6 +141,19 @@ impl WorkflowStore for MemoryWorkflowStore {
         let Some(state) = guard.get_mut(id) else {
             return Ok(false);
         };
+        if matches!(
+            state.status,
+            WorkflowStatus::Completed | WorkflowStatus::Failed(_)
+        ) {
+            return Ok(false);
+        }
+        if matches!(&state.status, WorkflowStatus::TimedOut(s) if s == signal) {
+            return Ok(false);
+        }
+        // First-write-wins: do not silently overwrite an already-recorded signal payload.
+        if state.signals.contains_key(signal) {
+            return Ok(false);
+        }
         state.signals.insert(signal.to_string(), payload);
         if matches!(
             &state.status,
@@ -219,19 +243,23 @@ impl WorkflowStore for DatabaseWorkflowStore {
         use syathir_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
         let now_ms = syathir_core::current_timestamp_ms();
         let backend = self.db.conn.get_database_backend();
-        let txn = self
-            .db
-            .conn
-            .begin()
-            .await
-            .map_err(|e| SyathirError::Database(format!("Workflow save tx begin failed: {e}")))?;
+        let txn =
+            self.db.conn.begin().await.map_err(|e| {
+                SyathirError::Database(format!("Workflow save tx begin failed: {e}"))
+            })?;
 
         let select_sql = match backend {
             DatabaseBackend::Postgres => {
-                format!("SELECT state_json FROM {} WHERE id = $1 FOR UPDATE", self.table)
+                format!(
+                    "SELECT state_json FROM {} WHERE id = $1 FOR UPDATE",
+                    self.table
+                )
             }
             DatabaseBackend::MySql => {
-                format!("SELECT state_json FROM {} WHERE id = ? FOR UPDATE", self.table)
+                format!(
+                    "SELECT state_json FROM {} WHERE id = ? FOR UPDATE",
+                    self.table
+                )
             }
             DatabaseBackend::Sqlite => {
                 format!("SELECT state_json FROM {} WHERE id = ?", self.table)
@@ -247,22 +275,38 @@ impl WorkflowStore for DatabaseWorkflowStore {
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?
         {
-            if let Ok(raw) = row.try_get::<String>("", "state_json") {
-                if let Ok(existing) = serde_json::from_str::<WorkflowState>(&raw) {
-                    for (step_k, step_v) in existing.completed_steps {
-                        merged.completed_steps.entry(step_k).or_insert(step_v);
-                    }
-                    for (sig_k, sig_v) in existing.signals {
-                        merged.signals.entry(sig_k).or_insert(sig_v);
-                    }
-                    if existing.status == WorkflowStatus::Completed
-                        && merged.status != WorkflowStatus::Completed
-                    {
-                        merged.status = WorkflowStatus::Completed;
-                        if merged.output.is_none() {
-                            merged.output = existing.output;
-                        }
-                    }
+            let raw: String = match row.try_get("", "state_json") {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = txn.rollback().await;
+                    return Err(SyathirError::Database(format!(
+                        "Workflow state read failed for '{}': {e}",
+                        state.id
+                    )));
+                }
+            };
+            let existing: WorkflowState = match serde_json::from_str(&raw) {
+                Ok(st) => st,
+                Err(e) => {
+                    let _ = txn.rollback().await;
+                    return Err(SyathirError::Internal(format!(
+                        "Workflow state decode failed for '{}': {e}",
+                        state.id
+                    )));
+                }
+            };
+            for (step_k, step_v) in existing.completed_steps {
+                merged.completed_steps.entry(step_k).or_insert(step_v);
+            }
+            for (sig_k, sig_v) in existing.signals {
+                merged.signals.entry(sig_k).or_insert(sig_v);
+            }
+            if existing.status == WorkflowStatus::Completed
+                && merged.status != WorkflowStatus::Completed
+            {
+                merged.status = WorkflowStatus::Completed;
+                if merged.output.is_none() {
+                    merged.output = existing.output;
                 }
             }
         }
@@ -314,19 +358,23 @@ impl WorkflowStore for DatabaseWorkflowStore {
     async fn deliver_signal(&self, id: &str, signal: &str, payload: Value) -> Result<bool> {
         use syathir_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
         let backend = self.db.conn.get_database_backend();
-        let txn = self
-            .db
-            .conn
-            .begin()
-            .await
-            .map_err(|e| SyathirError::Database(format!("Workflow signal tx begin failed: {e}")))?;
+        let txn =
+            self.db.conn.begin().await.map_err(|e| {
+                SyathirError::Database(format!("Workflow signal tx begin failed: {e}"))
+            })?;
 
         let select_sql = match backend {
             DatabaseBackend::Postgres => {
-                format!("SELECT state_json FROM {} WHERE id = $1 FOR UPDATE", self.table)
+                format!(
+                    "SELECT state_json FROM {} WHERE id = $1 FOR UPDATE",
+                    self.table
+                )
             }
             DatabaseBackend::MySql => {
-                format!("SELECT state_json FROM {} WHERE id = ? FOR UPDATE", self.table)
+                format!(
+                    "SELECT state_json FROM {} WHERE id = ? FOR UPDATE",
+                    self.table
+                )
             }
             DatabaseBackend::Sqlite => {
                 format!("SELECT state_json FROM {} WHERE id = ?", self.table)
@@ -348,8 +396,32 @@ impl WorkflowStore for DatabaseWorkflowStore {
         let raw: String = row
             .try_get("", "state_json")
             .map_err(|e| SyathirError::Database(e.to_string()))?;
-        let mut state: WorkflowState = serde_json::from_str(&raw)
-            .map_err(|e| SyathirError::Internal(format!("Workflow state decode failed: {e}")))?;
+        let mut state: WorkflowState = match serde_json::from_str(&raw) {
+            Ok(st) => st,
+            Err(e) => {
+                let _ = txn.rollback().await;
+                return Err(SyathirError::Internal(format!(
+                    "Workflow state decode failed: {e}"
+                )));
+            }
+        };
+
+        if matches!(
+            state.status,
+            WorkflowStatus::Completed | WorkflowStatus::Failed(_)
+        ) {
+            let _ = txn.rollback().await;
+            return Ok(false);
+        }
+        if matches!(&state.status, WorkflowStatus::TimedOut(s) if s == signal) {
+            let _ = txn.rollback().await;
+            return Ok(false);
+        }
+        // First-write-wins: do not silently overwrite an already-recorded signal payload.
+        if state.signals.contains_key(signal) {
+            let _ = txn.rollback().await;
+            return Ok(false);
+        }
 
         state.signals.insert(signal.to_string(), payload);
         if matches!(
@@ -380,9 +452,9 @@ impl WorkflowStore for DatabaseWorkflowStore {
         ))
         .await
         .map_err(|e| SyathirError::Database(e.to_string()))?;
-        txn.commit()
-            .await
-            .map_err(|e| SyathirError::Database(format!("Workflow signal tx commit failed: {e}")))?;
+        txn.commit().await.map_err(|e| {
+            SyathirError::Database(format!("Workflow signal tx commit failed: {e}"))
+        })?;
         Ok(true)
     }
 }
@@ -409,19 +481,22 @@ impl WorkflowContext {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<T>>,
     {
-        if let Some(cached) = self.state.read().await.completed_steps.get(step_name).cloned() {
+        if let Some(cached) = self
+            .state
+            .read()
+            .await
+            .completed_steps
+            .get(step_name)
+            .cloned()
+        {
             return serde_json::from_value(cached).map_err(|e| {
-                SyathirError::Internal(format!(
-                    "Workflow step '{step_name}' decode failed: {e}"
-                ))
+                SyathirError::Internal(format!("Workflow step '{step_name}' decode failed: {e}"))
             });
         }
 
         let value = f().await?;
         let encoded = serde_json::to_value(&value).map_err(|e| {
-            SyathirError::Internal(format!(
-                "Workflow step '{step_name}' encode failed: {e}"
-            ))
+            SyathirError::Internal(format!("Workflow step '{step_name}' encode failed: {e}"))
         })?;
         let snapshot = {
             let mut st = self.state.write().await;
@@ -528,9 +603,10 @@ impl WorkflowContext {
 
         let now_ms = syathir_core::current_timestamp_ms();
         let existing_deadline = match &self.state.read().await.status {
-            WorkflowStatus::WaitingSignalWithDeadline { signal: s, deadline_ms } if s == signal => {
-                Some(*deadline_ms)
-            }
+            WorkflowStatus::WaitingSignalWithDeadline {
+                signal: s,
+                deadline_ms,
+            } if s == signal => Some(*deadline_ms),
             WorkflowStatus::TimedOut(s) if s == signal => return Ok(SignalWaitResult::TimedOut),
             _ => None,
         };
@@ -575,10 +651,58 @@ impl WorkflowContext {
     }
 }
 
+/// Pluggable distributed lock for [`WorkflowRunner`] so multi-pod deployments
+/// never execute the same `workflow_id` concurrently across nodes.
+#[async_trait]
+pub trait WorkflowLockDriver: Send + Sync {
+    async fn acquire(&self, key: &str, owner: &str, ttl: std::time::Duration) -> Result<bool>;
+
+    /// Extends an active lock lease only if the stored owner token matches `owner`.
+    ///
+    /// Returns `Ok(true)` if extended or `Ok(false)` if the lock expired or was reclaimed.
+    async fn extend(&self, key: &str, owner: &str, ttl: std::time::Duration) -> Result<bool> {
+        let _ = (key, owner, ttl);
+        Ok(true)
+    }
+
+    async fn release(&self, key: &str, owner: &str) -> Result<()>;
+}
+
+#[cfg(feature = "cache")]
+pub struct CacheWorkflowLock {
+    cache: crate::cache::Cache,
+}
+
+#[cfg(feature = "cache")]
+impl CacheWorkflowLock {
+    pub fn new(cache: crate::cache::Cache) -> Self {
+        Self { cache }
+    }
+}
+
+#[cfg(feature = "cache")]
+#[async_trait]
+impl WorkflowLockDriver for CacheWorkflowLock {
+    async fn acquire(&self, key: &str, owner: &str, ttl: std::time::Duration) -> Result<bool> {
+        self.cache.driver().add(key, owner, ttl).await
+    }
+
+    async fn extend(&self, key: &str, owner: &str, ttl: std::time::Duration) -> Result<bool> {
+        self.cache.driver().extend_lock(key, owner, ttl).await
+    }
+
+    async fn release(&self, key: &str, owner: &str) -> Result<()> {
+        let _ = self.cache.driver().release_lock(key, owner).await?;
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub struct WorkflowRunner {
     store: Arc<dyn WorkflowStore>,
     active_runs: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    distributed_lock: Option<Arc<dyn WorkflowLockDriver>>,
+    lock_ttl: std::time::Duration,
 }
 
 impl WorkflowRunner {
@@ -586,7 +710,28 @@ impl WorkflowRunner {
         Self {
             store,
             active_runs: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            distributed_lock: None,
+            lock_ttl: std::time::Duration::from_secs(300),
         }
+    }
+
+    /// Attach a distributed lock driver to serialize workflow execution across pods.
+    pub fn with_lock(mut self, lock: Arc<dyn WorkflowLockDriver>) -> Self {
+        self.distributed_lock = Some(lock);
+        self
+    }
+
+    /// Configure the distributed lock lease TTL (default 300s).
+    pub fn with_lock_ttl(mut self, ttl: std::time::Duration) -> Self {
+        self.lock_ttl = ttl.max(std::time::Duration::from_secs(1));
+        self
+    }
+
+    /// Attach a [`crate::cache::Cache`] (e.g. Redis/DB cache) as the distributed workflow lock.
+    #[cfg(feature = "cache")]
+    pub fn with_cache_lock(mut self, cache: crate::cache::Cache) -> Self {
+        self.distributed_lock = Some(Arc::new(CacheWorkflowLock::new(cache)));
+        self
     }
 
     pub fn memory() -> Self {
@@ -602,6 +747,11 @@ impl WorkflowRunner {
         self.store.load(id).await
     }
 
+    /// Delivers a signal payload to a workflow.
+    ///
+    /// Returns `Ok(false)` without mutating state if the workflow does not exist,
+    /// has already finished (`Completed` or `Failed`), already timed out waiting
+    /// for `signal`, or already recorded a payload for `signal` (first-write-wins).
     pub async fn signal(&self, id: &str, signal: &str, payload: Value) -> Result<bool> {
         self.store.deliver_signal(id, signal, payload).await
     }
@@ -677,90 +827,237 @@ impl WorkflowRunner {
         };
         let _run_guard = run_lock.lock_owned().await;
 
-        let existing = self.store.load(workflow_id).await?;
-        if let Some(ref st) = existing {
-            if st.status == WorkflowStatus::Completed {
-                if let Some(ref out) = st.output {
-                    let decoded: T = serde_json::from_value(out.clone()).map_err(|e| {
-                        SyathirError::Internal(format!("Workflow output decode failed: {e}"))
-                    })?;
-                    return Ok(WorkflowOutcome::Completed(decoded));
-                }
-            }
-            if let WorkflowStatus::Failed(ref reason) = st.status {
-                return Err(SyathirError::Internal(reason.clone()));
-            }
+        struct DistributedLockGuard {
+            driver: Arc<dyn WorkflowLockDriver>,
+            key: String,
+            owner: String,
+            renewal: Option<tokio::task::JoinHandle<()>>,
+            released: bool,
         }
-
-        let initial = existing
-            .unwrap_or_else(|| WorkflowState::with_version(workflow_id, workflow_name, version));
-        self.store.save(&initial).await?;
-        let ctx = WorkflowContext {
-            store: self.store.clone(),
-            state: Arc::new(RwLock::new(initial)),
-            compensations: Arc::new(tokio::sync::Mutex::new(Vec::new())),
-        };
-
-        match f(ctx.clone()).await {
-            Ok(WorkflowOutcome::Completed(out)) => {
-                let encoded = serde_json::to_value(&out).map_err(|e| {
-                    SyathirError::Internal(format!("Workflow output encode failed: {e}"))
-                })?;
-                let snapshot = {
-                    let mut st = ctx.state.write().await;
-                    st.status = WorkflowStatus::Completed;
-                    st.output = Some(encoded);
-                    st.clone()
-                };
-                self.store.save(&snapshot).await?;
-                Ok(WorkflowOutcome::Completed(out))
-            }
-            Ok(WorkflowOutcome::Suspended {
-                workflow_id,
-                signal,
-            }) => {
-                let snapshot = {
-                    let mut st = ctx.state.write().await;
-                    if !matches!(
-                        &st.status,
-                        WorkflowStatus::WaitingSignalWithDeadline { signal: s, .. } if s == &signal
-                    ) {
-                        st.status = WorkflowStatus::WaitingSignal(signal.clone());
-                    }
-                    st.clone()
-                };
-                self.store.save(&snapshot).await?;
-                Ok(WorkflowOutcome::Suspended {
-                    workflow_id,
-                    signal,
-                })
-            }
-            Err(err) => {
-                let mut hooks = {
-                    let mut guard = ctx.compensations.lock().await;
-                    std::mem::take(&mut *guard)
-                };
-                hooks.reverse();
-                for (step_name, comp) in hooks {
-                    if let Err(ce) = comp().await {
-                        tracing::error!(step = %step_name, error = %ce, "Workflow saga compensation failed");
-                    }
+        impl DistributedLockGuard {
+            async fn release(mut self) {
+                self.released = true;
+                if let Some(handle) = self.renewal.take() {
+                    handle.abort();
+                    let _ = handle.await;
                 }
-                let snapshot = {
-                    let mut st = ctx.state.write().await;
-                    st.status = WorkflowStatus::Failed(err.to_string());
-                    st.clone()
-                };
-                if let Err(save_err) = self.store.save(&snapshot).await {
-                    tracing::error!(
-                        workflow_id = %snapshot.id,
-                        error = %save_err,
-                        "Failed to persist failed workflow snapshot"
+                if let Err(err) = self.driver.release(&self.key, &self.owner).await {
+                    tracing::warn!(
+                        lock_key = %self.key,
+                        error = %err,
+                        "Failed to release distributed workflow lock"
                     );
                 }
-                Err(err)
             }
         }
+        impl Drop for DistributedLockGuard {
+            fn drop(&mut self) {
+                if let Some(handle) = self.renewal.take() {
+                    handle.abort();
+                }
+                if !self.released {
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        let driver = self.driver.clone();
+                        let key = self.key.clone();
+                        let owner = self.owner.clone();
+                        handle.spawn(async move {
+                            let _ = driver.release(&key, &owner).await;
+                        });
+                    }
+                }
+            }
+        }
+        let (dist_guard, mut lock_lost_rx) = if let Some(ref driver) = self.distributed_lock {
+            let lock_key = format!("syathir:workflow:lock:{workflow_id}");
+            // Fresh per-acquisition fencing token so stale holders can never extend or release a newer lease.
+            let owner = uuid::Uuid::new_v4().to_string();
+            let acquired = driver.acquire(&lock_key, &owner, self.lock_ttl).await?;
+            if !acquired {
+                return Err(SyathirError::Conflict(format!(
+                    "Workflow '{workflow_id}' is currently locked by another worker"
+                )));
+            }
+            let (lock_lost_tx, lock_lost_rx) = tokio::sync::watch::channel(false);
+            let hb_driver = driver.clone();
+            let hb_key = lock_key.clone();
+            let hb_owner = owner.clone();
+            let hb_ttl = self.lock_ttl;
+            let hb_interval = (self.lock_ttl / 3).max(std::time::Duration::from_millis(20));
+            let hb_wf_id = workflow_id.to_string();
+            let renewal = tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(hb_interval).await;
+                    match hb_driver.extend(&hb_key, &hb_owner, hb_ttl).await {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            tracing::error!(
+                                workflow_id = %hb_wf_id,
+                                "Workflow distributed lock lost or expired during execution"
+                            );
+                            let _ = lock_lost_tx.send(true);
+                            break;
+                        }
+                        Err(err) => {
+                            tracing::error!(
+                                workflow_id = %hb_wf_id,
+                                error = %err,
+                                "Failed to renew workflow distributed lock"
+                            );
+                            let _ = lock_lost_tx.send(true);
+                            break;
+                        }
+                    }
+                }
+            });
+            (
+                Some(DistributedLockGuard {
+                    driver: driver.clone(),
+                    key: lock_key,
+                    owner,
+                    renewal: Some(renewal),
+                    released: false,
+                }),
+                Some(lock_lost_rx),
+            )
+        } else {
+            (None, None)
+        };
+
+        let result = async {
+            let existing = self.store.load(workflow_id).await?;
+            if let Some(ref st) = existing {
+                if st.status == WorkflowStatus::Completed {
+                    if let Some(ref out) = st.output {
+                        let decoded: T = serde_json::from_value(out.clone()).map_err(|e| {
+                            SyathirError::Internal(format!("Workflow output decode failed: {e}"))
+                        })?;
+                        return Ok(WorkflowOutcome::Completed(decoded));
+                    }
+                }
+                if let WorkflowStatus::Failed(ref reason) = st.status {
+                    return Err(SyathirError::Internal(reason.clone()));
+                }
+            }
+
+            let initial = existing
+                .unwrap_or_else(|| WorkflowState::with_version(workflow_id, workflow_name, version));
+            self.store.save(&initial).await?;
+            let ctx = WorkflowContext {
+                store: self.store.clone(),
+                state: Arc::new(RwLock::new(initial)),
+                compensations: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+            };
+
+            enum RunOutcome<T> {
+                Finished(Result<WorkflowOutcome<T>>),
+                LockLost,
+            }
+
+            let run_fut = async { f(ctx.clone()).await };
+            let run_outcome = tokio::select! {
+                res = crate::retry::CatchUnwindFuture(std::pin::pin!(run_fut)) => match res {
+                    Ok(inner) => RunOutcome::Finished(inner),
+                    Err(panic_payload) => {
+                        let msg = crate::retry::format_panic_payload(
+                            &*panic_payload,
+                            &format!("Workflow '{workflow_id}'"),
+                        );
+                        RunOutcome::Finished(Err(SyathirError::Internal(msg)))
+                    }
+                },
+                _ = async {
+                    match lock_lost_rx.as_mut() {
+                        Some(rx) => {
+                            let lost_signaled = rx.wait_for(|&lost| lost).await.is_ok();
+                            if !lost_signaled && !*rx.borrow() {
+                                std::future::pending::<()>().await;
+                            }
+                        }
+                        None => std::future::pending::<()>().await,
+                    }
+                } => RunOutcome::LockLost,
+            };
+
+            match run_outcome {
+                RunOutcome::LockLost => Err(SyathirError::Conflict(format!(
+                    "Workflow '{workflow_id}' lost distributed lock during execution"
+                ))),
+                RunOutcome::Finished(Ok(WorkflowOutcome::Completed(out))) => {
+                    let encoded = serde_json::to_value(&out).map_err(|e| {
+                        SyathirError::Internal(format!("Workflow output encode failed: {e}"))
+                    })?;
+                    let snapshot = {
+                        let mut st = ctx.state.write().await;
+                        st.status = WorkflowStatus::Completed;
+                        st.output = Some(encoded);
+                        st.clone()
+                    };
+                    self.store.save(&snapshot).await?;
+                    Ok(WorkflowOutcome::Completed(out))
+                }
+                RunOutcome::Finished(Ok(WorkflowOutcome::Suspended {
+                    workflow_id,
+                    signal,
+                })) => {
+                    let snapshot = {
+                        let mut st = ctx.state.write().await;
+                        if !matches!(
+                            &st.status,
+                            WorkflowStatus::WaitingSignalWithDeadline { signal: s, .. } if s == &signal
+                        ) {
+                            st.status = WorkflowStatus::WaitingSignal(signal.clone());
+                        }
+                        st.clone()
+                    };
+                    self.store.save(&snapshot).await?;
+                    Ok(WorkflowOutcome::Suspended {
+                        workflow_id,
+                        signal,
+                    })
+                }
+                RunOutcome::Finished(Err(err)) => {
+                    let mut hooks = {
+                        let mut guard = ctx.compensations.lock().await;
+                        std::mem::take(&mut *guard)
+                    };
+                    hooks.reverse();
+                    for (step_name, comp) in hooks {
+                        match crate::retry::CatchUnwindFuture(std::pin::pin!(async { comp().await })).await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(ce)) => {
+                                tracing::error!(step = %step_name, error = %ce, "Workflow saga compensation failed");
+                            }
+                            Err(panic_payload) => {
+                                let msg = crate::retry::format_panic_payload(
+                                    &*panic_payload,
+                                    &format!("Workflow saga compensation '{step_name}'"),
+                                );
+                                tracing::error!(step = %step_name, error = %msg, "Workflow saga compensation panicked");
+                            }
+                        }
+                    }
+                    let snapshot = {
+                        let mut st = ctx.state.write().await;
+                        st.status = WorkflowStatus::Failed(err.to_string());
+                        st.clone()
+                    };
+                    if let Err(save_err) = self.store.save(&snapshot).await {
+                        tracing::error!(
+                            workflow_id = %snapshot.id,
+                            error = %save_err,
+                            "Failed to persist failed workflow snapshot"
+                        );
+                    }
+                    Err(err)
+                }
+            }
+        }
+        .await;
+
+        if let Some(guard) = dist_guard {
+            guard.release().await;
+        }
+        result
     }
 }
 
@@ -789,7 +1086,8 @@ mod tests {
                             })
                             .await?;
 
-                        let Some(approval) = ctx.wait_for_signal::<Value>("cfo_approved").await? else {
+                        let Some(approval) = ctx.wait_for_signal::<Value>("cfo_approved").await?
+                        else {
                             return Ok(ctx.suspended("cfo_approved").await);
                         };
 
@@ -867,7 +1165,10 @@ mod tests {
                 let Some(sig) = ctx.wait_for_signal::<Value>("approved").await? else {
                     return Ok(ctx.suspended("approved").await);
                 };
-                Ok(WorkflowOutcome::Completed(format!("{code}:{}", sig["by"].as_str().unwrap_or(""))))
+                Ok(WorkflowOutcome::Completed(format!(
+                    "{code}:{}",
+                    sig["by"].as_str().unwrap_or("")
+                )))
             })
             .await
             .unwrap();
@@ -880,7 +1181,10 @@ mod tests {
         );
 
         let runner2 = WorkflowRunner::database(&db);
-        assert!(runner2.signal("wf-db-1", "approved", json!({ "by": "DIRECTOR" })).await.unwrap());
+        assert!(runner2
+            .signal("wf-db-1", "approved", json!({ "by": "DIRECTOR" }))
+            .await
+            .unwrap());
         let s1_b = s1.clone();
         let second: WorkflowOutcome<String> = runner2
             .run("wf-db-1", "invoice_approval", |ctx| async move {
@@ -893,7 +1197,10 @@ mod tests {
                 let Some(sig) = ctx.wait_for_signal::<Value>("approved").await? else {
                     return Ok(ctx.suspended("approved").await);
                 };
-                Ok(WorkflowOutcome::Completed(format!("{code}:{}", sig["by"].as_str().unwrap_or(""))))
+                Ok(WorkflowOutcome::Completed(format!(
+                    "{code}:{}",
+                    sig["by"].as_str().unwrap_or("")
+                )))
             })
             .await
             .unwrap();
@@ -949,9 +1256,13 @@ mod tests {
                     )
                     .await?
                 {
-                    SignalWaitResult::Received(_) => Ok(WorkflowOutcome::Completed("approved".to_string())),
+                    SignalWaitResult::Received(_) => {
+                        Ok(WorkflowOutcome::Completed("approved".to_string()))
+                    }
                     SignalWaitResult::Pending => Ok(ctx.suspended("mgr_ok").await),
-                    SignalWaitResult::TimedOut => Ok(WorkflowOutcome::Completed("auto_expired".to_string())),
+                    SignalWaitResult::TimedOut => {
+                        Ok(WorkflowOutcome::Completed("auto_expired".to_string()))
+                    }
                 }
             })
             .await
@@ -968,13 +1279,246 @@ mod tests {
                     )
                     .await?
                 {
-                    SignalWaitResult::Received(_) => Ok(WorkflowOutcome::Completed("approved".to_string())),
+                    SignalWaitResult::Received(_) => {
+                        Ok(WorkflowOutcome::Completed("approved".to_string()))
+                    }
                     SignalWaitResult::Pending => Ok(ctx.suspended("mgr_ok").await),
-                    SignalWaitResult::TimedOut => Ok(WorkflowOutcome::Completed("auto_expired".to_string())),
+                    SignalWaitResult::TimedOut => {
+                        Ok(WorkflowOutcome::Completed("auto_expired".to_string()))
+                    }
                 }
             })
             .await
             .unwrap();
         assert_eq!(out2, WorkflowOutcome::Completed("auto_expired".to_string()));
+    }
+
+    #[tokio::test]
+    async fn workflow_lock_renews_lease_and_awaits_fenced_release() {
+        #[derive(Clone, Default)]
+        struct TrackingLock {
+            holder: Arc<tokio::sync::Mutex<Option<(String, String)>>>,
+            extends: Arc<AtomicUsize>,
+            releases: Arc<AtomicUsize>,
+            rejected_mismatched_release: Arc<AtomicUsize>,
+        }
+        #[async_trait]
+        impl WorkflowLockDriver for TrackingLock {
+            async fn acquire(
+                &self,
+                key: &str,
+                owner: &str,
+                _ttl: std::time::Duration,
+            ) -> Result<bool> {
+                let mut h = self.holder.lock().await;
+                if h.is_some() {
+                    return Ok(false);
+                }
+                *h = Some((key.to_string(), owner.to_string()));
+                Ok(true)
+            }
+            async fn extend(
+                &self,
+                key: &str,
+                owner: &str,
+                _ttl: std::time::Duration,
+            ) -> Result<bool> {
+                let h = self.holder.lock().await;
+                if h.as_ref().is_some_and(|(k, o)| k == key && o == owner) {
+                    self.extends.fetch_add(1, Ordering::SeqCst);
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            async fn release(&self, key: &str, owner: &str) -> Result<()> {
+                let mut h = self.holder.lock().await;
+                if h.as_ref().is_some_and(|(k, o)| k == key && o == owner) {
+                    *h = None;
+                    self.releases.fetch_add(1, Ordering::SeqCst);
+                } else if h.is_some() {
+                    self.rejected_mismatched_release
+                        .fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(())
+            }
+        }
+
+        let lock = TrackingLock::default();
+        let runner = WorkflowRunner::memory()
+            .with_lock(Arc::new(lock.clone()))
+            .with_lock_ttl(std::time::Duration::from_secs(1));
+
+        let out: WorkflowOutcome<String> = runner
+            .run("wf-lock-1", "long_job", |_ctx| async move {
+                // Sleep past one heartbeat interval (~333ms) so extend runs at least once.
+                tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                Ok(WorkflowOutcome::Completed("ok".to_string()))
+            })
+            .await
+            .unwrap();
+        assert_eq!(out, WorkflowOutcome::Completed("ok".to_string()));
+        assert!(lock.extends.load(Ordering::SeqCst) >= 1);
+        // Explicit release must have completed before `run` returned.
+        assert_eq!(lock.releases.load(Ordering::SeqCst), 1);
+        assert!(lock.holder.lock().await.is_none());
+
+        // Mismatched token must never release an active holder's lock.
+        assert!(lock
+            .acquire("k", "tok-a", std::time::Duration::from_secs(10))
+            .await
+            .unwrap());
+        assert!(!lock
+            .extend("k", "tok-b", std::time::Duration::from_secs(10))
+            .await
+            .unwrap());
+        lock.release("k", "tok-b").await.unwrap();
+        assert_eq!(lock.rejected_mismatched_release.load(Ordering::SeqCst), 1);
+        assert!(lock.holder.lock().await.is_some());
+    }
+
+    #[tokio::test]
+    async fn workflow_rejects_finished_and_duplicate_signals_and_compensates_on_panic() {
+        let runner = WorkflowRunner::memory();
+
+        // Duplicate signal is ignored (first-write-wins).
+        let _ = runner
+            .run("wf-sig-once", "approval", |ctx| async move {
+                let Some(sig) = ctx.wait_for_signal::<Value>("approved").await? else {
+                    return Ok(ctx.suspended("approved").await);
+                };
+                Ok(WorkflowOutcome::Completed(sig))
+            })
+            .await
+            .unwrap();
+        assert!(runner
+            .signal("wf-sig-once", "approved", json!({ "by": "first" }))
+            .await
+            .unwrap());
+        assert!(!runner
+            .signal("wf-sig-once", "approved", json!({ "by": "second" }))
+            .await
+            .unwrap());
+        let done = runner
+            .run("wf-sig-once", "approval", |ctx| async move {
+                let Some(sig) = ctx.wait_for_signal::<Value>("approved").await? else {
+                    return Ok(ctx.suspended("approved").await);
+                };
+                Ok(WorkflowOutcome::Completed(sig))
+            })
+            .await
+            .unwrap();
+        assert_eq!(done, WorkflowOutcome::Completed(json!({ "by": "first" })));
+
+        // Signal to Completed workflow is rejected.
+        assert!(!runner
+            .signal("wf-sig-once", "late_signal", json!({ "x": 1 }))
+            .await
+            .unwrap());
+
+        // Panic in a step still runs previously registered compensations and marks Failed.
+        let compensated = Arc::new(tokio::sync::Mutex::new(Vec::<&'static str>::new()));
+        let c1 = compensated.clone();
+        let c2 = compensated.clone();
+        let err: SyathirError = runner
+            .run::<(), _, _>("wf-panic-saga", "checkout", |ctx| async move {
+                ctx.step_with_compensation(
+                    "step_one",
+                    || async { Ok(()) },
+                    move || async move {
+                        c1.lock().await.push("undo_one");
+                        Ok(())
+                    },
+                )
+                .await?;
+                ctx.step_with_compensation(
+                    "step_two",
+                    || async { Ok(()) },
+                    move || async move {
+                        c2.lock().await.push("undo_two");
+                        panic!("compensation panic should not skip undo_one");
+                    },
+                )
+                .await?;
+                ctx.step::<(), _, _>("step_boom", || async {
+                    panic!("step exploded");
+                })
+                .await?;
+                Ok(WorkflowOutcome::Completed(()))
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("panicked"));
+        assert_eq!(*compensated.lock().await, vec!["undo_two", "undo_one"]);
+        assert!(matches!(
+            runner.state("wf-panic-saga").await.unwrap().unwrap().status,
+            WorkflowStatus::Failed(_)
+        ));
+        // Signal to Failed workflow is rejected.
+        assert!(!runner
+            .signal("wf-panic-saga", "retry", json!(true))
+            .await
+            .unwrap());
+    }
+
+    #[cfg(feature = "database-queue")]
+    #[tokio::test]
+    async fn database_workflow_save_decode_error_preserves_row_and_rejects_signals() {
+        use syathir_orm::SqlExt;
+
+        let db = syathir_orm::Db::sqlite("sqlite::memory:").await.unwrap();
+        let store = DatabaseWorkflowStore::from_db(&db);
+        store.ensure_table().await.unwrap();
+
+        // Corrupt state_json must not be silently overwritten on save.
+        db.exec(
+            &format!(
+                "INSERT INTO {DEFAULT_WORKFLOW_TABLE} (id, name, state_json, updated_at) VALUES (?, ?, ?, ?)"
+            ),
+            syathir_orm::params!["wf-corrupt", "broken", "{not-valid-json", 1i64],
+        )
+        .await
+        .unwrap();
+
+        let err = store
+            .save(&WorkflowState::new("wf-corrupt", "broken"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("decode failed"));
+
+        let preserved = db
+            .query_str(
+                &format!("SELECT state_json FROM {DEFAULT_WORKFLOW_TABLE} WHERE id = ?"),
+                "state_json",
+                syathir_orm::params!["wf-corrupt"],
+            )
+            .await
+            .unwrap();
+        assert_eq!(preserved.as_deref(), Some("{not-valid-json"));
+
+        // Duplicate signal and finished-workflow signal are rejected in DB store.
+        let mut st = WorkflowState::new("wf-db-sig", "approval");
+        st.status = WorkflowStatus::WaitingSignal("approved".into());
+        store.save(&st).await.unwrap();
+        assert!(store
+            .deliver_signal("wf-db-sig", "approved", json!({ "by": "alice" }))
+            .await
+            .unwrap());
+        assert!(!store
+            .deliver_signal("wf-db-sig", "approved", json!({ "by": "mallory" }))
+            .await
+            .unwrap());
+        let loaded = store.load("wf-db-sig").await.unwrap().unwrap();
+        assert_eq!(
+            loaded.signals.get("approved"),
+            Some(&json!({ "by": "alice" }))
+        );
+
+        st.status = WorkflowStatus::Completed;
+        store.save(&st).await.unwrap();
+        assert!(!store
+            .deliver_signal("wf-db-sig", "after_done", json!(true))
+            .await
+            .unwrap());
     }
 }

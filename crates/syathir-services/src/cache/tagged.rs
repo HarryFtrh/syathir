@@ -12,8 +12,7 @@ use crate::cache::singleflight::SingleFlight;
 
 fn tag_version_ttl() -> Duration {
     Duration::from_secs(
-        syathir_core::env_parse("CACHE_TAG_VERSION_TTL_SECS", 365 * 86_400)
-            .unwrap_or(365 * 86_400),
+        syathir_core::env_parse("CACHE_TAG_VERSION_TTL_SECS", 365 * 86_400).unwrap_or(365 * 86_400),
     )
 }
 

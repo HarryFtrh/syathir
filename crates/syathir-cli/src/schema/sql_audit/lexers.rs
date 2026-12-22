@@ -18,9 +18,9 @@ pub(super) fn extract_sql_call_sites(src: &str) -> Vec<(usize, String)> {
     let mut i = 0usize;
     while i < src.len() {
         let rest = &src[i..];
-        let matched = PREFIXES.iter().find_map(|p| {
-            rest.starts_with(p).then_some(*p)
-        });
+        let matched = PREFIXES
+            .iter()
+            .find_map(|p| rest.starts_with(p).then_some(*p));
         if let Some(prefix) = matched {
             let line_no = src[..i].bytes().filter(|&b| b == b'\n').count() + 1;
             let open_abs = i + prefix.len() - 1;
@@ -50,62 +50,108 @@ pub(super) fn looks_like_sql(s: &str) -> bool {
         || u.starts_with("WITH ")
 }
 
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn is_raw_string_start(bytes: &[u8], i: usize) -> bool {
+    if bytes.get(i) != Some(&b'r') {
+        return false;
+    }
+    if i == 0 {
+        return true;
+    }
+    let prev = bytes[i - 1];
+    if !is_ident_byte(prev) {
+        return true;
+    }
+    prev == b'b' && (i == 1 || !is_ident_byte(bytes[i - 2]))
+}
+
+/// If `src[i..]` begins a Rust raw string (`r"..."`, `r#"..."#`, `br"..."`, ...),
+/// returns `(content_start, content_end, after_end, terminated)`.
+/// Unterminated raw strings terminate cleanly at EOF (`content_end == after_end == src.len()`).
+fn scan_raw_string(src: &str, i: usize) -> Option<(usize, usize, usize, bool)> {
+    let bytes = src.as_bytes();
+    if !is_raw_string_start(bytes, i) {
+        return None;
+    }
+    let mut hashes = 0usize;
+    let mut j = i + 1;
+    while j < bytes.len() && bytes[j] == b'#' {
+        hashes += 1;
+        j += 1;
+    }
+    if bytes.get(j) != Some(&b'"') {
+        return None;
+    }
+    let content_start = j + 1;
+    j = content_start;
+    while j < bytes.len() {
+        if bytes[j] == b'"' {
+            let after_quote = j + 1;
+            if let Some(end) = after_quote.checked_add(hashes) {
+                if end <= bytes.len() && bytes[after_quote..end].iter().all(|&b| b == b'#') {
+                    return Some((content_start, j, end, true));
+                }
+            }
+        }
+        j += 1;
+    }
+    Some((content_start, bytes.len(), bytes.len(), false))
+}
+
 pub(super) fn extract_rust_string_literals(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let bytes = s.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
         // Check raw string `r"..."` or `r#"..."#`
-        if bytes[i] == b'r' {
-            let mut hashes = 0usize;
-            let mut j = i + 1;
-            while j < bytes.len() && bytes[j] == b'#' {
-                hashes += 1;
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j] == b'"' {
-                let start = j + 1;
-                j = start;
-                while j < bytes.len() {
-                    if bytes[j] == b'"' {
-                        let end_hashes = bytes[j + 1..]
-                            .iter()
-                            .take(hashes)
-                            .filter(|&&b| b == b'#')
-                            .count();
-                        if end_hashes == hashes {
-                            out.push(s[start..j].to_string());
-                            i = j + 1 + hashes;
-                            break;
-                        }
-                    }
-                    j += 1;
+        if let Some((content_start, content_end, after_end, terminated)) = scan_raw_string(s, i) {
+            if terminated {
+                if let Some(lit) = s.get(content_start..content_end) {
+                    out.push(lit.to_string());
                 }
+                i = after_end;
                 continue;
             }
+            break;
         }
         // Standard string `"..."`
         if bytes[i] == b'"' {
             let start = i + 1;
             let mut j = start;
+            let mut closed = false;
             while j < bytes.len() {
-                if bytes[j] == b'\\' {
-                    j += 2;
+                let Some(ch) = s.get(j..).and_then(|rest| rest.chars().next()) else {
+                    break;
+                };
+                if ch == '\\' {
+                    j += ch.len_utf8();
+                    if let Some(esc) = s.get(j..).and_then(|rest| rest.chars().next()) {
+                        j += esc.len_utf8();
+                    }
                     continue;
                 }
-                if bytes[j] == b'"' {
-                    out.push(s[start..j].to_string());
-                    i = j + 1;
+                if ch == '"' {
+                    if let Some(lit) = s.get(start..j) {
+                        out.push(lit.to_string());
+                    }
+                    i = j + ch.len_utf8();
+                    closed = true;
                     break;
                 }
-                j += 1;
+                j += ch.len_utf8();
             }
-            if j >= bytes.len() {
+            if !closed {
                 break;
             }
             continue;
         }
-        i += 1;
+        i += s
+            .get(i..)
+            .and_then(|rest| rest.chars().next())
+            .map_or(1, char::len_utf8);
     }
     out
 }
@@ -120,51 +166,41 @@ pub(super) fn strip_rust_comments_keep_lines(src: &str) -> String {
             let start = i;
             i += 1;
             while i < bytes.len() {
-                if bytes[i] == b'\\' {
-                    i += 2;
+                let Some(ch) = src.get(i..).and_then(|rest| rest.chars().next()) else {
+                    i = bytes.len();
+                    break;
+                };
+                if ch == '\\' {
+                    i += ch.len_utf8();
+                    if let Some(esc) = src.get(i..).and_then(|rest| rest.chars().next()) {
+                        i += esc.len_utf8();
+                    }
                     continue;
                 }
-                if bytes[i] == b'"' {
-                    i += 1;
+                i += ch.len_utf8();
+                if ch == '"' {
                     break;
                 }
-                i += 1;
             }
-            out.push_str(&src[start..i]);
+            if let Some(seg) = src.get(start..i.min(bytes.len())) {
+                out.push_str(seg);
+            }
             continue;
         }
-        if bytes[i] == b'r' {
-            let mut hashes = 0usize;
-            let mut j = i + 1;
-            while j < bytes.len() && bytes[j] == b'#' {
-                hashes += 1;
-                j += 1;
+        if let Some((_, _, after_end, _)) = scan_raw_string(src, i) {
+            if let Some(seg) = src.get(i..after_end) {
+                out.push_str(seg);
             }
-            if j < bytes.len() && bytes[j] == b'"' {
-                j += 1;
-                while j < bytes.len() {
-                    if bytes[j] == b'"'
-                        && bytes[j + 1..]
-                            .iter()
-                            .take(hashes)
-                            .filter(|&&b| b == b'#')
-                            .count()
-                            == hashes
-                    {
-                        j += 1 + hashes;
-                        break;
-                    }
-                    j += 1;
-                }
-                out.push_str(&src[i..j]);
-                i = j;
-                continue;
-            }
+            i = after_end;
+            continue;
         }
         // Line comment `// ...`
         if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
             while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
+                i += src
+                    .get(i..)
+                    .and_then(|rest| rest.chars().next())
+                    .map_or(1, char::len_utf8);
             }
             continue;
         }
@@ -172,10 +208,14 @@ pub(super) fn strip_rust_comments_keep_lines(src: &str) -> String {
         if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
             i += 2;
             while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                if bytes[i] == b'\n' {
+                let Some(ch) = src.get(i..).and_then(|rest| rest.chars().next()) else {
+                    i = bytes.len();
+                    break;
+                };
+                if ch == '\n' {
                     out.push('\n');
                 }
-                i += 1;
+                i += ch.len_utf8();
             }
             i = (i + 2).min(bytes.len());
             continue;
@@ -261,6 +301,13 @@ pub(super) fn strip_cfg_test_blocks(src: &str) -> String {
             i += 2;
             continue;
         }
+        if let Some((_, _, after_end, _)) = scan_raw_string(src, i) {
+            if let Some(seg) = src.get(i..after_end) {
+                out.push_str(seg);
+            }
+            i = after_end;
+            continue;
+        }
         if bytes[i] == b'"' {
             in_str = true;
             out.push('"');
@@ -336,6 +383,15 @@ pub(super) fn strip_cfg_test_blocks(src: &str) -> String {
                 if bytes[j..].starts_with(b"/*") {
                     s_bcmt = 1;
                     j += 2;
+                    continue;
+                }
+                if let Some((_, _, after_end, _)) = scan_raw_string(src, j) {
+                    if let Some(seg) = src.get(j..after_end) {
+                        for _ in seg.bytes().filter(|&b| b == b'\n') {
+                            out.push('\n');
+                        }
+                    }
+                    j = after_end;
                     continue;
                 }
                 if bytes[j] == b'"' {
@@ -424,43 +480,42 @@ pub(super) fn module_name_for_path(app_root: &Path, path: &Path) -> Option<Strin
 
 pub(super) fn strip_sql_comments(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len());
-    let bytes = sql.as_bytes();
-    let mut i = 0usize;
+    let mut chars = sql.chars().peekable();
     let mut in_single = false;
-    while i < bytes.len() {
+    while let Some(ch) = chars.next() {
         if in_single {
-            out.push(bytes[i] as char);
-            if bytes[i] == b'\'' {
+            out.push(ch);
+            if ch == '\'' {
                 in_single = false;
             }
-            i += 1;
             continue;
         }
-        if bytes[i] == b'\'' {
+        if ch == '\'' {
             in_single = true;
             out.push('\'');
-            i += 1;
             continue;
         }
-        if i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'-' {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
+        if ch == '-' && chars.peek() == Some(&'-') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == '\n' {
+                    break;
+                }
             }
             continue;
         }
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
+        if ch == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            let mut prev = '\0';
+            for c in chars.by_ref() {
+                if prev == '*' && c == '/' {
+                    break;
+                }
+                prev = c;
             }
-            i = (i + 2).min(bytes.len());
             continue;
         }
-        let Some(ch) = sql.get(i..).and_then(|s| s.chars().next()) else {
-            break;
-        };
         out.push(ch);
-        i += ch.len_utf8();
     }
     out
 }
@@ -757,4 +812,3 @@ pub(super) fn is_sql_keyword(upper: &str) -> bool {
             | "ONLY"
     )
 }
-

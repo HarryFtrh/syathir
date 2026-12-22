@@ -4,7 +4,6 @@ use std::sync::Arc;
 use super::*;
 
 pub trait AppCoreExt {
-
     fn with_extension<T>(self, value: T) -> Self
     where
         T: Clone + Send + Sync + 'static;
@@ -21,7 +20,6 @@ impl AppCoreExt for App {
 
 #[cfg(feature = "auth")]
 pub trait AppAuthExt {
-
     fn with_auth(self, auth: Auth) -> Self;
 
     fn with_auth_without_routes(self, auth: Auth) -> Self;
@@ -120,8 +118,18 @@ impl AppAuthExt for App {
                     }
                 }),
             )
-            .with_route_schemas("post", &format!("{prefix}/login"), Some("LoginRequest"), None)
-            .with_route_schemas("get", &format!("{prefix}/me"), None, Some("AuthUserResponse"))
+            .with_route_schemas(
+                "post",
+                &format!("{prefix}/login"),
+                Some("LoginRequest"),
+                None,
+            )
+            .with_route_schemas(
+                "get",
+                &format!("{prefix}/me"),
+                None,
+                Some("AuthUserResponse"),
+            )
             .route(
                 "/.well-known/oauth-authorization-server",
                 axum::routing::get(syathir_auth::oauth_metadata),
@@ -159,7 +167,6 @@ impl AppAuthExt for App {
 
 #[cfg(feature = "orm")]
 pub trait AppDatabaseExt {
-
     fn with_database(self, db: Db) -> Self;
 
     fn with_replicated_database(self, db: ReplicatedDb) -> Self;
@@ -234,7 +241,6 @@ impl AppDatabaseExt for App {
 
 #[cfg(feature = "inertia")]
 pub trait AppInertiaExt {
-
     fn with_inertia(self, config: InertiaConfig) -> Self;
 
     fn with_inertia_version(self, version: impl Into<String>) -> Self;
@@ -270,13 +276,55 @@ macro_rules! impl_simple_service_ext {
     };
 }
 
-impl_simple_service_ext!("view", AppViewExt, with_view_engine, ViewEngine, "Register custom [`ViewEngine`] for template rendering.");
-impl_simple_service_ext!("mail", AppMailExt, with_mail, Mail, "Wire mail service: registers [`Mail`] in container & extensions.");
-impl_simple_service_ext!("storage", AppStorageExt, with_storage, Storage, "Wire storage service: registers [`Storage`] disk manager in container & extensions.");
-impl_simple_service_ext!("cache", AppCacheExt, with_cache, Cache, "Wire cache manager: registers [`Cache`] in container & extensions.");
-impl_simple_service_ext!("event", AppEventExt, with_event_bus, EventBus, "Wire event bus: registers [`EventBus`] in container & extensions.");
-impl_simple_service_ext!("search", AppSearchExt, with_search, Search, "Wire Search engine: registers [`Search`] in container & extensions.");
-impl_simple_service_ext!("schedule", AppScheduleExt, with_scheduler, Schedule, "Wire task scheduler: registers [`Schedule`] in container & extensions.");
+impl_simple_service_ext!(
+    "view",
+    AppViewExt,
+    with_view_engine,
+    ViewEngine,
+    "Register custom [`ViewEngine`] for template rendering."
+);
+impl_simple_service_ext!(
+    "mail",
+    AppMailExt,
+    with_mail,
+    Mail,
+    "Wire mail service: registers [`Mail`] in container & extensions."
+);
+impl_simple_service_ext!(
+    "storage",
+    AppStorageExt,
+    with_storage,
+    Storage,
+    "Wire storage service: registers [`Storage`] disk manager in container & extensions."
+);
+impl_simple_service_ext!(
+    "cache",
+    AppCacheExt,
+    with_cache,
+    Cache,
+    "Wire cache manager: registers [`Cache`] in container & extensions."
+);
+impl_simple_service_ext!(
+    "event",
+    AppEventExt,
+    with_event_bus,
+    EventBus,
+    "Wire event bus: registers [`EventBus`] in container & extensions."
+);
+impl_simple_service_ext!(
+    "search",
+    AppSearchExt,
+    with_search,
+    Search,
+    "Wire Search engine: registers [`Search`] in container & extensions."
+);
+impl_simple_service_ext!(
+    "schedule",
+    AppScheduleExt,
+    with_scheduler,
+    Schedule,
+    "Wire task scheduler: registers [`Schedule`] in container & extensions."
+);
 impl_simple_service_ext!("feature", AppFeatureExt, with_feature_flags, syathir_services::feature::FeatureManager, "Wire feature flags manager: registers [`syathir_services::feature::FeatureManager`] in container & extensions.");
 
 #[cfg(feature = "queue")]
@@ -290,7 +338,6 @@ where
 
 #[cfg(feature = "queue")]
 pub trait AppQueueExt {
-
     fn with_memory_queue(self, queue: MemoryQueue) -> Self;
 
     #[cfg(feature = "redis-queue")]
@@ -299,7 +346,12 @@ pub trait AppQueueExt {
     #[cfg(feature = "database-queue")]
     fn with_database_queue(self, queue: DatabaseQueue) -> Self;
 
-    fn with_queue_dashboard(self, prefix: &str, queue: Arc<dyn syathir_services::queue::Queue>, app_name: &str) -> Self;
+    fn with_queue_dashboard(
+        self,
+        prefix: &str,
+        queue: Arc<dyn syathir_services::queue::Queue>,
+        app_name: &str,
+    ) -> Self;
 }
 
 #[cfg(feature = "queue")]
@@ -318,15 +370,22 @@ impl AppQueueExt for App {
         wire_queue_driver(self, queue)
     }
 
-    fn with_queue_dashboard(self, prefix: &str, queue: Arc<dyn syathir_services::queue::Queue>, app_name: &str) -> Self {
+    fn with_queue_dashboard(
+        self,
+        prefix: &str,
+        queue: Arc<dyn syathir_services::queue::Queue>,
+        app_name: &str,
+    ) -> Self {
         let state = syathir_services::queue::QueueDashboardState::new(queue, app_name);
-        self.nest(prefix, syathir_services::queue::queue_dashboard_routes(state))
+        self.nest(
+            prefix,
+            syathir_services::queue::queue_dashboard_routes(state),
+        )
     }
 }
 
 #[cfg(feature = "notify")]
 pub trait AppNotifyExt {
-
     fn with_notifier(self, notifier: Notifier) -> Self;
 
     #[cfg(feature = "database-notification")]
@@ -341,7 +400,9 @@ impl AppNotifyExt for App {
 
     #[cfg(feature = "database-notification")]
     fn with_database_notifications(self, db: &Db) -> Self {
-        let channel = std::sync::Arc::new(syathir_services::notify::SqlDatabaseChannel::new(db.conn.clone()));
+        let channel = std::sync::Arc::new(syathir_services::notify::SqlDatabaseChannel::new(
+            db.conn.clone(),
+        ));
         let mut notifier = Notifier::new().with_database(channel.clone());
         #[cfg(feature = "mail")]
         if let Some(mail) = self.services().get::<syathir_services::mail::Mail>() {
@@ -353,7 +414,6 @@ impl AppNotifyExt for App {
 
 #[cfg(feature = "limiter")]
 pub trait AppLimiterExt {
-
     fn with_limiter(self, limiter: Limiter) -> Self;
 
     fn with_tiered_limiter(self, limiter: TieredLimiter) -> Self;
@@ -376,7 +436,6 @@ impl AppLimiterExt for App {
 
 #[cfg(feature = "i18n")]
 pub trait AppI18nExt {
-
     fn with_i18n(self, translator: Translator) -> Self;
 }
 
@@ -384,13 +443,14 @@ pub trait AppI18nExt {
 impl AppI18nExt for App {
     fn with_i18n(self, translator: Translator) -> Self {
         self.with_extension(translator)
-            .layer(axum::middleware::from_fn(syathir_http::i18n::locale_middleware))
+            .layer(axum::middleware::from_fn(
+                syathir_http::i18n::locale_middleware,
+            ))
     }
 }
 
 #[cfg(feature = "telemetry")]
 pub trait AppTelemetryExt {
-
     fn with_telemetry(self, registry: Arc<MetricsRegistry>) -> Self;
 
     fn with_inspector(self, inspector: Arc<syathir_http::telemetry::Inspector>) -> Self;
@@ -486,10 +546,23 @@ fn auto_crud_default_per_page() -> u64 {
 
 #[cfg(feature = "orm")]
 pub trait RouteGroupAutoCrudExt {
+    /// Registers CRUD endpoints (`GET`, `POST`, `GET /:id`, `PUT/PATCH /:id`, `DELETE /:id`)
+    /// by deserializing HTTP payloads directly into ORM model `M`.
+    ///
+    /// # Security
+    /// Prefer [`Self::auto_crud_dto`] for all user-facing or privileged resources.
+    /// Direct model deserialization exposes every serde-deserializable column on `M`
+    /// to potential mass assignment (beyond the automatically stripped `PK`,
+    /// `CREATED_AT_COL`, `SOFT_DELETE_COL`, `VERSION_COL`, and `SCOPE_COLS`).
     fn auto_crud<M>(self, prefix: &str) -> Self
     where
         M: syathir_orm::Record + serde::Serialize + serde::de::DeserializeOwned + 'static;
 
+    /// Registers searchable CRUD endpoints by deserializing HTTP payloads directly into `M`.
+    ///
+    /// # Security
+    /// Prefer [`Self::auto_crud_dto`] with explicit `CreateDto` / `UpdateDto` allowlists
+    /// to prevent mass assignment on models with privileged or internal fields.
     fn auto_crud_searchable<M>(self, prefix: &str, search_cols: &'static [&'static str]) -> Self
     where
         M: syathir_orm::Record + serde::Serialize + serde::de::DeserializeOwned + 'static;
@@ -509,41 +582,97 @@ pub trait RouteGroupAutoCrudExt {
 
 #[cfg(feature = "orm")]
 mod auto_crud_handlers {
-    use syathir_http::{created, ok, ApiError, ApiResult, CreatedResult, Json, Path};
+    use syathir_core::IsolationScopes;
+    use syathir_http::{created, ok, ApiError, ApiResult, CreatedResult, Extension, Json, Path};
     use syathir_orm::Db;
 
     fn auto_crud_pk_value(raw: &str) -> syathir_orm::Value {
-        if let Ok(n) = raw.parse::<i64>() {
-            n.into()
-        } else {
-            raw.to_string().into()
+        let is_canonical_int = raw == "0"
+            || (!raw.starts_with('0') && !raw.starts_with("-0") && !raw.starts_with('+'));
+        if is_canonical_int {
+            if let Ok(n) = raw.parse::<i64>() {
+                return n.into();
+            }
         }
+        raw.to_string().into()
+    }
+
+    pub(super) fn resolve_required_scopes<M: syathir_orm::Record>(
+        scopes: Option<&IsolationScopes>,
+    ) -> std::result::Result<Vec<(&'static str, syathir_orm::Value)>, ApiError> {
+        if M::SCOPE_COLS.is_empty() {
+            return Ok(Vec::new());
+        }
+        let iso = scopes.ok_or_else(ApiError::forbidden)?;
+        let mut out = Vec::with_capacity(M::SCOPE_COLS.len());
+        for &(scope_name, col_name) in M::SCOPE_COLS {
+            let val = iso.get(scope_name).ok_or_else(ApiError::forbidden)?;
+            out.push((col_name, auto_crud_pk_value(val)));
+        }
+        Ok(out)
     }
 
     pub(super) async fn show<M: syathir_orm::Record + serde::Serialize + 'static>(
         db: Db,
+        scopes: Option<Extension<IsolationScopes>>,
         Path(id): Path<String>,
     ) -> ApiResult {
+        let required = resolve_required_scopes::<M>(scopes.as_ref().map(|e| &e.0))?;
         let pk = auto_crud_pk_value(&id);
-        let item = M::query(&db)
-            .where_eq(M::PK, pk)
+        let mut q = M::query(&db).where_eq(M::PK, pk.clone());
+        for (col, val) in required {
+            q = q.where_eq(col, val);
+        }
+        let item = q
             .first()
             .await?
             .ok_or_else(|| ApiError::not_found(format!("{} not found", M::TABLE)))?;
         ok(serde_json::to_value(item).map_err(|e| ApiError::internal(e.to_string()))?)
     }
 
-    pub(super) async fn store<M: syathir_orm::Record + serde::de::DeserializeOwned + 'static>(
-        db: Db,
-        Json(body): Json<M>,
+    async fn insert_scoped<M: syathir_orm::Record>(
+        db: &Db,
+        model: &M,
+        scopes: Option<&IsolationScopes>,
     ) -> CreatedResult {
-        let id = body.insert(&db).await?;
+        let required = resolve_required_scopes::<M>(scopes)?;
+        let id = if required.is_empty() {
+            model.insert(db).await?
+        } else {
+            let mut fields = model.insert_fields();
+            fields.retain(|(c, _)| !required.iter().any(|(sc, _)| c.eq_ignore_ascii_case(sc)));
+            for (sc, sv) in required {
+                fields.push((sc, sv));
+            }
+            let now = syathir_orm::chrono::Utc::now().to_rfc3339();
+            if let Some(col) = M::CREATED_AT_COL {
+                if !fields.iter().any(|(c, _)| c.eq_ignore_ascii_case(col)) {
+                    fields.push((col, now.clone().into()));
+                }
+            }
+            if let Some(col) = M::UPDATED_AT_COL {
+                if !fields.iter().any(|(c, _)| c.eq_ignore_ascii_case(col)) {
+                    fields.push((col, now.into()));
+                }
+            }
+            db.table(M::TABLE)
+                .insert_returning_id(&fields, M::PK)
+                .await?
+        };
         let mut obj = serde_json::Map::new();
         obj.insert(M::PK.to_string(), serde_json::json!(id));
         if M::PK != "id" {
             obj.insert("id".to_string(), serde_json::json!(id));
         }
         created(serde_json::Value::Object(obj))
+    }
+
+    pub(super) async fn store<M: syathir_orm::Record + serde::de::DeserializeOwned + 'static>(
+        db: Db,
+        scopes: Option<Extension<IsolationScopes>>,
+        Json(body): Json<M>,
+    ) -> CreatedResult {
+        insert_scoped(&db, &body, scopes.as_ref().map(|e| &e.0)).await
     }
 
     pub(super) async fn store_dto<
@@ -551,16 +680,11 @@ mod auto_crud_handlers {
         CreateDto: serde::de::DeserializeOwned + Into<M> + Send + Sync + 'static,
     >(
         db: Db,
+        scopes: Option<Extension<IsolationScopes>>,
         Json(dto): Json<CreateDto>,
     ) -> CreatedResult {
         let model: M = dto.into();
-        let id = model.insert(&db).await?;
-        let mut obj = serde_json::Map::new();
-        obj.insert(M::PK.to_string(), serde_json::json!(id));
-        if M::PK != "id" {
-            obj.insert("id".to_string(), serde_json::json!(id));
-        }
-        created(serde_json::Value::Object(obj))
+        insert_scoped(&db, &model, scopes.as_ref().map(|e| &e.0)).await
     }
 
     pub(super) async fn update_dto<
@@ -572,9 +696,11 @@ mod auto_crud_handlers {
             + 'static,
     >(
         db: Db,
+        scopes: Option<Extension<IsolationScopes>>,
         Path(id): Path<String>,
         Json(dto): Json<UpdateDto>,
     ) -> ApiResult {
+        let required = resolve_required_scopes::<M>(scopes.as_ref().map(|e| &e.0))?;
         let pk = auto_crud_pk_value(&id);
         let raw_fields: Vec<(&'static str, syathir_orm::Value)> = dto.into();
         let pairs: Vec<(&str, syathir_orm::Value)> = raw_fields
@@ -582,13 +708,20 @@ mod auto_crud_handlers {
             .filter(|(c, _)| {
                 !c.eq_ignore_ascii_case(M::PK)
                     && M::CREATED_AT_COL.is_none_or(|ca| !c.eq_ignore_ascii_case(ca))
-                    && !M::SCOPE_COLS.iter().any(|(_, sc)| c.eq_ignore_ascii_case(sc))
+                    && M::SOFT_DELETE_COL.is_none_or(|sd| !c.eq_ignore_ascii_case(sd))
+                    && M::VERSION_COL.is_none_or(|vc| !c.eq_ignore_ascii_case(vc))
+                    && !M::SCOPE_COLS
+                        .iter()
+                        .any(|(_, sc)| c.eq_ignore_ascii_case(sc))
             })
             .collect();
         if pairs.is_empty() {
             return Err(ApiError::bad_request("No updatable fields provided"));
         }
         let mut qb = db.table(M::TABLE).where_eq(M::PK, pk);
+        for (col, val) in required {
+            qb = qb.where_eq(col, val);
+        }
         if let Some(del_col) = M::SOFT_DELETE_COL {
             qb = qb.where_null(del_col);
         }
@@ -601,9 +734,11 @@ mod auto_crud_handlers {
 
     pub(super) async fn update<M: syathir_orm::Record + serde::de::DeserializeOwned + 'static>(
         db: Db,
+        scopes: Option<Extension<IsolationScopes>>,
         Path(id): Path<String>,
         Json(body): Json<M>,
     ) -> ApiResult {
+        let required = resolve_required_scopes::<M>(scopes.as_ref().map(|e| &e.0))?;
         let pk = auto_crud_pk_value(&id);
         let fields = body.update_fields();
         let pairs: Vec<(&str, syathir_orm::Value)> = fields
@@ -611,10 +746,20 @@ mod auto_crud_handlers {
             .filter(|(c, _)| {
                 !c.eq_ignore_ascii_case(M::PK)
                     && M::CREATED_AT_COL.is_none_or(|ca| !c.eq_ignore_ascii_case(ca))
-                    && !M::SCOPE_COLS.iter().any(|(_, sc)| c.eq_ignore_ascii_case(sc))
+                    && M::SOFT_DELETE_COL.is_none_or(|sd| !c.eq_ignore_ascii_case(sd))
+                    && M::VERSION_COL.is_none_or(|vc| !c.eq_ignore_ascii_case(vc))
+                    && !M::SCOPE_COLS
+                        .iter()
+                        .any(|(_, sc)| c.eq_ignore_ascii_case(sc))
             })
             .collect();
+        if pairs.is_empty() {
+            return Err(ApiError::bad_request("No updatable fields provided"));
+        }
         let mut qb = db.table(M::TABLE).where_eq(M::PK, pk);
+        for (col, val) in required {
+            qb = qb.where_eq(col, val);
+        }
         if let Some(del_col) = M::SOFT_DELETE_COL {
             qb = qb.where_null(del_col);
         }
@@ -627,15 +772,32 @@ mod auto_crud_handlers {
 
     pub(super) async fn destroy<M: syathir_orm::Record + 'static>(
         db: Db,
+        scopes: Option<Extension<IsolationScopes>>,
         Path(id): Path<String>,
     ) -> ApiResult {
+        let required = resolve_required_scopes::<M>(scopes.as_ref().map(|e| &e.0))?;
         let pk = auto_crud_pk_value(&id);
-        let item = M::query(&db)
-            .where_eq(M::PK, pk)
+        let mut q = M::query(&db).where_eq(M::PK, pk.clone());
+        for (col, val) in &required {
+            q = q.where_eq(col, val.clone());
+        }
+        let item = q
             .first()
             .await?
             .ok_or_else(|| ApiError::not_found(format!("{} not found", M::TABLE)))?;
-        let deleted = item.delete(&db).await?;
+        let deleted = if required.is_empty() {
+            item.delete(&db).await?
+        } else {
+            let mut qb = db.table(M::TABLE).where_eq(M::PK, pk);
+            for (col, val) in required {
+                qb = qb.where_eq(col, val);
+            }
+            if let Some(del_col) = M::SOFT_DELETE_COL {
+                qb.soft_delete(del_col).await?
+            } else {
+                qb.delete().await?
+            }
+        };
         if deleted == 0 {
             return Err(ApiError::not_found(format!("{} not found", M::TABLE)));
         }
@@ -649,15 +811,25 @@ impl RouteGroupAutoCrudExt for syathir_http::RouteGroup {
     where
         M: syathir_orm::Record + serde::Serialize + serde::de::DeserializeOwned + 'static,
     {
-        use syathir_http::{ok, ApiError, ApiResult, Query};
+        use syathir_core::IsolationScopes;
+        use syathir_http::{ok, ApiError, ApiResult, Extension, Query};
         use syathir_orm::Db;
 
         async fn index<M: syathir_orm::Record + serde::Serialize + 'static>(
             db: Db,
+            scopes: Option<Extension<IsolationScopes>>,
             Query(q): Query<AutoCrudQuery>,
         ) -> ApiResult {
-            let per_page = q.per_page.clamp(1, syathir_orm::query_builder::max_per_page_limit());
-            let page = M::query(&db)
+            let required =
+                auto_crud_handlers::resolve_required_scopes::<M>(scopes.as_ref().map(|e| &e.0))?;
+            let per_page = q
+                .per_page
+                .clamp(1, syathir_orm::query_builder::max_per_page_limit());
+            let mut mq = M::query(&db);
+            for (col, val) in required {
+                mq = mq.where_eq(col, val);
+            }
+            let page = mq
                 .order_desc(M::PK)
                 .paginate(q.page.max(1), per_page)
                 .await?;
@@ -678,13 +850,23 @@ impl RouteGroupAutoCrudExt for syathir_http::RouteGroup {
     where
         M: syathir_orm::Record + serde::Serialize + serde::de::DeserializeOwned + 'static,
     {
-        use syathir_http::{ok, ApiError, Query};
+        use syathir_core::IsolationScopes;
+        use syathir_http::{ok, ApiError, Extension, Query};
         use syathir_orm::Db;
 
-        let index = move |db: Db, Query(q): Query<AutoCrudQuery>| async move {
-            let per_page = q.per_page.clamp(1, syathir_orm::query_builder::max_per_page_limit());
-            let page = M::query(&db)
-                .search(search_cols, q.q.as_deref())
+        let index = move |db: Db,
+                          scopes: Option<Extension<IsolationScopes>>,
+                          Query(q): Query<AutoCrudQuery>| async move {
+            let required =
+                auto_crud_handlers::resolve_required_scopes::<M>(scopes.as_ref().map(|e| &e.0))?;
+            let per_page = q
+                .per_page
+                .clamp(1, syathir_orm::query_builder::max_per_page_limit());
+            let mut mq = M::query(&db).search(search_cols, q.q.as_deref());
+            for (col, val) in required {
+                mq = mq.where_eq(col, val);
+            }
+            let page = mq
                 .order_desc(M::PK)
                 .paginate(q.page.max(1), per_page)
                 .await?;
@@ -711,15 +893,25 @@ impl RouteGroupAutoCrudExt for syathir_http::RouteGroup {
             + Sync
             + 'static,
     {
-        use syathir_http::{ok, ApiError, ApiResult, Query};
+        use syathir_core::IsolationScopes;
+        use syathir_http::{ok, ApiError, ApiResult, Extension, Query};
         use syathir_orm::Db;
 
         async fn index<M: syathir_orm::Record + serde::Serialize + 'static>(
             db: Db,
+            scopes: Option<Extension<IsolationScopes>>,
             Query(q): Query<AutoCrudQuery>,
         ) -> ApiResult {
-            let per_page = q.per_page.clamp(1, syathir_orm::query_builder::max_per_page_limit());
-            let page = M::query(&db)
+            let required =
+                auto_crud_handlers::resolve_required_scopes::<M>(scopes.as_ref().map(|e| &e.0))?;
+            let per_page = q
+                .per_page
+                .clamp(1, syathir_orm::query_builder::max_per_page_limit());
+            let mut mq = M::query(&db);
+            for (col, val) in required {
+                mq = mq.where_eq(col, val);
+            }
+            let page = mq
                 .order_desc(M::PK)
                 .paginate(q.page.max(1), per_page)
                 .await?;

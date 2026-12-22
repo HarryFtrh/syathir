@@ -13,7 +13,10 @@ fn test_faker_deterministic_with_seed() {
     assert_eq!(faker1.address(), faker2.address());
     assert_eq!(faker1.sentence(), faker2.sentence());
     assert_eq!(faker1.uuid_v4(), faker2.uuid_v4());
-    assert_eq!(faker1.number_between(10, 100), faker2.number_between(10, 100));
+    assert_eq!(
+        faker1.number_between(10, 100),
+        faker2.number_between(10, 100)
+    );
     assert_eq!(faker1.boolean(), faker2.boolean());
 }
 

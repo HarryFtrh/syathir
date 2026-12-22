@@ -57,7 +57,6 @@ pub fn calculate_backoff_ms(attempt: u32, base_ms: u64) -> u64 {
 pub struct Dispatcher;
 
 impl Dispatcher {
-
     pub async fn dispatch_to<Q, J>(queue: &Q, job: J) -> Result<()>
     where
         Q: Queue + ?Sized,
@@ -107,7 +106,6 @@ pub fn resolve_push_trace(job: &dyn Job) -> (Option<String>, Option<String>) {
 }
 
 impl JobPayload {
-
     pub fn with_w3c_trace(mut self, traceparent: Option<String>, baggage: Option<String>) -> Self {
         self.traceparent = traceparent;
         self.baggage = baggage;
@@ -201,7 +199,6 @@ impl<J: Job> Job for DelayedJob<J> {
 
 #[async_trait]
 pub trait JobDispatchExt: Job + Sized + 'static {
-
     async fn dispatch_to<Q: Queue + ?Sized>(self, queue: &Q) -> Result<()> {
         queue.push(Box::new(self)).await
     }
@@ -285,11 +282,7 @@ impl JobRegistry {
 
 impl std::fmt::Debug for JobRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let count = self
-            .handlers
-            .read()
-            .map(|h| h.len())
-            .unwrap_or(0);
+        let count = self.handlers.read().map(|h| h.len()).unwrap_or(0);
         f.debug_struct("JobRegistry")
             .field("registered_handlers_count", &count)
             .finish()

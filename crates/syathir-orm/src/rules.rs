@@ -22,7 +22,6 @@ fn apply_required_scopes<'a, E: DbExec>(
 }
 
 impl DbRule {
-
     pub async fn exists<E: DbExec>(
         db: &E,
         table: &str,
@@ -218,17 +217,47 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(DbRule::exists(&db, "users", "email", "alice@example.com").await.unwrap());
-        assert!(!DbRule::exists(&db, "users", "email", "charlie@example.com").await.unwrap());
+        assert!(DbRule::exists(&db, "users", "email", "alice@example.com")
+            .await
+            .unwrap());
+        assert!(
+            !DbRule::exists(&db, "users", "email", "charlie@example.com")
+                .await
+                .unwrap()
+        );
 
-        assert!(!DbRule::unique(&db, "users", "email", "alice@example.com").await.unwrap());
-        assert!(DbRule::unique(&db, "users", "email", "charlie@example.com").await.unwrap());
+        assert!(!DbRule::unique(&db, "users", "email", "alice@example.com")
+            .await
+            .unwrap());
+        assert!(DbRule::unique(&db, "users", "email", "charlie@example.com")
+            .await
+            .unwrap());
 
-        assert!(DbRule::unique_except(&db, "users", "email", "alice@example.com", "id", 1i64).await.unwrap());
-        assert!(!DbRule::unique_except(&db, "users", "email", "bob@example.com", "id", 1i64).await.unwrap());
+        assert!(
+            DbRule::unique_except(&db, "users", "email", "alice@example.com", "id", 1i64)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !DbRule::unique_except(&db, "users", "email", "bob@example.com", "id", 1i64)
+                .await
+                .unwrap()
+        );
 
-        assert!(DbRule::assert_unique(&db, "users", "email", "alice@example.com").await.is_err());
-        assert!(DbRule::assert_exists(&db, "users", "email", "ghost@example.com").await.is_err());
-        assert!(DbRule::assert_exists(&db, "users", "email", "alice@example.com").await.is_ok());
+        assert!(
+            DbRule::assert_unique(&db, "users", "email", "alice@example.com")
+                .await
+                .is_err()
+        );
+        assert!(
+            DbRule::assert_exists(&db, "users", "email", "ghost@example.com")
+                .await
+                .is_err()
+        );
+        assert!(
+            DbRule::assert_exists(&db, "users", "email", "alice@example.com")
+                .await
+                .is_ok()
+        );
     }
 }

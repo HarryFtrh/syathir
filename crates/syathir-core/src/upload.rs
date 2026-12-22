@@ -216,9 +216,7 @@ pub fn validate_pdf_structure(
         return Err("Invalid PDF header structure");
     }
     let tail_start = bytes.len().saturating_sub(opts.pdf_eof_tail_bytes.max(5));
-    let has_eof = bytes[tail_start..]
-        .windows(5)
-        .any(|w| w == b"%%EOF");
+    let has_eof = bytes[tail_start..].windows(5).any(|w| w == b"%%EOF");
     if !has_eof {
         return Err("Corrupt PDF structure: missing %%EOF trailer");
     }
@@ -233,8 +231,11 @@ pub fn validate_pdf_structure(
             b"/EmbeddedFile",
             b"/SubmitForm",
             b"/GoToR",
+            b"/GoToE",
             b"/ImportData",
+            b"/Rendition",
             b"/XFA",
+            b"/ObjStm",
         ];
         let decoded = decode_pdf_hex_escapes(bytes);
         let scan_buf: &[u8] = if decoded.is_empty() { bytes } else { &decoded };
@@ -318,6 +319,7 @@ pub fn validate_zip_ooxml_structure(
         if flags & 0x0001 != 0 {
             return Err("Encrypted ZIP/Office containers are not allowed");
         }
+        let method = u16::from_le_bytes([bytes[pos + 10], bytes[pos + 11]]);
         let comp_size = u32::from_le_bytes([
             bytes[pos + 20],
             bytes[pos + 21],
@@ -345,13 +347,61 @@ pub fn validate_zip_ooxml_structure(
             .saturating_add(name_len)
             .saturating_add(extra_len)
             .saturating_add(comment_len);
-        if next_pos > cd_end || local_off + 30 > cd_offset || &bytes[local_off..local_off + 4] != b"PK\x03\x04" {
+        if next_pos > cd_end
+            || local_off + 30 > cd_offset
+            || &bytes[local_off..local_off + 4] != b"PK\x03\x04"
+        {
             return Err("Corrupted ZIP entry metadata or local header offset");
         }
 
-        let name = std::str::from_utf8(&bytes[name_start..name_start + name_len])
-            .map_err(|_| "Invalid UTF-8 path in ZIP archive")?;
+        let cd_name_bytes = &bytes[name_start..name_start + name_len];
+        let lfh_flags = u16::from_le_bytes([bytes[local_off + 6], bytes[local_off + 7]]);
+        if lfh_flags & 0x0001 != 0 {
+            return Err("Encrypted ZIP local file header is not allowed");
+        }
+        let lfh_method = u16::from_le_bytes([bytes[local_off + 8], bytes[local_off + 9]]);
+        let lfh_comp_size = u32::from_le_bytes([
+            bytes[local_off + 18],
+            bytes[local_off + 19],
+            bytes[local_off + 20],
+            bytes[local_off + 21],
+        ]) as u64;
+        let lfh_uncomp_size = u32::from_le_bytes([
+            bytes[local_off + 22],
+            bytes[local_off + 23],
+            bytes[local_off + 24],
+            bytes[local_off + 25],
+        ]) as u64;
+        let lfh_name_len =
+            u16::from_le_bytes([bytes[local_off + 26], bytes[local_off + 27]]) as usize;
+        let lfh_extra_len =
+            u16::from_le_bytes([bytes[local_off + 28], bytes[local_off + 29]]) as usize;
+        let lfh_name_start = local_off + 30;
+        let lfh_data_start = lfh_name_start
+            .saturating_add(lfh_name_len)
+            .saturating_add(lfh_extra_len);
+        if lfh_data_start > cd_offset {
+            return Err("Corrupted ZIP local file header bounds");
+        }
+        if lfh_method != method
+            || lfh_name_len != name_len
+            || &bytes[lfh_name_start..lfh_name_start + lfh_name_len] != cd_name_bytes
+        {
+            return Err("ZIP local file header does not match central directory entry");
+        }
+        if (lfh_flags & 0x0008) == 0
+            && (lfh_comp_size != comp_size || lfh_uncomp_size != uncomp_size)
+        {
+            return Err("ZIP local file header size mismatch with central directory");
+        }
+
+        let name =
+            std::str::from_utf8(cd_name_bytes).map_err(|_| "Invalid UTF-8 path in ZIP archive")?;
+        let has_drive_prefix = name.len() >= 2
+            && name.as_bytes()[0].is_ascii_alphabetic()
+            && name.as_bytes()[1] == b':';
         if name.starts_with('/')
+            || has_drive_prefix
             || name.contains('\\')
             || name.contains('\0')
             || name.split('/').any(|seg| seg == "..")
@@ -359,7 +409,9 @@ pub fn validate_zip_ooxml_structure(
             return Err("Unsafe path traversal entry inside ZIP container");
         }
         let lower = name.to_ascii_lowercase();
-        if !opts.allow_office_macros && (lower.contains("vbaproject.bin") || lower.ends_with(".bin")) {
+        if !opts.allow_office_macros
+            && (lower.contains("vbaproject.bin") || lower.ends_with(".bin"))
+        {
             return Err("Office macros / binary blobs (vbaProject.bin) are not allowed");
         }
         if name == "[Content_Types].xml" {
@@ -428,10 +480,13 @@ pub fn validate_png_structure(
     let mut seen_iend = false;
 
     while pos + 12 <= bytes.len() {
-        let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
+        let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+            as usize;
         let chunk_type = &bytes[pos + 4..pos + 8];
         let data_start = pos + 8;
-        let data_end = data_start.checked_add(len).ok_or("Invalid PNG chunk length")?;
+        let data_end = data_start
+            .checked_add(len)
+            .ok_or("Invalid PNG chunk length")?;
         let crc_end = data_end.checked_add(4).ok_or("Invalid PNG chunk bounds")?;
         if crc_end > bytes.len() {
             return Err("Truncated PNG chunk payload");
@@ -451,8 +506,18 @@ pub fn validate_png_structure(
             if chunk_type != b"IHDR" || len != 13 {
                 return Err("PNG must start with valid 13-byte IHDR chunk");
             }
-            let w = u32::from_be_bytes([bytes[data_start], bytes[data_start + 1], bytes[data_start + 2], bytes[data_start + 3]]);
-            let h = u32::from_be_bytes([bytes[data_start + 4], bytes[data_start + 5], bytes[data_start + 6], bytes[data_start + 7]]);
+            let w = u32::from_be_bytes([
+                bytes[data_start],
+                bytes[data_start + 1],
+                bytes[data_start + 2],
+                bytes[data_start + 3],
+            ]);
+            let h = u32::from_be_bytes([
+                bytes[data_start + 4],
+                bytes[data_start + 5],
+                bytes[data_start + 6],
+                bytes[data_start + 7],
+            ]);
             if w == 0 || h == 0 || w > opts.max_image_width || h > opts.max_image_height {
                 return Err("PNG dimensions are zero or exceed safety limit");
             }
@@ -574,17 +639,16 @@ pub fn validate_webp_structure(
             if payload.len() < 10 {
                 return Err("Truncated WebP VP8X header");
             }
-            let w = 1 + (payload[4] as u32 | ((payload[5] as u32) << 8) | ((payload[6] as u32) << 16));
-            let h = 1 + (payload[7] as u32 | ((payload[8] as u32) << 8) | ((payload[9] as u32) << 16));
+            let w =
+                1 + (payload[4] as u32 | ((payload[5] as u32) << 8) | ((payload[6] as u32) << 16));
+            let h =
+                1 + (payload[7] as u32 | ((payload[8] as u32) << 8) | ((payload[9] as u32) << 16));
             if w > opts.max_image_width || h > opts.max_image_height {
                 return Err("WebP VP8X dimensions exceed safety limit");
             }
         }
         b"VP8 " => {
-            if payload.len() < 10
-                || payload[3] != 0x9D
-                || payload[4] != 0x01
-                || payload[5] != 0x2A
+            if payload.len() < 10 || payload[3] != 0x9D || payload[4] != 0x01 || payload[5] != 0x2A
             {
                 return Err("Invalid WebP VP8 bitstream header");
             }

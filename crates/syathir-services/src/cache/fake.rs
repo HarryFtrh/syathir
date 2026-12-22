@@ -21,7 +21,6 @@ impl Default for CacheFake {
 }
 
 impl CacheFake {
-
     pub fn new() -> Self {
         let driver = Arc::new(MemoryDriver::new());
         Self::with_driver(driver)
@@ -116,8 +115,12 @@ mod tests {
         fake.assert_nothing_written().await;
         fake.assert_missing("user:100").await;
 
-        fake.put("user:100", &"Alice", Duration::from_secs(60)).await.unwrap();
-        fake.put("user:100", &"Alice Smith", Duration::from_secs(60)).await.unwrap();
+        fake.put("user:100", &"Alice", Duration::from_secs(60))
+            .await
+            .unwrap();
+        fake.put("user:100", &"Alice Smith", Duration::from_secs(60))
+            .await
+            .unwrap();
 
         fake.assert_has("user:100").await;
         fake.assert_written("user:100").await;

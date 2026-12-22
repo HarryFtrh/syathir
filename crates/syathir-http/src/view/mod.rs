@@ -23,7 +23,6 @@ pub struct View {
 }
 
 impl View {
-
     pub fn make(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -52,11 +51,7 @@ impl View {
         self
     }
 
-    pub fn with_header(
-        mut self,
-        name: header::HeaderName,
-        value: HeaderValue,
-    ) -> Self {
+    pub fn with_header(mut self, name: header::HeaderName, value: HeaderValue) -> Self {
         self.headers.push((name, value));
         self
     }
@@ -116,8 +111,9 @@ impl Default for ViewEngine {
     }
 }
 
-impl ViewEngine {
+const MAX_VIEW_SCAN_DEPTH: usize = 32;
 
+impl ViewEngine {
     pub fn new() -> Self {
         Self {
             templates: Arc::new(RwLock::new(HashMap::new())),
@@ -129,21 +125,67 @@ impl ViewEngine {
         if !dir.exists() || !dir.is_dir() {
             return;
         }
-        self.scan_and_register(dir, dir);
+        let Ok(canonical_root) = std::fs::canonicalize(dir) else {
+            return;
+        };
+        self.scan_and_register(&canonical_root, &canonical_root, 0);
     }
 
-    fn scan_and_register(&self, root: &std::path::Path, current: &std::path::Path) {
-        let Ok(entries) = std::fs::read_dir(current) else { return; };
+    fn scan_and_register(&self, root: &std::path::Path, current: &std::path::Path, depth: usize) {
+        if depth > MAX_VIEW_SCAN_DEPTH {
+            tracing::warn!(
+                path = %current.display(),
+                max_depth = MAX_VIEW_SCAN_DEPTH,
+                "ViewEngine stopped recursing past maximum template directory depth"
+            );
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(current) else {
+            return;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
-                self.scan_and_register(root, &path);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("html") {
-                if let Ok(rel) = path.strip_prefix(root) {
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let file_type = meta.file_type();
+            if file_type.is_symlink() {
+                tracing::warn!(
+                    path = %path.display(),
+                    "ViewEngine skipping symlink in template directory"
+                );
+                continue;
+            }
+            if file_type.is_dir() {
+                let Ok(canonical_dir) = std::fs::canonicalize(&path) else {
+                    continue;
+                };
+                if !canonical_dir.starts_with(root) {
+                    tracing::warn!(
+                        path = %path.display(),
+                        "ViewEngine skipping directory escaping template root"
+                    );
+                    continue;
+                }
+                self.scan_and_register(root, &canonical_dir, depth + 1);
+            } else if file_type.is_file()
+                && path.extension().and_then(|e| e.to_str()) == Some("html")
+            {
+                let Ok(canonical_file) = std::fs::canonicalize(&path) else {
+                    continue;
+                };
+                if !canonical_file.starts_with(root) {
+                    tracing::warn!(
+                        path = %path.display(),
+                        "ViewEngine skipping file escaping template root"
+                    );
+                    continue;
+                }
+                if let Ok(rel) = canonical_file.strip_prefix(root) {
                     if let Some(stem_path) = rel.with_extension("").to_str() {
                         let normalized = stem_path.replace('\\', "/");
                         let dot_notated = normalized.replace('/', ".");
-                        if let Ok(content) = std::fs::read_to_string(&path) {
+                        if let Ok(content) = std::fs::read_to_string(&canonical_file) {
                             self.register(normalized.clone(), content.clone());
                             if dot_notated != normalized {
                                 self.register(dot_notated, content);
@@ -194,6 +236,42 @@ impl ViewEngine {
 
 const MAX_INCLUDE_DEPTH: usize = 10;
 
+/// Finds the byte offset of the matching closing `)` for a directive whose opening `(`
+/// has already been consumed, ignoring parentheses inside `'...'` or `"..."` string literals
+/// and respecting backslash escapes.
+fn find_directive_close_paren(after_open: &str) -> Option<usize> {
+    let mut depth: usize = 0;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+
+    for (idx, ch) in after_open.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '(' => depth += 1,
+            ')' => {
+                if depth == 0 {
+                    return Some(idx);
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn parse_sections(child: &str) -> HashMap<String, String> {
     let mut sections = HashMap::new();
     let mut rest = child;
@@ -214,12 +292,16 @@ fn parse_sections(child: &str) -> HashMap<String, String> {
 
         if let Some(comma_rest) = after_name.strip_prefix(',') {
             let comma_trimmed = comma_rest.trim_start();
-            if let Some(val_quote) = comma_trimmed.chars().next().filter(|&c| c == '\'' || c == '"') {
+            if let Some(val_quote) = comma_trimmed
+                .chars()
+                .next()
+                .filter(|&c| c == '\'' || c == '"')
+            {
                 let val_inner = &comma_trimmed[1..];
                 if let Some(val_end) = val_inner.find(val_quote) {
                     let inline_val = &val_inner[..val_end];
                     sections.insert(section_name.to_string(), inline_val.to_string());
-                    if let Some(close_paren) = comma_trimmed.find(')') {
+                    if let Some(close_paren) = find_directive_close_paren(comma_trimmed) {
                         rest = &comma_trimmed[close_paren + 1..];
                         continue;
                     }
@@ -227,7 +309,7 @@ fn parse_sections(child: &str) -> HashMap<String, String> {
             }
         }
 
-        if let Some(close_paren) = after_name.find(')') {
+        if let Some(close_paren) = find_directive_close_paren(after_name) {
             let block_content_start = &after_name[close_paren + 1..];
             if let Some(end_section_idx) = block_content_start.find("@endsection") {
                 let section_body = &block_content_start[..end_section_idx];
@@ -258,22 +340,33 @@ fn apply_yields(layout: &str, sections: &HashMap<String, String>) -> String {
                         let section_name = &inner[..end_quote];
                         let after_name = inner[end_quote + 1..].trim_start();
 
-                        let (default_val, skip_len) = if let Some(comma_rest) = after_name.strip_prefix(',') {
+                        let (default_val, skip_len) = if let Some(comma_rest) =
+                            after_name.strip_prefix(',')
+                        {
                             let comma_trimmed = comma_rest.trim_start();
-                            if let Some(def_quote) = comma_trimmed.chars().next().filter(|&ch| ch == '\'' || ch == '"') {
+                            if let Some(def_quote) = comma_trimmed
+                                .chars()
+                                .next()
+                                .filter(|&ch| ch == '\'' || ch == '"')
+                            {
                                 let def_inner = &comma_trimmed[1..];
                                 if let Some(def_end) = def_inner.find(def_quote) {
                                     let def_val = &def_inner[..def_end];
-                                    let close_paren_offset = remainder.find(')').unwrap_or(0);
-                                    (Some(def_val), close_paren_offset + 1)
+                                    if let Some(close_paren_offset) =
+                                        find_directive_close_paren(after)
+                                    {
+                                        (Some(def_val), 7 + close_paren_offset + 1)
+                                    } else {
+                                        (None, 0)
+                                    }
                                 } else {
                                     (None, 0)
                                 }
                             } else {
                                 (None, 0)
                             }
-                        } else if let Some(close_paren_offset) = remainder.find(')') {
-                            (None, close_paren_offset + 1)
+                        } else if let Some(close_paren_offset) = find_directive_close_paren(after) {
+                            (None, 7 + close_paren_offset + 1)
                         } else {
                             (None, 0)
                         };
@@ -330,7 +423,8 @@ fn resolve_extends_and_includes(
 
                     let sections = parse_sections(template);
                     let merged = apply_yields(layout, &sections);
-                    let resolved_parent = resolve_extends_and_includes(&merged, templates, depth + 1)?;
+                    let resolved_parent =
+                        resolve_extends_and_includes(&merged, templates, depth + 1)?;
                     return expand_includes(&resolved_parent, templates, depth);
                 }
             }
@@ -365,8 +459,8 @@ fn expand_includes(
                         let target_name = &inner[..end_quote];
                         let after_target = inner[end_quote + 1..].trim_start();
                         if after_target.starts_with(')') {
-                            if let Some(close_paren_offset) = remainder.find(')') {
-                                let skip_len = close_paren_offset + 1;
+                            if let Some(close_paren_offset) = find_directive_close_paren(after) {
+                                let skip_len = 9 + close_paren_offset + 1;
 
                                 let partial = templates.get(target_name).ok_or_else(|| {
                                     SyathirError::NotFound(format!(
@@ -374,7 +468,8 @@ fn expand_includes(
                                     ))
                                 })?;
 
-                                let expanded_partial = expand_includes(partial, templates, depth + 1)?;
+                                let expanded_partial =
+                                    expand_includes(partial, templates, depth + 1)?;
                                 out.push_str(&expanded_partial);
 
                                 while let Some(&(next_idx, _)) = chars.peek() {
@@ -409,7 +504,6 @@ pub fn view<T: Serialize>(name: &str, data: &T) -> Result<axum::response::Html<S
     let content = render(name, data)?;
     Ok(axum::response::Html(content))
 }
-
 
 mod template;
 pub use template::*;

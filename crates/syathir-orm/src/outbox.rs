@@ -44,6 +44,8 @@ pub struct OutboxRelayReport {
 )]
 pub struct Outbox;
 
+const DEFAULT_CLAIM_LEASE_SECS: i64 = 30;
+
 #[allow(deprecated)]
 impl Outbox {
     /// Ensure the `syathir_outbox` table and pending index exist (idempotent).
@@ -133,7 +135,9 @@ impl Outbox {
         max_attempts: i32,
     ) -> Result<i64> {
         if topic.trim().is_empty() {
-            return Err(SyathirError::Validation("Outbox topic cannot be empty".into()));
+            return Err(SyathirError::Validation(
+                "Outbox topic cannot be empty".into(),
+            ));
         }
         let payload_str = serde_json::to_string(payload)
             .map_err(|e| SyathirError::Validation(format!("Invalid outbox payload: {e}")))?;
@@ -200,12 +204,7 @@ impl Outbox {
     }
 
     /// Record a failed delivery attempt and schedule the next retry after `retry_after_secs`.
-    pub async fn mark_failed(
-        tx: &Tx,
-        id: i64,
-        error: &str,
-        retry_after_secs: i64,
-    ) -> Result<()> {
+    pub async fn mark_failed(tx: &Tx, id: i64, error: &str, retry_after_secs: i64) -> Result<()> {
         let next = (Utc::now() + ChronoDuration::seconds(retry_after_secs.max(1))).to_rfc3339();
         let backend = tx.0.get_database_backend();
         let p1 = crate::sql_placeholder(backend, 1);
@@ -224,8 +223,75 @@ impl Outbox {
         Ok(())
     }
 
-    /// Run one relay cycle: claim up to `batch_size` due messages, pass each to `handler`,
-    /// mark successes as published and failures for exponential-backoff retry.
+    async fn claim_and_lease_batch(
+        tx: &Tx,
+        limit: u64,
+        lease_secs: i64,
+    ) -> Result<Vec<(OutboxMessage, String)>> {
+        let now_dt = Utc::now();
+        let now = now_dt.to_rfc3339();
+        let lease_until = (now_dt + ChronoDuration::seconds(lease_secs.max(1))).to_rfc3339();
+        let rows = tx
+            .table("syathir_outbox")
+            .where_null("published_at")
+            .where_lte("available_at", now.clone())
+            .where_column("attempts", "<", "max_attempts")
+            .order_asc("id")
+            .limit(limit.max(1))
+            .for_update_skip_locked()
+            .rows()
+            .await?;
+
+        let backend = tx.0.get_database_backend();
+        let p1 = crate::sql_placeholder(backend, 1);
+        let p2 = crate::sql_placeholder(backend, 2);
+        let p3 = crate::sql_placeholder(backend, 3);
+        let lease_sql = format!(
+            "UPDATE syathir_outbox SET available_at = {p1} WHERE id = {p2} AND published_at IS NULL AND available_at <= {p3}"
+        );
+
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let id = r.i64("id").unwrap_or(0);
+            let res =
+                tx.0.execute(Statement::from_sql_and_values(
+                    backend,
+                    lease_sql.clone(),
+                    vec![
+                        lease_until.clone().into_param(),
+                        id.into_param(),
+                        now.clone().into_param(),
+                    ],
+                ))
+                .await
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+            if res.rows_affected() == 0 {
+                continue;
+            }
+            let payload_raw = r.str("payload").unwrap_or_else(|| "null".to_string());
+            let payload: serde_json::Value = serde_json::from_str(&payload_raw)
+                .unwrap_or(serde_json::Value::String(payload_raw));
+            out.push((
+                OutboxMessage {
+                    id,
+                    topic: r.str("topic").unwrap_or_default(),
+                    aggregate_id: r.str("aggregate_id").unwrap_or_default(),
+                    payload,
+                    attempts: r.i32("attempts").unwrap_or(0),
+                    max_attempts: r.i32("max_attempts").unwrap_or(10),
+                    last_error: r.str("last_error"),
+                    created_at: r.str("created_at").unwrap_or_default(),
+                },
+                lease_until.clone(),
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Run one relay cycle without holding a database transaction across handler calls:
+    /// 1. Claim and lease due messages in a short transaction and commit.
+    /// 2. Pass each claimed message to `handler` with no DB transaction held.
+    /// 3. Mark published or failed (with exponential backoff) in a short lease-guarded transaction.
     pub async fn relay_once<F, Fut>(
         db: &Db,
         batch_size: u64,
@@ -235,24 +301,97 @@ impl Outbox {
         F: FnMut(OutboxMessage) -> Fut,
         Fut: std::future::Future<Output = Result<()>>,
     {
-        let tx = db.begin().await?;
-        let batch = Self::claim_batch(&tx, batch_size).await?;
+        let claim_tx = db.begin().await?;
+        let batch = match Self::claim_and_lease_batch(
+            &claim_tx,
+            batch_size,
+            DEFAULT_CLAIM_LEASE_SECS,
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(err) => {
+                let _ = claim_tx.rollback().await;
+                return Err(err);
+            }
+        };
+        claim_tx.commit().await?;
+
         let mut report = OutboxRelayReport::default();
-        for msg in batch {
+        for (msg, lease_until) in batch {
             let id = msg.id;
             let next_backoff_secs = 2i64.saturating_pow((msg.attempts.max(0) as u32).min(8)) * 5;
-            match handler(msg).await {
+            let dispatch_res = handler(msg).await;
+
+            let mark_tx = db.begin().await?;
+            let backend = mark_tx.0.get_database_backend();
+            let mark_res = match dispatch_res {
                 Ok(()) => {
-                    Self::mark_published(&tx, id).await?;
-                    report.published += 1;
+                    let now = Utc::now().to_rfc3339();
+                    let p1 = crate::sql_placeholder(backend, 1);
+                    let p2 = crate::sql_placeholder(backend, 2);
+                    let p3 = crate::sql_placeholder(backend, 3);
+                    let sql = format!(
+                        "UPDATE syathir_outbox SET published_at = {p1} WHERE id = {p2} AND published_at IS NULL AND available_at = {p3}"
+                    );
+                    mark_tx
+                        .0
+                        .execute(Statement::from_sql_and_values(
+                            backend,
+                            sql,
+                            vec![now.into_param(), id.into_param(), lease_until.into_param()],
+                        ))
+                        .await
+                        .map(|r| (true, r.rows_affected()))
+                        .map_err(|e| SyathirError::Database(e.to_string()))
                 }
                 Err(err) => {
-                    Self::mark_failed(&tx, id, &err.to_string(), next_backoff_secs).await?;
-                    report.failed += 1;
+                    let next = (Utc::now() + ChronoDuration::seconds(next_backoff_secs.max(1)))
+                        .to_rfc3339();
+                    let p1 = crate::sql_placeholder(backend, 1);
+                    let p2 = crate::sql_placeholder(backend, 2);
+                    let p3 = crate::sql_placeholder(backend, 3);
+                    let p4 = crate::sql_placeholder(backend, 4);
+                    let sql = format!(
+                        "UPDATE syathir_outbox SET attempts = attempts + 1, last_error = {p1}, available_at = {p2} WHERE id = {p3} AND published_at IS NULL AND available_at = {p4}"
+                    );
+                    mark_tx
+                        .0
+                        .execute(Statement::from_sql_and_values(
+                            backend,
+                            sql,
+                            vec![
+                                err.to_string().into_param(),
+                                next.into_param(),
+                                id.into_param(),
+                                lease_until.into_param(),
+                            ],
+                        ))
+                        .await
+                        .map(|r| (false, r.rows_affected()))
+                        .map_err(|e| SyathirError::Database(e.to_string()))
+                }
+            };
+            match mark_res {
+                Ok((is_published, affected)) => {
+                    mark_tx.commit().await?;
+                    if affected == 0 {
+                        tracing::warn!(
+                            id,
+                            "Outbox lease expired or row already updated before mark"
+                        );
+                    } else if is_published {
+                        report.published += 1;
+                    } else {
+                        report.failed += 1;
+                    }
+                }
+                Err(err) => {
+                    let _ = mark_tx.rollback().await;
+                    return Err(err);
                 }
             }
         }
-        tx.commit().await?;
         Ok(report)
     }
 }
@@ -270,15 +409,26 @@ mod tests {
 
         // Rolled-back transaction must NOT leave an outbox row.
         let rolled = db.begin().await.unwrap();
-        Outbox::enqueue(&rolled, "orders.paid", "ord_rollback", &json!({"total": 100}))
-            .await
-            .unwrap();
+        Outbox::enqueue(
+            &rolled,
+            "orders.paid",
+            "ord_rollback",
+            &json!({"total": 100}),
+        )
+        .await
+        .unwrap();
         rolled.rollback().await.unwrap();
 
         let empty = Outbox::relay_once(&db, 10, |_m| async { Ok(()) })
             .await
             .unwrap();
-        assert_eq!(empty, OutboxRelayReport { published: 0, failed: 0 });
+        assert_eq!(
+            empty,
+            OutboxRelayReport {
+                published: 0,
+                failed: 0
+            }
+        );
 
         // Committed transaction enqueues 2 messages.
         let tx = db.begin().await.unwrap();
@@ -301,12 +451,70 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(report, OutboxRelayReport { published: 1, failed: 1 });
+        assert_eq!(
+            report,
+            OutboxRelayReport {
+                published: 1,
+                failed: 1
+            }
+        );
 
         // Immediate second relay claims 0 rows because ord_2 is in backoff window.
         let second = Outbox::relay_once(&db, 10, |_m| async { Ok(()) })
             .await
             .unwrap();
-        assert_eq!(second, OutboxRelayReport { published: 0, failed: 0 });
+        assert_eq!(
+            second,
+            OutboxRelayReport {
+                published: 0,
+                failed: 0
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn relay_once_does_not_hold_tx_across_handler() {
+        let db = Db::memory().await.unwrap();
+        Outbox::ensure_table(&db).await.unwrap();
+
+        let tx = db.begin().await.unwrap();
+        Outbox::enqueue(
+            &tx,
+            "orders.created",
+            "ord_nonblocking",
+            &json!({"ok": true}),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        // SQLite :memory: has pool size 1; if relay_once held a tx across handler(),
+        // acquiring a new tx inside handler() would deadlock and time out.
+        let db_for_handler = db.clone();
+        let report = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            Outbox::relay_once(&db, 10, move |_msg| {
+                let db_c = db_for_handler.clone();
+                async move {
+                    let inner_tx = db_c.begin().await?;
+                    // While leased, another relay worker must not double-claim the row.
+                    let pending = Outbox::claim_batch(&inner_tx, 10).await?;
+                    assert!(pending.is_empty(), "leased message must not be re-claimed");
+                    inner_tx.commit().await?;
+                    Ok(())
+                }
+            }),
+        )
+        .await
+        .expect("relay_once must not hold a transaction across handler calls")
+        .unwrap();
+
+        assert_eq!(
+            report,
+            OutboxRelayReport {
+                published: 1,
+                failed: 0
+            }
+        );
     }
 }

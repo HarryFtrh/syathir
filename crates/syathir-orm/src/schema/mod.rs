@@ -269,7 +269,6 @@ pub struct Blueprint {
 }
 
 impl Blueprint {
-
     pub fn id(&mut self) -> &mut ColumnDef {
         self.big_increments("id")
     }
@@ -430,10 +429,22 @@ impl Blueprint {
 }
 
 enum SchemaOp {
-    Create { table: String, blueprint: Blueprint },
-    Alter { table: String, blueprint: Blueprint },
-    Drop { table: String, if_exists: bool },
-    Rename { from: String, to: String },
+    Create {
+        table: String,
+        blueprint: Blueprint,
+    },
+    Alter {
+        table: String,
+        blueprint: Blueprint,
+    },
+    Drop {
+        table: String,
+        if_exists: bool,
+    },
+    Rename {
+        from: String,
+        to: String,
+    },
     CreateRangePartition {
         parent: String,
         partition: String,
@@ -453,7 +464,6 @@ enum SchemaOp {
         if_exists: bool,
     },
 }
-
 
 mod migrator;
 mod statement;

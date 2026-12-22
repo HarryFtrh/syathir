@@ -15,9 +15,10 @@ workspace = true
 
 [features]
 default = ["module", "rfc-extras"]
-i18n = ["syathir-core/i18n"]
+i18n = []
+validation = ["dep:validator", "dep:regex"]
 client = ["dep:reqwest"]
-redis = ["dep:redis"]
+redis = ["dep:redis", "dep:syathir-redis"]
 module = []
 rfc-extras = []
 view = []
@@ -27,11 +28,14 @@ otlp = ["telemetry", "client"]
 telemetry = ["dep:tracing-subscriber", "dep:chrono"]
 
 [dependencies]
-syathir-core = { workspace = true, features = ["http"] }
+syathir-core = { workspace = true }
+syathir-redis = { workspace = true, optional = true }
 redis = { workspace = true, optional = true }
+regex = { version = "1", optional = true }
 reqwest = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, features = ["env-filter", "json"], optional = true }
+validator = { workspace = true, optional = true }
 
 async-trait = { workspace = true }
 axum = { workspace = true }

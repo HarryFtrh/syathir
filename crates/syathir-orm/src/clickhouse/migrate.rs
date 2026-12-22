@@ -50,7 +50,10 @@ impl ClickHouseMigrator {
     pub fn new() -> Self {
         Self {
             migrations: Vec::new(),
-            table_name: "_syathir_ch_migrations".to_string(),
+            table_name: syathir_core::env_or(
+                "CLICKHOUSE_MIGRATIONS_TABLE",
+                "_syathir_ch_migrations",
+            ),
         }
     }
 

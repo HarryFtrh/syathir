@@ -61,9 +61,27 @@ async fn live_postgres_orm_transactions_locking_outbox_queue_and_auth() {
         .insert_many_returning_rows(
             &["tenant_id", "sku", "name", "price", "version"],
             &[
-                vec![1i64.into_param(), "SKU-1".into_param(), "Keyboard".into_param(), 100i64.into_param(), 1i64.into_param()],
-                vec![1i64.into_param(), "SKU-2".into_param(), "Mouse".into_param(), 50i64.into_param(), 1i64.into_param()],
-                vec![2i64.into_param(), "SKU-3".into_param(), "Monitor".into_param(), 300i64.into_param(), 1i64.into_param()],
+                vec![
+                    1i64.into_param(),
+                    "SKU-1".into_param(),
+                    "Keyboard".into_param(),
+                    100i64.into_param(),
+                    1i64.into_param(),
+                ],
+                vec![
+                    1i64.into_param(),
+                    "SKU-2".into_param(),
+                    "Mouse".into_param(),
+                    50i64.into_param(),
+                    1i64.into_param(),
+                ],
+                vec![
+                    2i64.into_param(),
+                    "SKU-3".into_param(),
+                    "Monitor".into_param(),
+                    300i64.into_param(),
+                    1i64.into_param(),
+                ],
             ],
         )
         .await
@@ -75,7 +93,13 @@ async fn live_postgres_orm_transactions_locking_outbox_queue_and_auth() {
     db.table("live_pg_products")
         .upsert_many(
             &["tenant_id", "sku", "name", "price", "version"],
-            &[vec![1i64.into_param(), "SKU-1".into_param(), "Keyboard Pro".into_param(), 120i64.into_param(), 1i64.into_param()]],
+            &[vec![
+                1i64.into_param(),
+                "SKU-1".into_param(),
+                "Keyboard Pro".into_param(),
+                120i64.into_param(),
+                1i64.into_param(),
+            ]],
             &["sku"],
             &["name", "price"],
         )
@@ -154,7 +178,9 @@ async fn live_postgres_orm_transactions_locking_outbox_queue_and_auth() {
                 .statement_timeout(Duration::from_secs(5)),
             3,
             Duration::from_millis(20),
-            |tx: &syathir::orm::Tx| Box::pin(async move { tx.table("live_pg_products").count().await }),
+            |tx: &syathir::orm::Tx| {
+                Box::pin(async move { tx.table("live_pg_products").count().await })
+            },
         )
         .await
         .expect("serializable retry tx");
@@ -200,7 +226,9 @@ async fn live_postgres_orm_transactions_locking_outbox_queue_and_auth() {
         "SELECT id, sku, price FROM live_pg_products WHERE price >= 100",
     )
     .expect("mv sql");
-    db.exec(&mv_sql, ()).await.expect("create materialized view");
+    db.exec(&mv_sql, ())
+        .await
+        .expect("create materialized view");
     syathir::orm::refresh_materialized_view(&db, "live_pg_top_products", false)
         .await
         .expect("refresh materialized view");
@@ -217,7 +245,9 @@ async fn live_postgres_orm_transactions_locking_outbox_queue_and_auth() {
         "created_at",
     )
     .expect("parent partition sql");
-    db.exec(&parent_sql, ()).await.expect("create partitioned parent");
+    db.exec(&parent_sql, ())
+        .await
+        .expect("create partitioned parent");
     syathir::orm::create_range_partition(
         &db,
         "live_pg_events",
@@ -290,7 +320,11 @@ async fn live_postgres_orm_transactions_locking_outbox_queue_and_auth() {
         .await
         .expect("issue token on pg");
     assert_eq!(
-        tok_store.subject(&tok).await.expect("lookup token").as_deref(),
+        tok_store
+            .subject(&tok)
+            .await
+            .expect("lookup token")
+            .as_deref(),
         Some("pg-user-42")
     );
     tok_store.revoke(&tok).await.expect("revoke token");
@@ -316,7 +350,10 @@ async fn live_postgres_orm_transactions_locking_outbox_queue_and_auth() {
             }
         }
 
-        db_queue.push(Box::new(PgSmokeJob)).await.expect("pg queue push");
+        db_queue
+            .push(Box::new(PgSmokeJob))
+            .await
+            .expect("pg queue push");
         let stats = db_queue.stats().await.expect("pg queue stats");
         assert!(stats.pending >= 1);
     }
@@ -357,20 +394,30 @@ async fn live_postgres_orm_transactions_locking_outbox_queue_and_auth() {
     #[cfg(feature = "database-cache")]
     {
         let db_cache = syathir::cache::DatabaseDriver::new(db.conn.clone());
-        db_cache.ensure_table().await.expect("pg cache ensure_table");
+        db_cache
+            .ensure_table()
+            .await
+            .expect("pg cache ensure_table");
         db_cache
             .set("pg:k1", "val-pg", Duration::from_secs(60))
             .await
             .expect("pg cache set");
         assert_eq!(
-            db_cache.get("pg:k1").await.expect("pg cache get").as_deref(),
+            db_cache
+                .get("pg:k1")
+                .await
+                .expect("pg cache get")
+                .as_deref(),
             Some("val-pg")
         );
     }
     #[cfg(feature = "database-limiter")]
     {
         let pg_lim = DatabaseLimiter::new(db.conn.clone());
-        pg_lim.ensure_table().await.expect("pg limiter ensure_table");
+        pg_lim
+            .ensure_table()
+            .await
+            .expect("pg limiter ensure_table");
         let lim_st = syathir::http::limiter::LimiterDriver::hit(
             &pg_lim,
             "pg:rl:1",
@@ -412,12 +459,21 @@ async fn live_redis_cache_limiter_tokens_and_atomic_lua_queue() {
     assert_eq!(cache.get(&key).await.expect("redis get deleted"), None);
 
     // 2. RedisLimiter
-    let limiter = syathir::http::limiter::RedisLimiter::new(&redis_url)
-        .expect("redis limiter connect");
+    let limiter =
+        syathir::http::limiter::RedisLimiter::new(&redis_url).expect("redis limiter connect");
     let rl_key = format!("syathir:live:rl:{run_id}");
-    let s1 = limiter.hit(&rl_key, 2, Duration::from_secs(60)).await.expect("rl 1");
-    let s2 = limiter.hit(&rl_key, 2, Duration::from_secs(60)).await.expect("rl 2");
-    let s3 = limiter.hit(&rl_key, 2, Duration::from_secs(60)).await.expect("rl 3");
+    let s1 = limiter
+        .hit(&rl_key, 2, Duration::from_secs(60))
+        .await
+        .expect("rl 1");
+    let s2 = limiter
+        .hit(&rl_key, 2, Duration::from_secs(60))
+        .await
+        .expect("rl 2");
+    let s3 = limiter
+        .hit(&rl_key, 2, Duration::from_secs(60))
+        .await
+        .expect("rl 3");
     assert!(s1.allowed);
     assert!(s2.allowed);
     assert!(!s3.allowed);
@@ -429,7 +485,11 @@ async fn live_redis_cache_limiter_tokens_and_atomic_lua_queue() {
         .await
         .expect("issue redis token");
     assert_eq!(
-        tok_store.subject(&tok).await.expect("redis subject").as_deref(),
+        tok_store
+            .subject(&tok)
+            .await
+            .expect("redis subject")
+            .as_deref(),
         Some("redis-user-99")
     );
     let revoked = tok_store
@@ -465,8 +525,14 @@ async fn live_redis_cache_limiter_tokens_and_atomic_lua_queue() {
         }
     }
 
-    rq.push(Box::new(RedisLuaJob)).await.expect("redis queue push");
-    let job = rq.pop().await.expect("redis queue pop").expect("job popped");
+    rq.push(Box::new(RedisLuaJob))
+        .await
+        .expect("redis queue push");
+    let job = rq
+        .pop()
+        .await
+        .expect("redis queue pop")
+        .expect("job popped");
     let job_id = job.job_id().expect("job has id").to_string();
 
     // Atomic extend_lease Lua script
@@ -523,7 +589,9 @@ async fn live_mysql_mariadb_orm_cache_limiter_queue_and_notifications() {
         return;
     };
 
-    let db = Db::connect(&mysql_url).await.expect("connect live mysql/mariadb");
+    let db = Db::connect(&mysql_url)
+        .await
+        .expect("connect live mysql/mariadb");
     db.ping().await.expect("ping live mysql/mariadb");
     assert_eq!(db.backend(), syathir::orm::Backend::MySql);
 
@@ -573,17 +641,22 @@ async fn live_mysql_mariadb_orm_cache_limiter_queue_and_notifications() {
     #[cfg(feature = "database-limiter")]
     {
         let lim = DatabaseLimiter::new(db.conn.clone());
-        lim.ensure_table().await.expect("mysql limiter ensure_table");
+        lim.ensure_table()
+            .await
+            .expect("mysql limiter ensure_table");
         let rl_key = format!("my:rl:{}", syathir::core::now_ms());
-        let r1 = syathir::http::limiter::LimiterDriver::hit(&lim, &rl_key, 2, Duration::from_secs(60))
-            .await
-            .expect("mysql limiter hit 1");
-        let r2 = syathir::http::limiter::LimiterDriver::hit(&lim, &rl_key, 2, Duration::from_secs(60))
-            .await
-            .expect("mysql limiter hit 2");
-        let r3 = syathir::http::limiter::LimiterDriver::hit(&lim, &rl_key, 2, Duration::from_secs(60))
-            .await
-            .expect("mysql limiter hit 3");
+        let r1 =
+            syathir::http::limiter::LimiterDriver::hit(&lim, &rl_key, 2, Duration::from_secs(60))
+                .await
+                .expect("mysql limiter hit 1");
+        let r2 =
+            syathir::http::limiter::LimiterDriver::hit(&lim, &rl_key, 2, Duration::from_secs(60))
+                .await
+                .expect("mysql limiter hit 2");
+        let r3 =
+            syathir::http::limiter::LimiterDriver::hit(&lim, &rl_key, 2, Duration::from_secs(60))
+                .await
+                .expect("mysql limiter hit 3");
         assert!(r1.allowed && r2.allowed && !r3.allowed);
     }
 
@@ -606,13 +679,21 @@ async fn live_mysql_mariadb_orm_cache_limiter_queue_and_notifications() {
     {
         let ch = syathir::notify::SqlDatabaseChannel::new(db.conn.clone());
         ch.ensure_table().await.expect("mysql notify ensure_table");
-        let n = DatabaseNotification::new("user-1", json!({ "event": "order.shipped", "tracking": "#123" }));
+        let n = DatabaseNotification::new(
+            "user-1",
+            json!({ "event": "order.shipped", "tracking": "#123" }),
+        );
         DatabaseChannel::store(&ch, n)
             .await
             .expect("mysql notify store");
-        let unread = ch.unread_for_user("user-1", 10).await.expect("mysql notify unread_for_user");
+        let unread = ch
+            .unread_for_user("user-1", 10)
+            .await
+            .expect("mysql notify unread_for_user");
         assert!(!unread.is_empty());
-        ch.mark_all_as_read("user-1").await.expect("mysql notify mark_all_as_read");
+        ch.mark_all_as_read("user-1")
+            .await
+            .expect("mysql notify mark_all_as_read");
     }
 }
 
@@ -644,13 +725,13 @@ async fn live_smtp_meilisearch_and_clickhouse() {
         fields.insert("title".into(), json!("Mechanical Keyboard Pro"));
         fields.insert("sku".into(), json!("KB-9000"));
         let doc = SearchDocument::new("doc-1", fields);
-        engine.index_documents(&idx, &[doc]).await.expect("meili index_documents");
+        engine
+            .index_documents(&idx, &[doc])
+            .await
+            .expect("meili index_documents");
         let mut found = false;
         for _ in 0..30 {
-            if let Ok(res) = engine
-                .search(&SearchQuery::new(&idx, "Mechanical"))
-                .await
-            {
+            if let Ok(res) = engine.search(&SearchQuery::new(&idx, "Mechanical")).await {
                 if res.total >= 1 {
                     found = true;
                     break;

@@ -6,12 +6,25 @@ use syathir_core::Result;
 
 use crate::db::{Db, DbOptions};
 
-#[derive(Clone)]
 pub struct ReplicatedDb {
     pub(crate) primary: Db,
     pub(crate) replicas: Vec<Db>,
     pub(crate) sticky_primary: Arc<AtomicBool>,
     pub(crate) rr_cursor: Arc<AtomicUsize>,
+}
+
+impl Clone for ReplicatedDb {
+    /// Clones the pool handles sharing the same `sticky_primary` flag so
+    /// read-after-write consistency holds across clones. Use [`Self::scoped`]
+    /// for a request-isolated handle with a fresh `sticky_primary` flag.
+    fn clone(&self) -> Self {
+        Self {
+            primary: self.primary.clone(),
+            replicas: self.replicas.clone(),
+            sticky_primary: self.sticky_primary.clone(),
+            rr_cursor: self.rr_cursor.clone(),
+        }
+    }
 }
 
 #[cfg(feature = "http")]
@@ -36,7 +49,6 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ReplicatedDb {
 }
 
 impl ReplicatedDb {
-
     pub fn new(primary: Db, replica: Option<Db>) -> Self {
         Self::with_replicas(primary, replica.into_iter().collect())
     }
@@ -150,7 +162,7 @@ impl ReplicatedDb {
     }
 
     /// Executes a read operation against a replica (round-robin) and automatically
-    /// fails over to remaining replicas and finally the primary if a replica fails.
+    /// fails over to remaining replicas and finally the primary only on transient/connection errors.
     pub async fn query_with_fallback<F, Fut, T>(&self, mut op: F) -> Result<T>
     where
         F: FnMut(Db) -> Fut,
@@ -165,13 +177,14 @@ impl ReplicatedDb {
             let idx = (start + offset) % n;
             match op(self.replicas[idx].clone()).await {
                 Ok(val) => return Ok(val),
-                Err(err) => {
+                Err(err) if is_transient_replica_error(&err) => {
                     tracing::warn!(
                         replica_index = idx,
                         error = %err,
-                        "Read replica query failed; failing over"
+                        "Read replica transient/connection error; failing over"
                     );
                 }
+                Err(err) => return Err(err),
             }
         }
         op(self.primary.clone()).await
@@ -275,11 +288,7 @@ impl ReplicatedDb {
         self.primary.run_tx(f).await
     }
 
-    pub async fn with_scope_transaction<F, T>(
-        &self,
-        scopes: &[(&str, &str)],
-        f: F,
-    ) -> Result<T>
+    pub async fn with_scope_transaction<F, T>(&self, scopes: &[(&str, &str)], f: F) -> Result<T>
     where
         F: for<'c> FnOnce(
             &'c DatabaseTransaction,
@@ -289,6 +298,41 @@ impl ReplicatedDb {
     {
         self.mark_written();
         self.primary.with_scope_transaction(scopes, f).await
+    }
+}
+
+pub(crate) fn is_transient_replica_error_msg(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("connection")
+        || lower.contains("broken pipe")
+        || lower.contains("eof")
+        || lower.contains("refused")
+        || lower.contains("reset by peer")
+        || lower.contains("pool")
+        || lower.contains("closed")
+        || lower.contains("unreachable")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("temporarily unavailable")
+        || lower.contains("conflict with recovery")
+        || lower.contains("terminating connection")
+        || lower.contains("admin shutdown")
+        || lower.contains("network")
+        || lower.contains("failed to connect")
+        || lower.contains("57p01")
+        || lower.contains("57p02")
+        || lower.contains("57p03")
+        || lower.contains("08000")
+        || lower.contains("08003")
+        || lower.contains("08006")
+        || lower.contains("40001")
+}
+
+pub(crate) fn is_transient_replica_error(err: &syathir_core::SyathirError) -> bool {
+    match err {
+        syathir_core::SyathirError::Timeout(_) | syathir_core::SyathirError::Io(_) => true,
+        syathir_core::SyathirError::Database(msg) => is_transient_replica_error_msg(msg),
+        _ => false,
     }
 }
 

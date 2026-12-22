@@ -18,14 +18,14 @@ use tracing::Instrument;
 use crate::alerts::{dispatch_alerts, AlertEventParams};
 use crate::retry::{format_panic_payload, CatchUnwindFuture};
 
+#[cfg(feature = "notify")]
+pub use crate::alerts::NotifierAlertSink;
+#[cfg(feature = "http-client")]
+pub use crate::alerts::WebhookAlertSink;
 pub use crate::alerts::{
     AlertEvent, AlertKind, AlertSeverity, AlertSource, CallbackAlertSink, InMemoryAlertSink,
     ScheduleAlertSink, TracingAlertSink,
 };
-#[cfg(feature = "http-client")]
-pub use crate::alerts::WebhookAlertSink;
-#[cfg(feature = "notify")]
-pub use crate::alerts::NotifierAlertSink;
 pub use crate::retry::{BackoffStrategy, RetryCondition, RetryPolicy};
 
 pub type BoxFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
@@ -38,18 +38,18 @@ pub type ErrorHookFn = Arc<dyn Fn(String) -> HookFuture + Send + Sync>;
 mod locks;
 pub mod store;
 
-pub use locks::{InMemoryScheduleLockDriver, ScheduleLockDriver};
 #[cfg(feature = "redis-schedule")]
 pub use locks::RedisScheduleLockDriver;
 #[cfg(feature = "database-schedule")]
 pub use locks::{DatabaseScheduleLockDriver, DEFAULT_SCHEDULE_LOCKS_TABLE};
+pub use locks::{InMemoryScheduleLockDriver, ScheduleLockDriver};
 
-pub use store::{
-    InMemoryScheduleStore, ScheduleDeadLetter, ScheduleRunRecord, ScheduleRunStatus, ScheduleStore,
-};
 #[cfg(feature = "database-schedule")]
 pub use store::{
     DatabaseScheduleStore, DEFAULT_SCHEDULE_DEAD_LETTERS_TABLE, DEFAULT_SCHEDULE_RUNS_TABLE,
+};
+pub use store::{
+    InMemoryScheduleStore, ScheduleDeadLetter, ScheduleRunRecord, ScheduleRunStatus, ScheduleStore,
 };
 
 #[derive(Clone)]
@@ -106,6 +106,12 @@ fn default_node_id() -> String {
     format!("node-{}", &uuid::Uuid::new_v4().simple().to_string()[..12])
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FireMode {
+    Scheduled,
+    Replay,
+}
+
 impl Task {
     fn base(name: impl Into<String>, trigger: Trigger, job: JobFn) -> Self {
         Self {
@@ -114,7 +120,11 @@ impl Task {
             job,
             without_overlapping: false,
             on_one_server: false,
-            lock_ttl: Duration::from_secs(300),
+            lock_ttl: Duration::from_secs(
+                syathir_core::env_parse("SCHEDULE_LOCK_TTL_SECS", 300u64)
+                    .unwrap_or(300)
+                    .max(5),
+            ),
             timezone_offset_secs: None,
             retry_policy: RetryPolicy::no_retry(),
             timeout: None,
@@ -263,13 +273,15 @@ impl Task {
         self
     }
 
-    fn current_minute(&self) -> i64 {
-        match self.timezone_offset_secs {
-            Some(offset) => (chrono::Utc::now().timestamp() + offset as i64) / 60,
+    fn current_minute(&self) -> Result<i64> {
+        match parse_timezone_offset(self.timezone_offset_secs)? {
+            Some(tz) => {
+                Ok((chrono::Utc::now().timestamp() + tz.local_minus_utc() as i64).div_euclid(60))
+            }
             None => {
                 use chrono::Offset;
                 let now = Local::now();
-                (now.timestamp() + now.offset().fix().local_minus_utc() as i64) / 60
+                Ok((now.timestamp() + now.offset().fix().local_minus_utc() as i64).div_euclid(60))
             }
         }
     }
@@ -284,7 +296,7 @@ impl Task {
                 }
             }
             Trigger::Cron(expr) => {
-                let current_minute = self.current_minute();
+                let current_minute = self.current_minute()?;
                 let last = *self.last_run_minute.read().await;
                 if last == Some(current_minute) {
                     return Ok(false);
@@ -295,7 +307,7 @@ impl Task {
     }
 
     pub async fn fire(&self) -> Result<bool> {
-        let current_minute = self.current_minute();
+        let current_minute = self.current_minute()?;
         if let Trigger::Cron(_) = self.trigger {
             if *self.last_run_minute.read().await == Some(current_minute) {
                 return Ok(false);
@@ -310,12 +322,24 @@ impl Task {
 
         if self.on_one_server {
             return self
-                .fire_distributed(current_minute, &run_id, trace_ctx, baggage)
+                .fire_distributed(
+                    current_minute,
+                    &run_id,
+                    trace_ctx,
+                    baggage,
+                    FireMode::Scheduled,
+                )
                 .await;
         }
 
-        self.execute_job(current_minute, &run_id, trace_ctx, baggage)
-            .await
+        self.execute_job(
+            current_minute,
+            &run_id,
+            trace_ctx,
+            baggage,
+            FireMode::Scheduled,
+        )
+        .await
     }
 
     async fn fire_distributed(
@@ -324,6 +348,7 @@ impl Task {
         run_id: &str,
         trace_ctx: W3cTraceContext,
         baggage: W3cBaggage,
+        mode: FireMode,
     ) -> Result<bool> {
         let driver: Arc<dyn ScheduleLockDriver> = match &self.lock_driver {
             Some(d) => d.clone(),
@@ -336,69 +361,78 @@ impl Task {
             }
         };
 
-        let (slot_key, slot_ttl) = match &self.trigger {
-            Trigger::Cron(_) => (
-                format!("schedule:slot:{}:min:{current_minute}", self.name),
-                Duration::from_secs(65).max(self.lock_ttl),
-            ),
-            Trigger::Every(interval) => {
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
-                let interval_ms = (interval.as_millis() as u64).max(1);
-                let bucket = now_ms / interval_ms;
-                (
-                    format!("schedule:slot:{}:iv:{bucket}", self.name),
-                    *interval,
+        let slot_lock = if mode == FireMode::Scheduled {
+            let (slot_key, slot_ttl) = match &self.trigger {
+                Trigger::Cron(_) => (
+                    format!("schedule:slot:{}:min:{current_minute}", self.name),
+                    Duration::from_secs(65).max(self.lock_ttl),
+                ),
+                Trigger::Every(interval) => {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64;
+                    let interval_ms = (interval.as_millis() as u64).max(1);
+                    let bucket = now_ms / interval_ms;
+                    (
+                        format!("schedule:slot:{}:iv:{bucket}", self.name),
+                        *interval,
+                    )
+                }
+            };
+
+            let slot_token = match driver.acquire_with_token(&slot_key, slot_ttl).await {
+                Ok(tok) => tok,
+                Err(err) => {
+                    self.emit_alert(AlertEvent::from_params(AlertEventParams {
+                        source: AlertSource::Scheduler,
+                        kind: AlertKind::LockAcquireFailed,
+                        severity: AlertSeverity::Critical,
+                        task_or_job: self.name.clone(),
+                        attempt: 0,
+                        max_attempts: self.retry_policy.max_attempts.max(1),
+                        message: format!("Failed to acquire schedule slot lock: {err}"),
+                        traceparent: Some(trace_ctx.to_traceparent()),
+                    }))
+                    .await;
+                    return Err(err);
+                }
+            };
+
+            let Some(slot_token) = slot_token else {
+                if let Trigger::Cron(_) = self.trigger {
+                    *self.last_run_minute.write().await = Some(current_minute);
+                }
+                *self.last_run_instant.write().await = Some(Instant::now());
+                self.record_skip(
+                    run_id,
+                    ScheduleRunStatus::SkippedLock,
+                    "time slot already claimed by another cluster node",
+                    &trace_ctx,
+                    &baggage,
                 )
-            }
-        };
-
-        let slot_acquired = match driver.acquire(&slot_key, slot_ttl).await {
-            Ok(ok) => ok,
-            Err(err) => {
-                self.emit_alert(AlertEvent::from_params(AlertEventParams {
-                    source: AlertSource::Scheduler,
-                    kind: AlertKind::LockAcquireFailed,
-                    severity: AlertSeverity::Critical,
-                    task_or_job: self.name.clone(),
-                    attempt: 0,
-                    max_attempts: self.retry_policy.max_attempts.max(1),
-                    message: format!("Failed to acquire schedule slot lock: {err}"),
-                    traceparent: Some(trace_ctx.to_traceparent()),
-                }))
                 .await;
-                return Err(err);
-            }
+                tracing::info!(
+                    task = %self.name,
+                    "task execution skipped: time slot already claimed by another cluster node"
+                );
+                return Ok(false);
+            };
+            Some((slot_key, slot_token))
+        } else {
+            None
         };
-
-        if !slot_acquired {
-            if let Trigger::Cron(_) = self.trigger {
-                *self.last_run_minute.write().await = Some(current_minute);
-            }
-            *self.last_run_instant.write().await = Some(Instant::now());
-            self.record_skip(
-                run_id,
-                ScheduleRunStatus::SkippedLock,
-                "time slot already claimed by another cluster node",
-                &trace_ctx,
-                &baggage,
-            )
-            .await;
-            tracing::info!(
-                task = %self.name,
-                "task execution skipped: time slot already claimed by another cluster node"
-            );
-            return Ok(false);
-        }
 
         let exec_key = format!("schedule:exec:{}", self.name);
-        let exec_acquired = match driver.acquire(&exec_key, self.lock_ttl).await {
-            Ok(ok) => ok,
+        let exec_token = match driver.acquire_with_token(&exec_key, self.lock_ttl).await {
+            Ok(tok) => tok,
             Err(err) => {
-                self.release_lock_with_alert(&*driver, &slot_key, "slot", &trace_ctx)
+                if let Some((ref slot_key, ref slot_token)) = slot_lock {
+                    self.release_lock_with_alert(
+                        &*driver, slot_key, slot_token, "slot", &trace_ctx,
+                    )
                     .await;
+                }
                 self.emit_alert(AlertEvent::from_params(AlertEventParams {
                     source: AlertSource::Scheduler,
                     kind: AlertKind::LockAcquireFailed,
@@ -414,9 +448,11 @@ impl Task {
             }
         };
 
-        if !exec_acquired {
-            self.release_lock_with_alert(&*driver, &slot_key, "slot", &trace_ctx)
-                .await;
+        let Some(exec_token) = exec_token else {
+            if let Some((ref slot_key, ref slot_token)) = slot_lock {
+                self.release_lock_with_alert(&*driver, slot_key, slot_token, "slot", &trace_ctx)
+                    .await;
+            }
             self.record_skip(
                 run_id,
                 ScheduleRunStatus::SkippedLock,
@@ -430,13 +466,14 @@ impl Task {
                 "task execution skipped: previous execution still active on another cluster node"
             );
             return Ok(false);
-        }
+        };
 
         // Renew execution lock while task is running so long jobs never lose mutual exclusion.
         let (hb_stop_tx, mut hb_stop_rx) = tokio::sync::watch::channel(false);
         let (lock_lost_tx, mut lock_lost_rx) = tokio::sync::watch::channel(false);
         let hb_driver = driver.clone();
         let hb_key = exec_key.clone();
+        let hb_token = exec_token.clone();
         let hb_ttl = self.lock_ttl;
         let hb_interval = (self.lock_ttl / 3).max(Duration::from_millis(20));
         let hb_task_name = self.name.clone();
@@ -447,7 +484,7 @@ impl Task {
             loop {
                 tokio::select! {
                     _ = sleep(hb_interval) => {
-                        match hb_driver.extend(&hb_key, hb_ttl).await {
+                        match hb_driver.extend_with_token(&hb_key, &hb_token, hb_ttl).await {
                             Ok(true) => {}
                             Ok(false) => {
                                 let ev = AlertEvent::from_params(AlertEventParams {
@@ -501,7 +538,7 @@ impl Task {
         let lock_lost_started_at = current_timestamp_ms();
         let mut aborted_lock_lost = false;
         let res = tokio::select! {
-            r = self.execute_job(current_minute, run_id, trace_ctx, baggage) => r,
+            r = self.execute_job(current_minute, run_id, trace_ctx, baggage, mode) => r,
             _ = lock_lost_rx.wait_for(|&lost| lost) => {
                 aborted_lock_lost = true;
                 let err_msg = format!("Scheduled task '{task_name}' aborted after losing distributed lock");
@@ -511,7 +548,8 @@ impl Task {
         };
         if aborted_lock_lost {
             let now_ms = current_timestamp_ms();
-            let err_msg = format!("Scheduled task '{task_name}' aborted after losing distributed lock");
+            let err_msg =
+                format!("Scheduled task '{task_name}' aborted after losing distributed lock");
             self.save_run(ScheduleRunRecord {
                 run_id: run_id.to_string(),
                 task_name: task_name.clone(),
@@ -533,7 +571,7 @@ impl Task {
         if let Some(h) = hb_guard.0.take() {
             let _ = h.await;
         }
-        self.release_lock_with_alert(&*driver, &exec_key, "exec", &trace_for_release)
+        self.release_lock_with_alert(&*driver, &exec_key, &exec_token, "exec", &trace_for_release)
             .await;
         res
     }
@@ -542,10 +580,11 @@ impl Task {
         &self,
         driver: &dyn ScheduleLockDriver,
         key: &str,
+        token: &str,
         role: &str,
         trace_ctx: &W3cTraceContext,
     ) {
-        if let Err(rel_err) = driver.release(key).await {
+        if let Err(rel_err) = driver.release_with_token(key, token).await {
             let msg = format!("Failed to release schedule {role} lock '{key}': {rel_err}");
             tracing::warn!(
                 task = %self.name,
@@ -574,6 +613,7 @@ impl Task {
         run_id: &str,
         trace_ctx: W3cTraceContext,
         baggage: W3cBaggage,
+        mode: FireMode,
     ) -> Result<bool> {
         if self.without_overlapping {
             let Ok(_guard) = self.running.try_lock() else {
@@ -602,11 +642,11 @@ impl Task {
                 return Ok(false);
             };
             return self
-                .run_with_retry_and_history(current_minute, run_id, trace_ctx, baggage)
+                .run_with_retry_and_history(current_minute, run_id, trace_ctx, baggage, mode)
                 .await;
         }
 
-        self.run_with_retry_and_history(current_minute, run_id, trace_ctx, baggage)
+        self.run_with_retry_and_history(current_minute, run_id, trace_ctx, baggage, mode)
             .await
     }
 
@@ -616,11 +656,14 @@ impl Task {
         run_id: &str,
         trace_ctx: W3cTraceContext,
         baggage: W3cBaggage,
+        mode: FireMode,
     ) -> Result<bool> {
-        if let Trigger::Cron(_) = self.trigger {
-            *self.last_run_minute.write().await = Some(current_minute);
+        if mode == FireMode::Scheduled {
+            if let Trigger::Cron(_) = self.trigger {
+                *self.last_run_minute.write().await = Some(current_minute);
+            }
+            *self.last_run_instant.write().await = Some(Instant::now());
         }
-        *self.last_run_instant.write().await = Some(Instant::now());
 
         let (success_hook, failure_hook) = (self.on_success.clone(), self.on_failure.clone());
         let max_attempts = self.retry_policy.max_attempts.max(1);
@@ -681,9 +724,10 @@ impl Task {
                     },
                     None => match inner.await {
                         Ok(res) => res,
-                        Err(panic_payload) => Err(SyathirError::Internal(
-                            format_panic_payload(&*panic_payload, &format!("Task '{}'", self.name)),
-                        )),
+                        Err(panic_payload) => Err(SyathirError::Internal(format_panic_payload(
+                            &*panic_payload,
+                            &format!("Task '{}'", self.name),
+                        ))),
                     },
                 }
             })
@@ -807,7 +851,9 @@ impl Task {
                                 task_or_job: self.name.clone(),
                                 attempt,
                                 max_attempts,
-                                message: format!("Task failed {consecutive} consecutive execution(s): {err_msg}"),
+                                message: format!(
+                                    "Task failed {consecutive} consecutive execution(s): {err_msg}"
+                                ),
                                 traceparent: Some(tp),
                             }))
                             .await;
@@ -868,7 +914,6 @@ impl Task {
         dispatch_alerts(&self.alert_sinks, &event).await;
     }
 }
-
 
 mod runner;
 pub use runner::*;

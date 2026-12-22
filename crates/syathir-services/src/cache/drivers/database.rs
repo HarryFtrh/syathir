@@ -1,8 +1,8 @@
-use std::time::Duration;
-use async_trait::async_trait;
-use syathir_orm::{ConnectionTrait, Statement};
-use syathir_core::{current_timestamp_ms, Result, SyathirError};
 use crate::cache::driver::CacheDriver;
+use async_trait::async_trait;
+use std::time::Duration;
+use syathir_core::{current_timestamp_ms, Result, SyathirError};
+use syathir_orm::{ConnectionTrait, Statement};
 
 pub const DEFAULT_CACHE_TABLE: &str = "cache";
 
@@ -66,9 +66,8 @@ impl DatabaseDriver {
             .map_err(|e| SyathirError::Database(format!("Failed to create {table} table: {e}")))?;
 
         if backend != syathir_orm::DatabaseBackend::MySql {
-            let idx_sql = format!(
-                "CREATE INDEX IF NOT EXISTS idx_{table}_exp ON {table} (expiration_ms)"
-            );
+            let idx_sql =
+                format!("CREATE INDEX IF NOT EXISTS idx_{table}_exp ON {table} (expiration_ms)");
             self.db
                 .execute(Statement::from_string(backend, idx_sql))
                 .await
@@ -276,7 +275,47 @@ impl CacheDriver for DatabaseDriver {
                 [key.to_string().into(), token.to_string().into()],
             ))
             .await
-            .map_err(|e| SyathirError::Database(format!("Database cache release_lock error: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Database(format!("Database cache release_lock error: {e}"))
+            })?;
+
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn extend_lock(&self, key: &str, owner: &str, ttl: Duration) -> Result<bool> {
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
+        let backend = self.db.get_database_backend();
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
+        let now = current_timestamp_ms();
+        let new_exp = now.saturating_add(i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX));
+
+        let k = Self::key_col(backend);
+        let sql = if pg {
+            format!(
+                "UPDATE {table} SET expiration_ms = $1 WHERE {k} = $2 AND value = $3 AND expiration_ms > $4"
+            )
+        } else {
+            format!(
+                "UPDATE {table} SET expiration_ms = ? WHERE {k} = ? AND value = ? AND expiration_ms > ?"
+            )
+        };
+
+        let res = self
+            .db
+            .execute(Statement::from_sql_and_values(
+                backend,
+                &sql,
+                [
+                    new_exp.into(),
+                    key.to_string().into(),
+                    owner.to_string().into(),
+                    now.into(),
+                ],
+            ))
+            .await
+            .map_err(|e| {
+                SyathirError::Database(format!("Database cache extend_lock error: {e}"))
+            })?;
 
         Ok(res.rows_affected() > 0)
     }
@@ -316,15 +355,12 @@ impl CacheDriver for DatabaseDriver {
             return Ok(None);
         }
 
-        let tx = self
-            .db
-            .begin()
-            .await
-            .map_err(|e| SyathirError::Database(format!("Database cache pull tx begin error: {e}")))?;
+        let tx = self.db.begin().await.map_err(|e| {
+            SyathirError::Database(format!("Database cache pull tx begin error: {e}"))
+        })?;
 
-        let select_sql = format!(
-            "SELECT value, expiration_ms FROM {table} WHERE {k} = ? LIMIT 1 FOR UPDATE"
-        );
+        let select_sql =
+            format!("SELECT value, expiration_ms FROM {table} WHERE {k} = ? LIMIT 1 FOR UPDATE");
         let row = tx
             .query_one(Statement::from_sql_and_values(
                 backend,
@@ -332,7 +368,9 @@ impl CacheDriver for DatabaseDriver {
                 [key.to_string().into()],
             ))
             .await
-            .map_err(|e| SyathirError::Database(format!("Database cache pull select error: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Database(format!("Database cache pull select error: {e}"))
+            })?;
 
         let del_sql = format!("DELETE FROM {table} WHERE {k} = ?");
         let result = if let Some(r) = row {
@@ -343,7 +381,9 @@ impl CacheDriver for DatabaseDriver {
                     [key.to_string().into()],
                 ))
                 .await
-                .map_err(|e| SyathirError::Database(format!("Database cache pull delete error: {e}")))?;
+                .map_err(|e| {
+                    SyathirError::Database(format!("Database cache pull delete error: {e}"))
+                })?;
             let exp: i64 = r.try_get("", "expiration_ms").unwrap_or(0);
             if del_res.rows_affected() > 0 && exp > now {
                 r.try_get::<String>("", "value").ok()
@@ -354,9 +394,9 @@ impl CacheDriver for DatabaseDriver {
             None
         };
 
-        tx.commit()
-            .await
-            .map_err(|e| SyathirError::Database(format!("Database cache pull commit error: {e}")))?;
+        tx.commit().await.map_err(|e| {
+            SyathirError::Database(format!("Database cache pull commit error: {e}"))
+        })?;
         Ok(result)
     }
 
@@ -398,7 +438,9 @@ impl CacheDriver for DatabaseDriver {
                 [pattern.into()],
             ))
             .await
-            .map_err(|e| SyathirError::Database(format!("Database cache flush_prefix error: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Database(format!("Database cache flush_prefix error: {e}"))
+            })?;
 
         Ok(())
     }
@@ -412,11 +454,9 @@ impl CacheDriver for DatabaseDriver {
         let now = current_timestamp_ms();
         let exp = now.saturating_add(ttl.as_millis() as i64);
 
-        let txn = self
-            .db
-            .begin()
-            .await
-            .map_err(|e| SyathirError::Database(format!("Database cache increment tx begin: {e}")))?;
+        let txn = self.db.begin().await.map_err(|e| {
+            SyathirError::Database(format!("Database cache increment tx begin: {e}"))
+        })?;
 
         let sel_sql = match backend {
             DatabaseBackend::Postgres => {
@@ -469,7 +509,11 @@ impl CacheDriver for DatabaseDriver {
         txn.execute(Statement::from_sql_and_values(
             backend,
             &upsert_sql,
-            [key.to_string().into(), new_val.to_string().into(), exp.into()],
+            [
+                key.to_string().into(),
+                new_val.to_string().into(),
+                exp.into(),
+            ],
         ))
         .await
         .map_err(|e| SyathirError::Database(format!("Database cache increment write: {e}")))?;
@@ -492,15 +536,27 @@ mod tests {
 
         assert_eq!(driver.get("foo").await.unwrap(), None);
 
-        driver.set("foo", "bar", Duration::from_secs(60)).await.unwrap();
+        driver
+            .set("foo", "bar", Duration::from_secs(60))
+            .await
+            .unwrap();
         assert_eq!(driver.get("foo").await.unwrap(), Some("bar".to_string()));
 
-        assert!(!driver.add("foo", "baz", Duration::from_secs(60)).await.unwrap());
+        assert!(!driver
+            .add("foo", "baz", Duration::from_secs(60))
+            .await
+            .unwrap());
         assert_eq!(driver.get("foo").await.unwrap(), Some("bar".to_string()));
 
-        let inc = driver.increment("counter", 5, Duration::from_secs(60)).await.unwrap();
+        let inc = driver
+            .increment("counter", 5, Duration::from_secs(60))
+            .await
+            .unwrap();
         assert_eq!(inc, 5);
-        let inc2 = driver.increment("counter", 3, Duration::from_secs(60)).await.unwrap();
+        let inc2 = driver
+            .increment("counter", 3, Duration::from_secs(60))
+            .await
+            .unwrap();
         assert_eq!(inc2, 8);
 
         assert!(driver.delete("foo").await.unwrap());

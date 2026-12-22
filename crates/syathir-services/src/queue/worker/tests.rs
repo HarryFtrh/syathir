@@ -46,8 +46,12 @@ mod restart_tests {
 
         let snaps = registry.snapshot();
         assert_eq!(snaps.len(), 2);
-        assert!(snaps.iter().any(|s| s.name == "high" && s.state == "stopped" && s.restarts == 0));
-        assert!(snaps.iter().any(|s| s.name == "default" && s.state == "stopped" && s.restarts == 0));
+        assert!(snaps
+            .iter()
+            .any(|s| s.name == "high" && s.state == "stopped" && s.restarts == 0));
+        assert!(snaps
+            .iter()
+            .any(|s| s.name == "default" && s.state == "stopped" && s.restarts == 0));
     }
 
     #[test]
@@ -167,12 +171,11 @@ mod restart_tests {
             .with_drain_timeout(std::time::Duration::from_secs(2))
             .with_max_jobs(3);
 
-        let res = tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            worker.run_pool(2),
-        )
-        .await;
-        assert!(res.is_ok(), "run_pool(2) hung instead of exiting on max_jobs");
+        let res = tokio::time::timeout(std::time::Duration::from_secs(3), worker.run_pool(2)).await;
+        assert!(
+            res.is_ok(),
+            "run_pool(2) hung instead of exiting on max_jobs"
+        );
         res.unwrap().unwrap();
         assert!(queue.len().await <= 3);
     }

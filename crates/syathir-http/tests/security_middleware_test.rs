@@ -99,7 +99,6 @@ async fn test_rate_limiter_e2e_via_app() {
 
 #[tokio::test]
 async fn test_rate_limiter_rejects_spoofed_proxy_header_by_default() {
-
     let app = App::with_config(AppConfig::default())
         .route("/ping", get(|| async { ApiResponse::ok("pong") }))
         .with_rate_limit(2, Duration::from_millis(200));
@@ -147,7 +146,11 @@ async fn test_rate_limiter_keys_authenticated_users_independently_on_same_ip() {
     let router = app.into_router();
 
     // Verified User A makes 3 requests from same IP -> hits 429 on 3rd
-    for expected in [StatusCode::OK, StatusCode::OK, StatusCode::TOO_MANY_REQUESTS] {
+    for expected in [
+        StatusCode::OK,
+        StatusCode::OK,
+        StatusCode::TOO_MANY_REQUESTS,
+    ] {
         let mut req = Request::builder()
             .uri("/ping")
             .method("GET")
@@ -156,7 +159,10 @@ async fn test_rate_limiter_keys_authenticated_users_independently_on_same_ip() {
             .unwrap();
         req.extensions_mut()
             .insert(syathir_core::VerifiedIdentity("alice".to_string()));
-        assert_eq!(router.clone().oneshot(req).await.unwrap().status(), expected);
+        assert_eq!(
+            router.clone().oneshot(req).await.unwrap().status(),
+            expected
+        );
     }
 
     // Verified User B on the EXACT same IP gets a fresh bucket
@@ -169,7 +175,10 @@ async fn test_rate_limiter_keys_authenticated_users_independently_on_same_ip() {
     req_b
         .extensions_mut()
         .insert(syathir_core::VerifiedIdentity("bob".to_string()));
-    assert_eq!(router.clone().oneshot(req_b).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        router.clone().oneshot(req_b).await.unwrap().status(),
+        StatusCode::OK
+    );
 
     // Verified User C on the EXACT same IP gets a fresh bucket
     let mut req_c = Request::builder()
@@ -181,7 +190,10 @@ async fn test_rate_limiter_keys_authenticated_users_independently_on_same_ip() {
     req_c
         .extensions_mut()
         .insert(syathir_core::VerifiedIdentity("charlie".to_string()));
-    assert_eq!(router.oneshot(req_c).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        router.oneshot(req_c).await.unwrap().status(),
+        StatusCode::OK
+    );
 }
 
 #[tokio::test]
@@ -202,7 +214,10 @@ async fn test_rate_limiter_by_identity_ignores_ip_completely() {
             .header("x-api-key", spoof_hdr)
             .body(Body::empty())
             .unwrap();
-        assert_eq!(router.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(
+            router.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::OK
+        );
     }
     let req_anon_3 = Request::builder()
         .uri("/ping")
@@ -226,7 +241,10 @@ async fn test_rate_limiter_by_identity_ignores_ip_completely() {
             .unwrap();
         req.extensions_mut()
             .insert(syathir_core::VerifiedIdentity("k-123".to_string()));
-        assert_eq!(router.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(
+            router.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::OK
+        );
     }
     let mut req_key_3 = Request::builder()
         .uri("/ping")
@@ -328,7 +346,8 @@ async fn test_generic_scope_context_extractor() {
         }))
     }
 
-    let app_unscoped = App::with_config(AppConfig::default()).route("/workspace-info", get(handler));
+    let app_unscoped =
+        App::with_config(AppConfig::default()).route("/workspace-info", get(handler));
     let router_unscoped = app_unscoped.into_router();
 
     let req_unscoped = Request::builder()
@@ -403,7 +422,6 @@ async fn test_claims_multi_scope_isolation_extraction() {
         mut req: axum::http::Request<axum::body::Body>,
         next: axum::middleware::Next,
     ) -> axum::response::Response {
-
         let tenant_id = "acme";
         let location_id = "branch-5";
 
@@ -647,10 +665,26 @@ async fn test_security_headers_dynamic_config() {
     assert_eq!(resp.status(), StatusCode::OK);
 
     let headers = resp.headers();
-    assert_eq!(headers.get("x-frame-options").unwrap().to_str().unwrap(), "DENY");
-    assert_eq!(headers.get("referrer-policy").unwrap().to_str().unwrap(), "no-referrer");
-    assert_eq!(headers.get("permissions-policy").unwrap().to_str().unwrap(), "geolocation=()");
-    assert_eq!(headers.get("strict-transport-security").unwrap().to_str().unwrap(), "max-age=63072000");
+    assert_eq!(
+        headers.get("x-frame-options").unwrap().to_str().unwrap(),
+        "DENY"
+    );
+    assert_eq!(
+        headers.get("referrer-policy").unwrap().to_str().unwrap(),
+        "no-referrer"
+    );
+    assert_eq!(
+        headers.get("permissions-policy").unwrap().to_str().unwrap(),
+        "geolocation=()"
+    );
+    assert_eq!(
+        headers
+            .get("strict-transport-security")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "max-age=63072000"
+    );
 }
 
 #[tokio::test]

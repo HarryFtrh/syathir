@@ -1,15 +1,15 @@
 use std::time::Duration;
 
 use syathir::auth::enterprise::{
-    generate_email_verification_token, generate_magic_link_token,
-    verify_email_verification_token, verify_magic_link_token,
+    generate_email_verification_token, generate_magic_link_token, verify_email_verification_token,
+    verify_magic_link_token,
 };
 use syathir::auth::passkey::{PasskeyAuthenticationChallenge, PasskeyRegistrationChallenge};
 use syathir::auth::reset::{generate_reset_token_bound, verify_reset_token_bound};
 use syathir::auth::totp::Totp;
+use syathir::auth::{LoginThrottler, ThrottleConfig};
 use syathir::http::export::csv::CsvBuilder;
 use syathir::http::range::ByteRange;
-use syathir::auth::{LoginThrottler, ThrottleConfig};
 use syathir::http::structured_fields::SfParser;
 use syathir::orm::{
     blind_index, decrypt_field, encrypt_field, CursorQuery, DatabaseBackend, Db, GlobalScope,
@@ -86,9 +86,12 @@ async fn orm_where_has_must_not_fail_open_on_invalid_ident() {
     db.exec("CREATE TABLE orders (id INTEGER PRIMARY KEY)", ())
         .await
         .unwrap();
-    db.exec("CREATE TABLE payments (id INTEGER PRIMARY KEY, order_id INTEGER)", ())
-        .await
-        .unwrap();
+    db.exec(
+        "CREATE TABLE payments (id INTEGER PRIMARY KEY, order_id INTEGER)",
+        (),
+    )
+    .await
+    .unwrap();
     db.exec("INSERT INTO orders (id) VALUES (1)", ())
         .await
         .unwrap();
@@ -299,7 +302,6 @@ fn http_csv_builder_must_neutralize_all_formula_prefixes() {
 
 #[test]
 fn http_byte_range_from_to_inverted_must_not_allow_underflow() {
-
     let r = ByteRange::FromTo(10, 5);
     let resolved = r.resolve(100);
     assert!(
@@ -311,7 +313,6 @@ fn http_byte_range_from_to_inverted_must_not_allow_underflow() {
 
 #[test]
 fn http_structured_fields_rfc8941_duplicate_key_and_trailing_garbage() {
-
     let dict = SfParser::new("a=1, a=2")
         .parse_dictionary()
         .expect("parse duplicate dict keys");
@@ -338,7 +339,10 @@ async fn auth_login_throttler_is_checked_without_mutating_state_on_read() {
     });
 
     for i in 0..500 {
-        assert!(throttler.check(&format!("probe-{i}@evil.test")).await.is_ok());
+        assert!(throttler
+            .check(&format!("probe-{i}@evil.test"))
+            .await
+            .is_ok());
     }
 
     for _ in 0..5 {
@@ -402,11 +406,8 @@ fn storage_temporary_url_must_prevent_download_to_upload_hmac_forgery() {
 #[tokio::test]
 async fn storage_encrypted_disk_must_reject_cross_path_ciphertext_swap() {
     let mem = std::sync::Arc::new(MemoryDisk::default());
-    let enc = EncryptedDisk::from_secret(
-        MemoryDisk::default(),
-        "encryption-secret-key-32-bytes!!",
-    )
-    .expect("encrypted disk");
+    let enc = EncryptedDisk::from_secret(MemoryDisk::default(), "encryption-secret-key-32-bytes!!")
+        .expect("encrypted disk");
 
     enc.put("users/attacker/file.txt", b"attacker-payload")
         .await
@@ -589,7 +590,11 @@ async fn c2_scoped_db_table_blocks_or_precedence_and_cross_tenant_writes() {
         .rows()
         .await
         .unwrap();
-    assert_eq!(rows.len(), 1, "C-2: OR clause must not leak other tenant rows");
+    assert_eq!(
+        rows.len(),
+        1,
+        "C-2: OR clause must not leak other tenant rows"
+    );
     assert_eq!(rows[0].try_get::<i64>("", "tenant_id").unwrap(), 1);
 
     // Cross-tenant insert via ScopedDb::table must be rejected

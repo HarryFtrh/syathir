@@ -24,6 +24,12 @@ fn global_totp_steps() -> &'static std::sync::Mutex<std::collections::HashMap<St
     GLOBAL_TOTP_STEPS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
+fn secret_cache_key(secret_base32: &str) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(secret_base32.as_bytes());
+    hex::encode(digest)
+}
+
 #[derive(Clone)]
 pub struct Totp {
     secret_base32: String,
@@ -44,7 +50,6 @@ impl std::fmt::Debug for Totp {
 }
 
 impl Totp {
-
     pub fn new(secret_base32: impl Into<String>) -> Result<Self> {
         let raw_secret = secret_base32.into();
         let cleaned = raw_secret.replace([' ', '-'], "").to_ascii_uppercase();
@@ -75,15 +80,21 @@ impl Totp {
         let target_len = num_bytes.max(20);
         let mut bytes = vec![0u8; target_len];
         getrandom::fill(&mut bytes).map_err(|e| {
-            SyathirError::Internal(format!("Failed to sample OS CSPRNG entropy for TOTP secret: {e}"))
+            SyathirError::Internal(format!(
+                "Failed to sample OS CSPRNG entropy for TOTP secret: {e}"
+            ))
         })?;
         Ok(base32_encode(&bytes))
     }
 
+    /// Panicking convenience wrapper around [`Self::try_generate_secret`].
+    /// Prefer [`Self::try_generate_secret`] in production code so CSPRNG failures return `Err`.
     pub fn generate_secret() -> String {
         Self::try_generate_secret().expect("Failed to sample OS CSPRNG entropy for TOTP secret")
     }
 
+    /// Panicking convenience wrapper around [`Self::try_generate_secret_with_bytes`].
+    /// Prefer [`Self::try_generate_secret_with_bytes`] in production code so CSPRNG failures return `Err`.
     pub fn generate_secret_with_bytes(num_bytes: usize) -> String {
         Self::try_generate_secret_with_bytes(num_bytes)
             .expect("Failed to sample OS CSPRNG entropy for TOTP secret")
@@ -168,8 +179,8 @@ impl Totp {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
 
-        let combined_prev = match (*instance_guard, global_guard.get(&self.secret_base32).copied())
-        {
+        let cache_key = secret_cache_key(&self.secret_base32);
+        let combined_prev = match (*instance_guard, global_guard.get(&cache_key).copied()) {
             (Some(a), Some(b)) => Some(a.max(b)),
             (Some(a), None) => Some(a),
             (None, Some(b)) => Some(b),
@@ -181,7 +192,7 @@ impl Totp {
             if let Some(step) = tracker {
                 *instance_guard = Some(step);
                 if global_guard.len() >= MAX_GLOBAL_TOTP_CACHE_SIZE
-                    && !global_guard.contains_key(&self.secret_base32)
+                    && !global_guard.contains_key(&cache_key)
                 {
                     let cutoff = step.saturating_sub(MAX_TOTP_TOLERANCE_STEPS * 2);
                     global_guard.retain(|_, &mut s| s >= cutoff);
@@ -195,7 +206,7 @@ impl Totp {
                         }
                     }
                 }
-                global_guard.insert(self.secret_base32.clone(), step);
+                global_guard.insert(cache_key, step);
             }
         }
         ok
@@ -297,7 +308,12 @@ impl RecoveryCodeSet {
             let mut raw = [0u8; 6];
             fill_csprng(&mut raw, "recovery code")?;
             let code_hex = hex::encode_upper(raw);
-            let formatted = format!("{}-{}-{}", &code_hex[0..4], &code_hex[4..8], &code_hex[8..12]);
+            let formatted = format!(
+                "{}-{}-{}",
+                &code_hex[0..4],
+                &code_hex[4..8],
+                &code_hex[8..12]
+            );
             let hash_entry = Self::hash_code(&formatted)?;
             plain.push(formatted);
             hashed.push(hash_entry);
@@ -567,12 +583,84 @@ impl DatabaseTotpStore {
 }
 
 #[cfg(feature = "database")]
+const TOTP_ENC_PREFIX: &str = "enc:v1:";
+
+#[cfg(feature = "database")]
+fn encrypt_totp_secret(secret_base32: &str) -> Result<String> {
+    use aes_gcm::{
+        aead::{Aead, KeyInit},
+        Aes256Gcm, Nonce,
+    };
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+
+    let ring = syathir_core::DomainKeyRing::resolve(
+        syathir_core::KeyDomain::Auth,
+        "syathir-dev-totp-secret-key",
+    )?;
+    let cipher = Aes256Gcm::new_from_slice(ring.primary_bytes())
+        .map_err(|e| SyathirError::Internal(format!("TOTP cipher init failed: {e}")))?;
+    let mut nonce_bytes = [0u8; 12];
+    getrandom::fill(&mut nonce_bytes)
+        .map_err(|e| SyathirError::Internal(format!("TOTP nonce CSPRNG failed: {e}")))?;
+    let nonce = Nonce::from(nonce_bytes);
+    let ciphertext = cipher
+        .encrypt(&nonce, secret_base32.as_bytes())
+        .map_err(|e| SyathirError::Internal(format!("TOTP secret encryption failed: {e}")))?;
+    let mut payload = Vec::with_capacity(12 + ciphertext.len());
+    payload.extend_from_slice(&nonce_bytes);
+    payload.extend_from_slice(&ciphertext);
+    Ok(format!("{TOTP_ENC_PREFIX}{}", BASE64.encode(payload)))
+}
+
+#[cfg(feature = "database")]
+fn decrypt_totp_secret(stored: &str) -> Result<String> {
+    let Some(encoded) = stored.strip_prefix(TOTP_ENC_PREFIX) else {
+        // Legacy plaintext row compatibility.
+        return Ok(stored.to_string());
+    };
+    use aes_gcm::{
+        aead::{Aead, KeyInit},
+        Aes256Gcm, Nonce,
+    };
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+
+    let raw = BASE64
+        .decode(encoded.trim())
+        .map_err(|_| SyathirError::Internal("Corrupted encrypted TOTP secret".into()))?;
+    if raw.len() < 12 + 16 {
+        return Err(SyathirError::Internal(
+            "Truncated encrypted TOTP secret".into(),
+        ));
+    }
+    let (nonce_bytes, ciphertext) = raw.split_at(12);
+    let nonce = Nonce::try_from(nonce_bytes)
+        .map_err(|_| SyathirError::Internal("Invalid TOTP secret nonce".into()))?;
+    let ring = syathir_core::DomainKeyRing::resolve(
+        syathir_core::KeyDomain::Auth,
+        "syathir-dev-totp-secret-key",
+    )?;
+    for key in ring.all_keys() {
+        if let Ok(cipher) = Aes256Gcm::new_from_slice(key) {
+            if let Ok(plain) = cipher.decrypt(&nonce, ciphertext) {
+                return String::from_utf8(plain).map_err(|_| {
+                    SyathirError::Internal("Decrypted TOTP secret is not valid UTF-8".into())
+                });
+            }
+        }
+    }
+    Err(SyathirError::Internal(
+        "Failed to decrypt TOTP secret with current or previous auth keys".into(),
+    ))
+}
+
+#[cfg(feature = "database")]
 #[async_trait::async_trait]
 impl TotpStore for DatabaseTotpStore {
     async fn save(&self, user_id: i64, state: UserTotpState) -> Result<()> {
         use syathir_orm::{ConnectionTrait, DatabaseBackend, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table)?;
         let backend = self.db.get_database_backend();
+        let encrypted_secret = encrypt_totp_secret(&state.secret_base32)?;
         let codes_json = serde_json::to_string(&state.recovery_codes)
             .map_err(|e| SyathirError::Internal(format!("TOTP recovery_codes encode: {e}")))?;
         let sql = match backend {
@@ -598,7 +686,12 @@ impl TotpStore for DatabaseTotpStore {
             .execute(Statement::from_sql_and_values(
                 backend,
                 &sql,
-                [user_id.into(), state.secret_base32.into(), enabled_val, codes_json.into()],
+                [
+                    user_id.into(),
+                    encrypted_secret.into(),
+                    enabled_val,
+                    codes_json.into(),
+                ],
             ))
             .await
             .map_err(|e| SyathirError::Database(format!("DatabaseTotpStore save error: {e}")))?;
@@ -616,20 +709,27 @@ impl TotpStore for DatabaseTotpStore {
         };
         let Some(row) = self
             .db
-            .query_one(Statement::from_sql_and_values(backend, &sql, [user_id.into()]))
+            .query_one(Statement::from_sql_and_values(
+                backend,
+                &sql,
+                [user_id.into()],
+            ))
             .await
             .map_err(|e| SyathirError::Database(format!("DatabaseTotpStore load error: {e}")))?
         else {
             return Ok(None);
         };
-        let secret_base32: String = row
+        let stored_secret: String = row
             .try_get("", "secret_base32")
             .map_err(|e| SyathirError::Database(e.to_string()))?;
+        let secret_base32 = decrypt_totp_secret(&stored_secret)?;
         let enabled = row
             .try_get::<bool>("", "enabled")
             .or_else(|_| row.try_get::<i64>("", "enabled").map(|v| v != 0))
             .unwrap_or(false);
-        let codes_raw: String = row.try_get("", "recovery_codes").unwrap_or_else(|_| "[]".into());
+        let codes_raw: String = row
+            .try_get("", "recovery_codes")
+            .unwrap_or_else(|_| "[]".into());
         let recovery_codes: Vec<String> = serde_json::from_str(&codes_raw).unwrap_or_default();
         Ok(Some(UserTotpState {
             secret_base32,
@@ -649,7 +749,11 @@ impl TotpStore for DatabaseTotpStore {
         };
         let res = self
             .db
-            .execute(Statement::from_sql_and_values(backend, &sql, [user_id.into()]))
+            .execute(Statement::from_sql_and_values(
+                backend,
+                &sql,
+                [user_id.into()],
+            ))
             .await
             .map_err(|e| SyathirError::Database(format!("DatabaseTotpStore delete error: {e}")))?;
         Ok(res.rows_affected() > 0)
@@ -672,15 +776,22 @@ impl TotpStore for DatabaseTotpStore {
         };
         let Some(row) = self
             .db
-            .query_one(Statement::from_sql_and_values(backend, &sel_sql, [user_id.into()]))
+            .query_one(Statement::from_sql_and_values(
+                backend,
+                &sel_sql,
+                [user_id.into()],
+            ))
             .await
-            .map_err(|e| SyathirError::Database(format!("DatabaseTotpStore verify load error: {e}")))?
+            .map_err(|e| {
+                SyathirError::Database(format!("DatabaseTotpStore verify load error: {e}"))
+            })?
         else {
             return Ok(false);
         };
-        let secret_base32: String = row
+        let stored_secret: String = row
             .try_get("", "secret_base32")
             .map_err(|e| SyathirError::Database(e.to_string()))?;
+        let secret_base32 = decrypt_totp_secret(&stored_secret)?;
         let prev_step: Option<u64> = row
             .try_get::<Option<i64>>("", "last_verified_step")
             .ok()
@@ -700,7 +811,9 @@ impl TotpStore for DatabaseTotpStore {
             .db
             .execute(Statement::from_sql_and_values(backend, &upd_sql, params))
             .await
-            .map_err(|e| SyathirError::Database(format!("DatabaseTotpStore step update error: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Database(format!("DatabaseTotpStore step update error: {e}"))
+            })?;
         Ok(res.rows_affected() > 0)
     }
 
@@ -722,9 +835,15 @@ impl TotpStore for DatabaseTotpStore {
         for _ in 0..4 {
             let Some(row) = self
                 .db
-                .query_one(Statement::from_sql_and_values(backend, &sel_sql, [user_id.into()]))
+                .query_one(Statement::from_sql_and_values(
+                    backend,
+                    &sel_sql,
+                    [user_id.into()],
+                ))
                 .await
-                .map_err(|e| SyathirError::Database(format!("DatabaseTotpStore consume load error: {e}")))?
+                .map_err(|e| {
+                    SyathirError::Database(format!("DatabaseTotpStore consume load error: {e}"))
+                })?
             else {
                 return Ok(false);
             };
@@ -735,7 +854,9 @@ impl TotpStore for DatabaseTotpStore {
             if !enabled {
                 return Ok(false);
             }
-            let prev_json: String = row.try_get("", "recovery_codes").unwrap_or_else(|_| "[]".into());
+            let prev_json: String = row
+                .try_get("", "recovery_codes")
+                .unwrap_or_else(|_| "[]".into());
             let mut codes: Vec<String> = serde_json::from_str(&prev_json).unwrap_or_default();
             if !RecoveryCodeSet::verify_and_consume(&mut codes, code) {
                 return Ok(false);
@@ -750,7 +871,9 @@ impl TotpStore for DatabaseTotpStore {
                     [next_json.into(), user_id.into(), prev_json.into()],
                 ))
                 .await
-                .map_err(|e| SyathirError::Database(format!("DatabaseTotpStore consume CAS error: {e}")))?;
+                .map_err(|e| {
+                    SyathirError::Database(format!("DatabaseTotpStore consume CAS error: {e}"))
+                })?;
             if res.rows_affected() == 1 {
                 return Ok(true);
             }
@@ -785,7 +908,6 @@ mod tests {
 
     #[test]
     fn test_totp_rfc6238_reference_vector() {
-
         let rfc_secret_base32 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
         let totp = Totp::new(rfc_secret_base32).unwrap();
 
@@ -838,6 +960,12 @@ mod tests {
             !totp_req_2.verify_at(&code, 3005, 1),
             "Replayed OTP must be rejected even when a new Totp struct is instantiated per request"
         );
+        let guard = global_totp_steps().lock().unwrap();
+        assert!(
+            !guard.contains_key(&secret),
+            "GLOBAL_TOTP_STEPS must not store plaintext TOTP secrets as keys"
+        );
+        assert!(guard.contains_key(&secret_cache_key(&secret)));
     }
 
     #[test]
@@ -849,12 +977,28 @@ mod tests {
 
         let h1 = RecoveryCodeSet::hash_code("ABCD-1234-EF56").unwrap();
         let h2 = RecoveryCodeSet::hash_code("ABCD-1234-EF56").unwrap();
-        assert_ne!(h1, h2, "per-code random CSPRNG salt must differ across hashes");
+        assert_ne!(
+            h1, h2,
+            "per-code random CSPRNG salt must differ across hashes"
+        );
 
         let code = plain[0].replace('-', "").to_ascii_lowercase();
         assert!(RecoveryCodeSet::verify_and_consume(&mut hashed, &code));
         assert_eq!(hashed.len(), 7);
         assert!(!RecoveryCodeSet::verify_and_consume(&mut hashed, &plain[0]));
-        assert!(!RecoveryCodeSet::verify_and_consume(&mut hashed, "INVALID-CODE-0000"));
+        assert!(!RecoveryCodeSet::verify_and_consume(
+            &mut hashed,
+            "INVALID-CODE-0000"
+        ));
+    }
+
+    #[test]
+    fn test_totp_try_generate_secret_variants() {
+        let s1 = Totp::try_generate_secret().unwrap();
+        let s2 = Totp::try_generate_secret_with_bytes(32).unwrap();
+        assert!(s1.len() >= 32);
+        assert!(s2.len() >= 52);
+        assert!(Totp::new(s1).is_ok());
+        assert!(Totp::new(s2).is_ok());
     }
 }

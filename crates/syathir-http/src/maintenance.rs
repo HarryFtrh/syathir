@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use axum::{
     body::Body,
     extract::Request,
@@ -7,10 +6,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct MaintenancePayload {
-
     pub time: u64,
 
     pub message: String,
@@ -44,7 +43,11 @@ impl Default for MaintenanceConfig {
         Self {
             down_file: PathBuf::from("storage/down.json"),
             bypass_cookie_name: "syathir_maintenance_bypass".to_string(),
-            bypass_headers: vec!["Syathir-Bypass".to_string(), "X-Syathir-Bypass".to_string()],
+            bypass_headers: vec![
+                "X-Maintenance-Bypass".to_string(),
+                "Syathir-Bypass".to_string(),
+                "X-Syathir-Bypass".to_string(),
+            ],
             bypass_paths: vec![
                 "/health".to_string(),
                 "/healthz".to_string(),
@@ -113,7 +116,10 @@ fn cookie_matches_secret(cookie_header: &str, cookie_name: &str, secret: &str) -
         let part = part.trim();
         if let Some((name, val)) = part.split_once('=') {
             if name.trim() == cookie_name
-                && syathir_core::proxy::constant_time_eq_bytes(val.trim().as_bytes(), secret.as_bytes())
+                && syathir_core::proxy::constant_time_eq_bytes(
+                    val.trim().as_bytes(),
+                    secret.as_bytes(),
+                )
             {
                 return true;
             }
@@ -127,54 +133,144 @@ pub async fn maintenance_middleware(
     req: Request,
     next: Next,
 ) -> Response {
-
     let path = req.uri().path();
     if config.bypass_paths.iter().any(|p| p == path) {
         return next.run(req).await;
     }
 
-    if !tokio::fs::try_exists(&config.down_file).await.unwrap_or(false) {
+    let cache_ms = syathir_core::env_parse(
+        "MAINTENANCE_CACHE_MS",
+        if syathir_core::is_production_like() {
+            500u64
+        } else {
+            0u64
+        },
+    )
+    .unwrap_or(0);
+
+    let (is_down, payload): (bool, Option<MaintenancePayload>) = if cache_ms > 0 {
+        use std::collections::HashMap;
+        use std::sync::{Mutex, OnceLock};
+        use std::time::{Duration, Instant};
+
+        type CacheEntry = (Instant, bool, Option<MaintenancePayload>);
+        static CACHE: OnceLock<Mutex<HashMap<PathBuf, CacheEntry>>> = OnceLock::new();
+        let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let ttl = Duration::from_millis(cache_ms);
+        let cached = map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&config.down_file)
+            .filter(|(ts, _, _)| ts.elapsed() < ttl)
+            .map(|(_, down, payload)| (*down, payload.clone()));
+        if let Some(hit) = cached {
+            hit
+        } else {
+            let exists = tokio::fs::try_exists(&config.down_file)
+                .await
+                .unwrap_or(false);
+            let parsed = if exists {
+                tokio::fs::read_to_string(&config.down_file)
+                    .await
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+            } else {
+                None
+            };
+            map.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                config.down_file.clone(),
+                (Instant::now(), exists, parsed.clone()),
+            );
+            (exists, parsed)
+        }
+    } else {
+        let exists = tokio::fs::try_exists(&config.down_file)
+            .await
+            .unwrap_or(false);
+        let parsed = if exists {
+            tokio::fs::read_to_string(&config.down_file)
+                .await
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+        } else {
+            None
+        };
+        (exists, parsed)
+    };
+
+    if !is_down {
         return next.run(req).await;
     }
-
-    let payload: Option<MaintenancePayload> = tokio::fs::read_to_string(&config.down_file)
-        .await
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok());
 
     if let Some(payload) = &payload {
         if let Some(secret) = &payload.secret {
             if !secret.is_empty() {
+                if req.method() == axum::http::Method::POST
+                    && req.uri().path() == "/_maintenance/bypass"
+                {
+                    let mut candidate = config
+                        .bypass_headers
+                        .iter()
+                        .find_map(|hdr| req.headers().get(hdr.as_str()))
+                        .and_then(|v| v.to_str().ok())
+                        .map(|s| s.trim().to_string());
 
-                let current_path = req.uri().path().trim_start_matches('/');
-                if syathir_core::proxy::constant_time_eq_bytes(
-                    current_path.as_bytes(),
-                    secret.as_bytes(),
-                ) {
-                    if secret
-                        .bytes()
-                        .any(|b| matches!(b, b';' | b'\r' | b'\n') || b < 0x20 || b == 0x7F)
-                    {
-                        return StatusCode::BAD_REQUEST.into_response();
+                    if candidate.is_none() {
+                        if let Ok(bytes) = axum::body::to_bytes(req.into_body(), 4096).await {
+                            if let Ok(json_val) =
+                                serde_json::from_slice::<serde_json::Value>(&bytes)
+                            {
+                                candidate = json_val
+                                    .get("secret")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.trim().to_string());
+                            } else if let Ok(text) = std::str::from_utf8(&bytes) {
+                                let trimmed = text.trim();
+                                if let Some(val) = trimmed.strip_prefix("secret=") {
+                                    candidate = Some(val.trim().to_string());
+                                } else if !trimmed.is_empty() {
+                                    candidate = Some(trimmed.to_string());
+                                }
+                            }
+                        }
                     }
-                    let secure_attr = if syathir_core::is_production_like() {
-                        "; Secure"
-                    } else {
-                        ""
-                    };
-                    let cookie_str = format!(
-                        "{}={}; Path=/; HttpOnly; SameSite=Lax{}",
-                        config.bypass_cookie_name, secret, secure_attr
-                    );
-                    return Response::builder()
-                        .status(StatusCode::FOUND)
-                        .header(header::LOCATION, "/")
-                        .header(header::SET_COOKIE, cookie_str)
-                        .body(Body::empty())
-                        .unwrap_or_else(|_| (StatusCode::FOUND, "").into_response());
+
+                    if let Some(cand) = candidate {
+                        if syathir_core::proxy::constant_time_eq_bytes(
+                            cand.as_bytes(),
+                            secret.as_bytes(),
+                        ) {
+                            if secret
+                                .bytes()
+                                .any(|b| matches!(b, b';' | b'\r' | b'\n') || b < 0x20 || b == 0x7F)
+                            {
+                                return StatusCode::BAD_REQUEST.into_response();
+                            }
+                            let secure_attr = if syathir_core::is_production_like() {
+                                "; Secure"
+                            } else {
+                                ""
+                            };
+                            let cookie_str = format!(
+                                "{}={}; Path=/; HttpOnly; SameSite=Lax{}",
+                                config.bypass_cookie_name, secret, secure_attr
+                            );
+                            return Response::builder()
+                                .status(StatusCode::FOUND)
+                                .header(header::LOCATION, "/")
+                                .header(header::SET_COOKIE, cookie_str)
+                                .body(Body::empty())
+                                .unwrap_or_else(|_| (StatusCode::FOUND, "").into_response());
+                        }
+                    }
+                    return StatusCode::FORBIDDEN.into_response();
                 }
 
-                if let Some(cookie_val) = req.headers().get(header::COOKIE).and_then(|v| v.to_str().ok()) {
+                if let Some(cookie_val) = req
+                    .headers()
+                    .get(header::COOKIE)
+                    .and_then(|v| v.to_str().ok())
+                {
                     if cookie_matches_secret(cookie_val, &config.bypass_cookie_name, secret) {
                         return next.run(req).await;
                     }
@@ -223,7 +319,9 @@ pub async fn maintenance_middleware(
             });
             builder
                 .body(Body::from(body_json.to_string()))
-                .unwrap_or_else(|_| (StatusCode::SERVICE_UNAVAILABLE, "Under Maintenance").into_response())
+                .unwrap_or_else(|_| {
+                    (StatusCode::SERVICE_UNAVAILABLE, "Under Maintenance").into_response()
+                })
         } else {
             builder = builder.header(header::CONTENT_TYPE, "text/html; charset=utf-8");
             let safe_msg = crate::security::escape_html(msg);
@@ -252,9 +350,9 @@ pub async fn maintenance_middleware(
 </html>"#,
                 safe_msg, retry_after
             );
-            builder
-                .body(Body::from(html))
-                .unwrap_or_else(|_| (StatusCode::SERVICE_UNAVAILABLE, "Under Maintenance").into_response())
+            builder.body(Body::from(html)).unwrap_or_else(|_| {
+                (StatusCode::SERVICE_UNAVAILABLE, "Under Maintenance").into_response()
+            })
         }
     } else {
         Response::builder()
@@ -313,21 +411,50 @@ mod tests {
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
-            res.headers().get(header::RETRY_AFTER).unwrap().to_str().unwrap(),
+            res.headers()
+                .get(header::RETRY_AFTER)
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "120"
         );
         let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json["message"], "Upgrading database");
 
+        // Raw URL path secret is no longer accepted by default (prevents leaking secrets into access logs / Referer)
         let req = Request::builder()
             .uri("/super-secret-bypass")
             .body(Body::empty())
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // POST /_maintenance/bypass with JSON body sets HttpOnly bypass cookie
+        let req = Request::builder()
+            .method("POST")
+            .uri("/_maintenance/bypass")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"secret":"super-secret-bypass"}"#))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::FOUND);
-        let cookie_header = res.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap();
+        let cookie_header = res
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap();
         assert!(cookie_header.contains("syathir_maintenance_bypass=super-secret-bypass"));
+
+        // X-Maintenance-Bypass header bypasses maintenance mode
+        let req = Request::builder()
+            .uri("/")
+            .header("X-Maintenance-Bypass", "super-secret-bypass")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
 
         let req = Request::builder()
             .uri("/")
@@ -339,7 +466,10 @@ mod tests {
 
         let req = Request::builder()
             .uri("/")
-            .header(header::COOKIE, "syathir_maintenance_bypass=super-secret-bypass")
+            .header(
+                header::COOKIE,
+                "syathir_maintenance_bypass=super-secret-bypass",
+            )
             .body(Body::empty())
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();

@@ -1,9 +1,9 @@
 #[cfg(feature = "database-search")]
 use async_trait::async_trait;
 #[cfg(feature = "database-search")]
-use syathir_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
-#[cfg(feature = "database-search")]
 use syathir_core::{Result, SyathirError};
+#[cfg(feature = "database-search")]
+use syathir_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 
 #[cfg(feature = "database-search")]
 use crate::search::document::SearchDocument;
@@ -27,17 +27,18 @@ pub struct DatabaseEngine {
 
 #[cfg(feature = "database-search")]
 impl DatabaseEngine {
-
     pub fn new(db: DatabaseConnection) -> Self {
         Self {
             db,
-            table_name: "search_documents".to_string(),
+            table_name: syathir_core::env_or("SEARCH_TABLE", "search_documents"),
             tenant_scope: "tenant".to_string(),
             tenant_col: "tenant_id".to_string(),
             location_scope: "location".to_string(),
             location_col: "location_id".to_string(),
             fts_language: syathir_core::env_or("SEARCH_FTS_LANGUAGE", "simple"),
-            max_candidates: 5000,
+            max_candidates: syathir_core::env_parse("SEARCH_DB_MAX_CANDIDATES", 5000u64)
+                .unwrap_or(5000)
+                .max(1),
         }
     }
 
@@ -222,8 +223,7 @@ impl SearchEngine for DatabaseEngine {
             has_extra_scopes || !query.filters.is_empty() || query.sort_field.is_some();
 
         if !needs_in_memory_refinement {
-            let count_sql =
-                format!("SELECT COUNT(*) AS total FROM {table} WHERE {where_clause}");
+            let count_sql = format!("SELECT COUNT(*) AS total FROM {table} WHERE {where_clause}");
             let count_stmt = Statement::from_sql_and_values(backend, &count_sql, values.clone());
 
             let count_res = self
@@ -344,23 +344,40 @@ impl SearchEngine for DatabaseEngine {
         if let Some(ref sort_col) = query.sort_field {
             let asc = query.sort_ascending;
             matched.sort_by(|a, b| {
+                let rank = |v: Option<&serde_json::Value>| -> u8 {
+                    match v {
+                        None => 0,
+                        Some(serde_json::Value::Null) => 1,
+                        Some(serde_json::Value::Bool(_)) => 2,
+                        Some(serde_json::Value::Number(_)) => 3,
+                        Some(serde_json::Value::String(_)) => 4,
+                        Some(serde_json::Value::Array(_)) => 5,
+                        Some(serde_json::Value::Object(_)) => 6,
+                    }
+                };
                 let val_a = a.fields.get(sort_col);
                 let val_b = b.fields.get(sort_col);
-                let cmp = match (val_a, val_b) {
-                    (
-                        Some(serde_json::Value::String(sa)),
-                        Some(serde_json::Value::String(sb)),
-                    ) => sa.cmp(sb),
-                    (
-                        Some(serde_json::Value::Number(na)),
-                        Some(serde_json::Value::Number(nb)),
-                    ) => {
-                        let f_a = na.as_f64().unwrap_or(0.0);
-                        let f_b = nb.as_f64().unwrap_or(0.0);
-                        f_a.partial_cmp(&f_b).unwrap_or(std::cmp::Ordering::Equal)
-                    }
-                    _ => a.id.cmp(&b.id),
-                };
+                let cmp = rank(val_a)
+                    .cmp(&rank(val_b))
+                    .then_with(|| match (val_a, val_b) {
+                        (Some(serde_json::Value::Bool(ba)), Some(serde_json::Value::Bool(bb))) => {
+                            ba.cmp(bb)
+                        }
+                        (
+                            Some(serde_json::Value::Number(na)),
+                            Some(serde_json::Value::Number(nb)),
+                        ) => {
+                            let f_a = na.as_f64().unwrap_or(0.0);
+                            let f_b = nb.as_f64().unwrap_or(0.0);
+                            f_a.total_cmp(&f_b)
+                        }
+                        (
+                            Some(serde_json::Value::String(sa)),
+                            Some(serde_json::Value::String(sb)),
+                        ) => sa.cmp(sb),
+                        _ => std::cmp::Ordering::Equal,
+                    })
+                    .then_with(|| a.id.cmp(&b.id));
 
                 if asc {
                     cmp
@@ -378,7 +395,12 @@ impl SearchEngine for DatabaseEngine {
             .take(query.per_page as usize)
             .collect();
 
-        Ok(RawSearchResult::new(hits, total, query.page, query.per_page))
+        Ok(RawSearchResult::new(
+            hits,
+            total,
+            query.page,
+            query.per_page,
+        ))
     }
 
     async fn index_documents(&self, index: &str, docs: &[SearchDocument]) -> Result<()> {
@@ -386,8 +408,16 @@ impl SearchEngine for DatabaseEngine {
         let (table, tenant_col, location_col) = self.validated_identifiers()?;
 
         for doc in docs {
-            let tenant_id = doc.scopes.get(&self.tenant_scope).cloned().unwrap_or_default();
-            let location_id = doc.scopes.get(&self.location_scope).cloned().unwrap_or_default();
+            let tenant_id = doc
+                .scopes
+                .get(&self.tenant_scope)
+                .cloned()
+                .unwrap_or_default();
+            let location_id = doc
+                .scopes
+                .get(&self.location_scope)
+                .cloned()
+                .unwrap_or_default();
             let scopes_json =
                 serde_json::to_string(&doc.scopes).unwrap_or_else(|_| "{}".to_string());
             let fields_json =
@@ -491,11 +521,7 @@ impl SearchEngine for DatabaseEngine {
                 Statement::from_sql_and_values(
                     backend,
                     &sql,
-                    [
-                        index.into(),
-                        id.clone().into(),
-                        tid.into(),
-                    ],
+                    [index.into(), id.clone().into(), tid.into()],
                 )
             } else {
                 Statement::from_sql_and_values(backend, &sql, [index.into(), id.clone().into()])

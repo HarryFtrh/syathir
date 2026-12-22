@@ -36,7 +36,6 @@ impl Session {
 }
 
 pub async fn run_repl(app_root: &Path, execute: Option<String>, allow_write: bool) -> Result<()> {
-
     let env_file = app_root.join(".env");
     if env_file.exists() {
         let _ = dotenvy::from_path(&env_file);
@@ -57,7 +56,9 @@ pub async fn run_repl(app_root: &Path, execute: Option<String>, allow_write: boo
 
     print_banner();
     if is_production() {
-        println!("\x1b[1;33m⚠ APP_ENV=production — write statements require confirmation.\x1b[0m\n");
+        println!(
+            "\x1b[1;33m⚠ APP_ENV=production — write statements require confirmation.\x1b[0m\n"
+        );
     }
 
     let stdin = io::stdin();
@@ -67,7 +68,6 @@ pub async fn run_repl(app_root: &Path, execute: Option<String>, allow_write: boo
 
         let mut line = String::new();
         if stdin.lock().read_line(&mut line)? == 0 {
-
             println!("\nGoodbye.");
             break;
         }
@@ -138,7 +138,13 @@ fn parse_command(input: &str) -> Command<'_> {
         "check" => Command::Check,
         "tables" => Command::Tables,
         "health" => Command::Health,
-        "audit" => Command::Audit(parts.next().and_then(|s| s.parse().ok()).unwrap_or(10).min(1000)),
+        "audit" => Command::Audit(
+            parts
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(10)
+                .min(1000),
+        ),
         "sql" => Command::Sql(input[3..].trim()),
         _ if SQL_KEYWORDS.contains(&cmd.to_ascii_uppercase().as_str()) => Command::Sql(input),
         _ => Command::Unknown(cmd),
@@ -223,7 +229,12 @@ fn inspect_schema(app_root: &Path) -> Result<()> {
             } else {
                 format!(" [{}]", attrs.join(", "))
             };
-            println!("    - {:<18} {:<16}{}", f.name, format!("{:?}", f.field_type), attr_str);
+            println!(
+                "    - {:<18} {:<16}{}",
+                f.name,
+                format!("{:?}", f.field_type),
+                attr_str
+            );
         }
         println!();
     }
@@ -393,7 +404,9 @@ fn render_cell(row: &syathir_orm::QueryResult, idx: usize) -> String {
     try_type!(chrono::NaiveDateTime);
     try_type!(chrono::DateTime<chrono::Utc>);
     if let Ok(v) = row.try_get_by_index::<Option<Vec<u8>>>(idx) {
-        return v.map(|b| format!("<{} bytes>", b.len())).unwrap_or_else(|| "NULL".into());
+        return v
+            .map(|b| format!("<{} bytes>", b.len()))
+            .unwrap_or_else(|| "NULL".into());
     }
     "<unsupported type>".into()
 }
@@ -406,7 +419,11 @@ async fn inspect_health(session: &mut Session) -> Result<()> {
             match session.db().await {
                 Ok(db) => {
                     let backend = db.conn.get_database_backend();
-                    match db.conn.execute(Statement::from_string(backend, "SELECT 1")).await {
+                    match db
+                        .conn
+                        .execute(Statement::from_string(backend, "SELECT 1"))
+                        .await
+                    {
                         Ok(_) => println!("Connection:   \x1b[1;32mHealthy (SELECT 1 ok)\x1b[0m"),
                         Err(e) => println!("Connection:   \x1b[1;31mFailed ({e})\x1b[0m"),
                     }
@@ -488,20 +505,58 @@ async fn inspect_audit_logs(session: &mut Session, limit: u64) -> Result<()> {
 }
 
 fn mask_url(url: &str) -> String {
-    let Some(scheme_end) = url.find("://").map(|i| i + 3) else {
-        return url.to_string();
+    let mut masked = if let Some(scheme_end) = url.find("://").map(|i| i + 3) {
+        let authority_end = url[scheme_end..]
+            .find(['/', '?', '#'])
+            .map(|i| scheme_end + i)
+            .unwrap_or(url.len());
+        if let Some(at) = url[scheme_end..authority_end]
+            .rfind('@')
+            .map(|i| scheme_end + i)
+        {
+            match url[scheme_end..at].find(':').map(|i| scheme_end + i) {
+                Some(colon) => format!("{}:********{}", &url[..colon], &url[at..]),
+                None => url.to_string(),
+            }
+        } else {
+            url.to_string()
+        }
+    } else {
+        url.to_string()
     };
-    let authority_end = url[scheme_end..]
-        .find(['/', '?', '#'])
-        .map(|i| scheme_end + i)
-        .unwrap_or(url.len());
-    let Some(at) = url[scheme_end..authority_end].rfind('@').map(|i| scheme_end + i) else {
-        return url.to_string();
-    };
-    match url[scheme_end..at].find(':').map(|i| scheme_end + i) {
-        Some(colon) => format!("{}:********{}", &url[..colon], &url[at..]),
-        None => url.to_string(),
+
+    if let Some(q_idx) = masked.find('?') {
+        let (base, rest) = masked.split_at(q_idx + 1);
+        let (query, frag) = match rest.find('#') {
+            Some(f_idx) => (&rest[..f_idx], &rest[f_idx..]),
+            None => (rest, ""),
+        };
+        let redacted_query: Vec<String> = query
+            .split('&')
+            .map(|pair| {
+                if let Some((k, _)) = pair.split_once('=') {
+                    if matches!(
+                        k.to_ascii_lowercase().as_str(),
+                        "password"
+                            | "pass"
+                            | "pwd"
+                            | "token"
+                            | "access_token"
+                            | "auth"
+                            | "secret"
+                            | "api_key"
+                            | "apikey"
+                    ) {
+                        return format!("{k}=********");
+                    }
+                }
+                pair.to_string()
+            })
+            .collect();
+        masked = format!("{base}{}{frag}", redacted_query.join("&"));
     }
+
+    masked
 }
 
 #[cfg(test)]
@@ -520,8 +575,27 @@ mod tests {
             "postgres://app:********@db/app"
         );
         assert_eq!(mask_url("postgres://app@db/app"), "postgres://app@db/app");
-        assert_eq!(mask_url("sqlite://data.db?mode=rwc"), "sqlite://data.db?mode=rwc");
+        assert_eq!(
+            mask_url("sqlite://data.db?mode=rwc"),
+            "sqlite://data.db?mode=rwc"
+        );
         assert_eq!(mask_url("sqlite::memory:"), "sqlite::memory:");
+    }
+
+    #[test]
+    fn mask_url_redacts_sensitive_query_params() {
+        assert_eq!(
+            mask_url("postgres://app@db:5432/app?password=s3cr3t&sslmode=require"),
+            "postgres://app@db:5432/app?password=********&sslmode=require"
+        );
+        assert_eq!(
+            mask_url("postgres://app:pw@db:5432/app?mode=rwc&password=s3cr3t&token=tok123#frag"),
+            "postgres://app:********@db:5432/app?mode=rwc&password=********&token=********#frag"
+        );
+        assert_eq!(
+            mask_url("https://api.example.com/v1?TOKEN=abc&api_key=xyz&ok=1"),
+            "https://api.example.com/v1?TOKEN=********&api_key=********&ok=1"
+        );
     }
 
     #[test]
@@ -531,8 +605,14 @@ mod tests {
         assert_eq!(parse_command("audit 999999"), Command::Audit(1000));
         assert_eq!(parse_command("sql   SELECT 1"), Command::Sql("SELECT 1"));
         assert_eq!(parse_command("sql"), Command::Sql(""));
-        assert_eq!(parse_command("select * from users"), Command::Sql("select * from users"));
-        assert_eq!(parse_command("with x as (select 1) select * from x"), Command::Sql("with x as (select 1) select * from x"));
+        assert_eq!(
+            parse_command("select * from users"),
+            Command::Sql("select * from users")
+        );
+        assert_eq!(
+            parse_command("with x as (select 1) select * from x"),
+            Command::Sql("with x as (select 1) select * from x")
+        );
         assert_eq!(parse_command("route:list"), Command::Routes);
         assert_eq!(parse_command("frobnicate"), Command::Unknown("frobnicate"));
     }
@@ -545,7 +625,9 @@ mod tests {
         assert!(!is_read_only("SELECT 1; DELETE FROM users"));
         assert!(!is_read_only("SELECT * INTO backup FROM users"));
         assert!(!is_read_only("SELECT * FROM users FOR UPDATE"));
-        assert!(!is_read_only("WITH d AS (DELETE FROM users RETURNING *) SELECT * FROM d"));
+        assert!(!is_read_only(
+            "WITH d AS (DELETE FROM users RETURNING *) SELECT * FROM d"
+        ));
         assert!(!is_read_only("PRAGMA journal_mode = DELETE"));
         assert!(!is_read_only("DELETE FROM users"));
     }

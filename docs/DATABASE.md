@@ -36,9 +36,9 @@ Inject `Db` (primary) or `ReplicatedDb` (routes `.read()` to replica and `.write
 ```rust
 use syathir::prelude::*;
 
-pub async fn list_orders(Extension(db): Extension<ReplicatedDb>) -> ApiResult<Json<Vec<Order>>> {
+pub async fn list_orders(Extension(db): Extension<ReplicatedDb>) -> ApiResult<Vec<Order>> {
     let rows = Order::query(db.read()).order_desc("id").get().await?;
-    Ok(ok(rows))
+    ok(rows)
 }
 ```
 
@@ -48,7 +48,7 @@ pub async fn list_orders(Extension(db): Extension<ReplicatedDb>) -> ApiResult<Js
 use syathir::prelude::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, Record)]
-#[syathir(table = "products")]
+#[table("products")]
 pub struct Product {
     pub id: i64,
     pub sku: String,
@@ -75,7 +75,7 @@ let page = Product::query(&db)
 - **Advanced queries**: `WhereGroup` (nested AND/OR), `with_cte` / `with_recursive_cte`, `union` / `union_all`, `with_count`, window functions (`select_window`, `select_row_number`, `select_running_sum`), `join_lateral` / `left_join_lateral`, full-text search (`where_fulltext`), JSONB (`where_json_eq`, `where_json_contains`, `where_json_has_key`), and keyset batching (`chunk_by_id`).
 - **Batch & Upsert**: `insert_many`, `insert_many_returning` / `insert_many_returning_rows`, `upsert`, `upsert_many`, and atomic single-query `update_many`.
 - **Row locking & concurrency**: `for_update()`, `for_update_skip_locked()`, `for_update_nowait()`, optimistic locking (`update_versioned` returning `409 Conflict`), per-transaction `TxOptions::lock_timeout` / `statement_timeout`, and `is_retryable_tx_error`.
-- **Transactional Outbox**: `Outbox::ensure_table`, `Outbox::enqueue(&tx, ...)`, `Outbox::claim_batch` (`FOR UPDATE SKIP LOCKED`), and `Outbox::relay_once`.
+- **Transactional Outbox**: `DatabaseOutbox::from_db(&db)`, `ensure_table()`, `record_in_tx(&tx, topic, &payload)`, `poll_and_dispatch(...)`, and `relay().run_until(...)` (requires `features = ["event", "database-queue"]`; supersedes the deprecated `syathir_orm::Outbox`).
 - **Eager loading (nested & anti N+1)**: dot-nested `Model::query(&db).with("items.product")` via `EagerSchema`, plus `preload_belongs_to`, `preload_has_many`, `preload_many_to_many`, `preload_morph_many`, `QueryProfiler`, and `NPlusOneAlert`.
 - **Soft deletes**: `SoftDeletable`, `SoftDeleteQuery`.
 - **Global & tenant scopes**: `GlobalScope`, `ScopedDb`, `ScopedTx`.
@@ -127,7 +127,7 @@ For **single-binary deployments**, embed migrations directly at compile time:
 let migrator = Migrator::from_embedded(&[
     ("0001_init.sql", include_str!("../db/migrations/0001_init.sql")),
 ]);
-migrator.run(&db).await?;
+migrator.up(&db).await?;
 ```
 
 ### 6. Transactional SQL Seeders (`SqlSeeder`)
@@ -147,7 +147,7 @@ Embed seeders for single-binary deployments:
 let seeder = SqlSeeder::from_embedded(&[
     ("0001_catalog.sql", include_str!("../db/seeders/0001_catalog.sql")),
 ]);
-seeder.run(&db).await?;
+seeder.run(&db, false).await?;
 ```
 
 > **Note:** For RBAC roles/permissions, use the typed `syathir::auth::RbacSeeder` (0 raw SQL) and for admin accounts use `syathir auth create-admin` (Argon2id hashed, zero plaintext passwords in repo). See [AUTH_AND_RBAC.md](AUTH_AND_RBAC.md).
@@ -197,9 +197,9 @@ Inject `Db` (primary) atau `ReplicatedDb` (`.read()` ke replica, `.write()` ke p
 ```rust
 use syathir::prelude::*;
 
-pub async fn list_orders(Extension(db): Extension<ReplicatedDb>) -> ApiResult<Json<Vec<Order>>> {
+pub async fn list_orders(Extension(db): Extension<ReplicatedDb>) -> ApiResult<Vec<Order>> {
     let rows = Order::query(db.read()).order_desc("id").get().await?;
-    Ok(ok(rows))
+    ok(rows)
 }
 ```
 
@@ -209,7 +209,7 @@ pub async fn list_orders(Extension(db): Extension<ReplicatedDb>) -> ApiResult<Js
 use syathir::prelude::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, Record)]
-#[syathir(table = "products")]
+#[table("products")]
 pub struct Product {
     pub id: i64,
     pub sku: String,
@@ -236,7 +236,7 @@ let page = Product::query(&db)
 - **Query lanjutan**: `WhereGroup` (AND/OR bersarang), `with_cte` / `with_recursive_cte`, `union` / `union_all`, `with_count`, window functions (`select_window`, `select_row_number`, `select_running_sum`), `join_lateral` / `left_join_lateral`, full-text search (`where_fulltext`), JSONB (`where_json_eq`, `where_json_contains`, `where_json_has_key`), dan batching (`chunk_by_id`).
 - **Batch & Upsert**: `insert_many`, `insert_many_returning` / `insert_many_returning_rows`, `upsert`, `upsert_many`, dan `update_many` (1 query atomik).
 - **Row locking & concurrency**: `for_update()`, `for_update_skip_locked()`, `for_update_nowait()`, optimistic locking (`update_versioned` → `409 Conflict`), `TxOptions::lock_timeout` / `statement_timeout`, dan `is_retryable_tx_error`.
-- **Transactional Outbox**: `Outbox::ensure_table`, `Outbox::enqueue(&tx, ...)`, `Outbox::claim_batch` (`FOR UPDATE SKIP LOCKED`), dan `Outbox::relay_once`.
+- **Transactional Outbox**: `DatabaseOutbox::from_db(&db)`, `ensure_table()`, `record_in_tx(&tx, topic, &payload)`, `poll_and_dispatch(...)`, dan `relay().run_until(...)` (membutuhkan `features = ["event", "database-queue"]`; menggantikan `syathir_orm::Outbox` yang sudah deprecated).
 - **Eager loading (nested & anti N+1)**: relasi bersarang `Model::query(&db).with("items.product")` via `EagerSchema`, plus `preload_belongs_to`, `preload_has_many`, `preload_many_to_many`, `preload_morph_many`, `QueryProfiler`, dan `NPlusOneAlert`.
 - **Soft delete**: `SoftDeletable`, `SoftDeleteQuery`.
 - **Global & tenant scope**: `GlobalScope`, `ScopedDb`, `ScopedTx`.
@@ -288,7 +288,7 @@ Untuk **deployment single-binary**, tanam migrasi langsung saat compile:
 let migrator = Migrator::from_embedded(&[
     ("0001_init.sql", include_str!("../db/migrations/0001_init.sql")),
 ]);
-migrator.run(&db).await?;
+migrator.up(&db).await?;
 ```
 
 ### 6. SQL Seeder Transaksional (`SqlSeeder`)
@@ -308,7 +308,7 @@ Tanam seeder untuk single-binary:
 let seeder = SqlSeeder::from_embedded(&[
     ("0001_catalog.sql", include_str!("../db/seeders/0001_catalog.sql")),
 ]);
-seeder.run(&db).await?;
+seeder.run(&db, false).await?;
 ```
 
 > **Catatan:** Untuk role & permission RBAC, gunakan `syathir::auth::RbacSeeder` (typed, tanpa raw SQL), dan untuk membuat akun admin gunakan `syathir auth create-admin` (hash Argon2id, tanpa password plaintext di repo). Lihat [AUTH_AND_RBAC.md](AUTH_AND_RBAC.md).

@@ -252,7 +252,13 @@ impl DatabaseOutbox {
         let sql = insert_sql(b);
         tx.exec(
             &sql,
-            syathir_orm::params![id.clone(), topic.to_string(), json, self.max_attempts, now_ms],
+            syathir_orm::params![
+                id.clone(),
+                topic.to_string(),
+                json,
+                self.max_attempts,
+                now_ms
+            ],
         )
         .await
         .map_err(|e| SyathirError::Database(e.to_string()))?;
@@ -279,7 +285,13 @@ impl DatabaseOutbox {
         self.db
             .exec(
                 &sql,
-                syathir_orm::params![id.clone(), topic.to_string(), json, self.max_attempts, now_ms],
+                syathir_orm::params![
+                    id.clone(),
+                    topic.to_string(),
+                    json,
+                    self.max_attempts,
+                    now_ms
+                ],
             )
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
@@ -349,7 +361,10 @@ impl DatabaseOutbox {
             Self::ph(b, 2),
         );
         let rows = tx
-            .query_all(&fetch_sql, syathir_orm::params![now_ms, i64::from(limit.max(1))])
+            .query_all(
+                &fetch_sql,
+                syathir_orm::params![now_ms, i64::from(limit.max(1))],
+            )
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
         let claim_sql = format!(
@@ -376,9 +391,16 @@ impl DatabaseOutbox {
 
         let base = base_backoff_ms.max(10);
         let cap = max_backoff_ms.max(base);
+        let renew_threshold_ms = self.lease_ms / 2;
+        let renew_sql = format!(
+            "UPDATE {table} SET available_at_ms = {} WHERE id = {} AND dispatched_at_ms IS NULL AND available_at_ms = {}",
+            Self::ph(b, 1),
+            Self::ph(b, 2),
+            Self::ph(b, 3),
+        );
         let mut report = OutboxDispatchReport::default();
         for row in claimed_rows {
-            let msg = OutboxMessage {
+            let mut msg = OutboxMessage {
                 id: row.str("id").unwrap_or_default(),
                 topic: row.str("topic").unwrap_or_default(),
                 payload_json: row.str("payload_json").unwrap_or_default(),
@@ -389,7 +411,56 @@ impl DatabaseOutbox {
                 last_error: row.str("last_error"),
             };
 
-            match handler(msg.clone()).await {
+            let row_now_ms = syathir_core::current_timestamp_ms();
+            let remaining_ms = lease_until_ms.saturating_sub(row_now_ms);
+            let row_lease_until_ms = if remaining_ms <= 0 {
+                tracing::warn!(
+                    id = %msg.id,
+                    topic = %msg.topic,
+                    lease_until_ms,
+                    "Outbox batch lease budget exhausted; stopping remaining rows for next poll"
+                );
+                break;
+            } else if remaining_ms <= renew_threshold_ms {
+                let renewed_until_ms = row_now_ms.saturating_add(self.lease_ms);
+                let affected = self
+                    .db
+                    .exec(
+                        &renew_sql,
+                        syathir_orm::params![renewed_until_ms, msg.id.clone(), lease_until_ms],
+                    )
+                    .await
+                    .map_err(|e| SyathirError::Database(e.to_string()))?;
+                if affected == 0 {
+                    tracing::warn!(
+                        id = %msg.id,
+                        topic = %msg.topic,
+                        lease_until_ms,
+                        "Outbox lease expired or reclaimed before row renewal"
+                    );
+                    continue;
+                }
+                renewed_until_ms
+            } else {
+                lease_until_ms
+            };
+            msg.available_at_ms = row_lease_until_ms;
+
+            let outcome: Result<()> = match crate::retry::CatchUnwindFuture(std::pin::pin!(async {
+                handler(msg.clone()).await
+            }))
+            .await
+            {
+                Ok(res) => res,
+                Err(panic_payload) => {
+                    Err(SyathirError::Internal(crate::retry::format_panic_payload(
+                        &*panic_payload,
+                        &format!("Outbox handler for topic '{}'", msg.topic),
+                    )))
+                }
+            };
+
+            match outcome {
                 Ok(()) => {
                     let done_sql = format!(
                         "UPDATE {table} SET dispatched_at_ms = {} WHERE id = {} AND available_at_ms = {}",
@@ -397,24 +468,35 @@ impl DatabaseOutbox {
                         Self::ph(b, 2),
                         Self::ph(b, 3),
                     );
-                    self.db
+                    let affected = self
+                        .db
                         .exec(
                             &done_sql,
                             syathir_orm::params![
                                 syathir_core::current_timestamp_ms(),
-                                msg.id,
-                                lease_until_ms
+                                msg.id.clone(),
+                                row_lease_until_ms
                             ],
                         )
                         .await
                         .map_err(|e| SyathirError::Database(e.to_string()))?;
-                    report.dispatched += 1;
+                    if affected == 0 {
+                        tracing::warn!(
+                            id = %msg.id,
+                            topic = %msg.topic,
+                            lease_until_ms = row_lease_until_ms,
+                            "Outbox lease expired or reclaimed before status update"
+                        );
+                    } else {
+                        report.dispatched += 1;
+                    }
                 }
                 Err(err) => {
-                    let next_attempts = msg.attempts + 1;
-                    let exp = 1i64 << (next_attempts as u32).min(10);
+                    let next_attempts = msg.attempts.saturating_add(1);
+                    let exp = 1i64 << (next_attempts.max(0) as u32).min(10);
                     let backoff_ms = base.saturating_mul(exp).min(cap);
-                    let next_avail = syathir_core::current_timestamp_ms().saturating_add(backoff_ms);
+                    let next_avail =
+                        syathir_core::current_timestamp_ms().saturating_add(backoff_ms);
                     let fail_sql = format!(
                         "UPDATE {table} SET attempts = {}, available_at_ms = {}, last_error = {} WHERE id = {} AND available_at_ms = {}",
                         Self::ph(b, 1),
@@ -423,20 +505,28 @@ impl DatabaseOutbox {
                         Self::ph(b, 4),
                         Self::ph(b, 5),
                     );
-                    self.db
+                    let affected = self
+                        .db
                         .exec(
                             &fail_sql,
                             syathir_orm::params![
                                 next_attempts,
                                 next_avail,
                                 err.to_string(),
-                                msg.id,
-                                lease_until_ms
+                                msg.id.clone(),
+                                row_lease_until_ms
                             ],
                         )
                         .await
                         .map_err(|e| SyathirError::Database(e.to_string()))?;
-                    if next_attempts >= msg.max_attempts {
+                    if affected == 0 {
+                        tracing::warn!(
+                            id = %msg.id,
+                            topic = %msg.topic,
+                            lease_until_ms = row_lease_until_ms,
+                            "Outbox lease expired or reclaimed before status update"
+                        );
+                    } else if next_attempts >= msg.max_attempts {
                         report.failed_permanently += 1;
                     } else {
                         report.retried += 1;
@@ -618,5 +708,167 @@ mod tests {
             .unwrap();
         assert_eq!(total.dispatched, 1);
         assert!(outbox.dead_letter_messages(10).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn outbox_relay_catches_handler_panic_and_marks_row_for_retry() {
+        use syathir_orm::{RowExt, SqlExt};
+
+        let db = syathir_orm::Db::memory().await.unwrap();
+        let outbox = DatabaseOutbox::from_db(&db).max_attempts(3);
+        outbox.ensure_table().await.unwrap();
+
+        let boom_id = outbox
+            .record("order.boom", &json!({ "id": 1 }))
+            .await
+            .unwrap();
+        let _ok_id = outbox
+            .record("order.ok", &json!({ "id": 2 }))
+            .await
+            .unwrap();
+
+        let seen_boom = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let tx_cell = std::sync::Arc::new(tokio::sync::Mutex::new(Some(tx)));
+        let sb = seen_boom.clone();
+        let so = seen_ok.clone();
+        let total = outbox
+            .relay()
+            .poll_interval(std::time::Duration::from_millis(15))
+            .run_until(
+                move |msg| {
+                    let tx_cell = tx_cell.clone();
+                    let sb = sb.clone();
+                    let so = so.clone();
+                    async move {
+                        if msg.topic == "order.boom" {
+                            sb.store(true, std::sync::atomic::Ordering::SeqCst);
+                            if so.load(std::sync::atomic::Ordering::SeqCst) {
+                                if let Some(done) = tx_cell.lock().await.take() {
+                                    let _ = done.send(());
+                                }
+                            }
+                            panic!("handler exploded");
+                        }
+                        so.store(true, std::sync::atomic::Ordering::SeqCst);
+                        if sb.load(std::sync::atomic::Ordering::SeqCst) {
+                            if let Some(done) = tx_cell.lock().await.take() {
+                                let _ = done.send(());
+                            }
+                        }
+                        Ok(())
+                    }
+                },
+                async {
+                    let _ = rx.await;
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(total.dispatched, 1);
+        assert_eq!(total.retried, 1);
+        assert_eq!(total.failed_permanently, 0);
+
+        let row = db
+            .query_one(
+                &format!(
+                    "SELECT attempts, last_error, dispatched_at_ms FROM {} WHERE id = $1",
+                    DEFAULT_OUTBOX_TABLE
+                ),
+                syathir_orm::params![boom_id],
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.i64("attempts"), Some(1));
+        assert!(row.i64("dispatched_at_ms").is_none());
+        let err = row.str("last_error").unwrap_or_default();
+        assert!(err.contains("panicked"), "unexpected last_error: {err}");
+    }
+
+    #[tokio::test]
+    async fn outbox_renews_row_lease_and_stops_when_budget_exhausted() {
+        use syathir_orm::{RowExt, SqlExt};
+
+        // Part 1: row 1 consumes > half the 1000ms lease, so row 2 renews its lease before running.
+        let db = syathir_orm::Db::memory().await.unwrap();
+        let outbox = DatabaseOutbox::from_db(&db).with_lease_ms(1_000);
+        outbox.ensure_table().await.unwrap();
+        let id1 = outbox.record("t.one", &json!({ "n": 1 })).await.unwrap();
+        let id2 = outbox.record("t.two", &json!({ "n": 2 })).await.unwrap();
+
+        let first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let first_c = first.clone();
+        let leases = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<(String, i64)>::new()));
+        let leases_c = leases.clone();
+        let db_c = db.clone();
+        let report = outbox
+            .poll_and_dispatch(10, move |msg| {
+                let leases = leases_c.clone();
+                let db = db_c.clone();
+                let first = first_c.clone();
+                async move {
+                    let row = db
+                        .query_one(
+                            &format!(
+                                "SELECT available_at_ms FROM {} WHERE id = $1",
+                                DEFAULT_OUTBOX_TABLE
+                            ),
+                            syathir_orm::params![msg.id.clone()],
+                        )
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    leases
+                        .lock()
+                        .await
+                        .push((msg.id.clone(), row.i64("available_at_ms").unwrap()));
+                    if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+                    } else {
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    }
+                    Ok(())
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(report.dispatched, 2);
+        let captured = leases.lock().await;
+        assert_eq!(captured.len(), 2);
+        assert!(captured.iter().any(|(id, _)| id == &id1));
+        assert!(captured.iter().any(|(id, _)| id == &id2));
+        assert!(
+            captured[1].1 > captured[0].1,
+            "expected row 2 lease {} to be renewed past initial batch lease {}",
+            captured[1].1,
+            captured[0].1
+        );
+
+        // Part 2: row 1 exhausts the full 1000ms lease, so row 2 is left for the next poll.
+        let db2 = syathir_orm::Db::memory().await.unwrap();
+        let outbox2 = DatabaseOutbox::from_db(&db2).with_lease_ms(1_000);
+        outbox2.ensure_table().await.unwrap();
+        outbox2.record("t.slow", &json!({ "n": 1 })).await.unwrap();
+        outbox2.record("t.next", &json!({ "n": 2 })).await.unwrap();
+
+        let handled = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let handled_c = handled.clone();
+        let rep2 = outbox2
+            .poll_and_dispatch(10, move |_msg| {
+                let handled = handled_c.clone();
+                async move {
+                    handled.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+                    Ok(())
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(rep2.dispatched, 1);
+        assert_eq!(outbox2.pending_count().await.unwrap(), 1);
     }
 }

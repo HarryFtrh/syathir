@@ -2,6 +2,21 @@ use std::collections::HashMap;
 
 use super::*;
 
+fn next_fencing_token(owner_id: &str) -> String {
+    let nonce = uuid::Uuid::new_v4();
+    let max_prefix = 255usize.saturating_sub(37); // ':' + 36-char UUIDv4
+    let prefix = if owner_id.len() <= max_prefix {
+        owner_id
+    } else {
+        let mut end = max_prefix;
+        while !owner_id.is_char_boundary(end) {
+            end -= 1;
+        }
+        &owner_id[..end]
+    };
+    format!("{prefix}:{nonce}")
+}
+
 #[async_trait]
 pub trait ScheduleLockDriver: Send + Sync {
     async fn acquire(&self, key: &str, ttl: Duration) -> Result<bool>;
@@ -12,6 +27,32 @@ pub trait ScheduleLockDriver: Send + Sync {
     }
 
     async fn release(&self, key: &str) -> Result<()>;
+
+    /// Acquires a lock using a fresh per-acquisition fencing token.
+    ///
+    /// Returns `Ok(Some(token))` if acquired, or `Ok(None)` if already held.
+    /// Callers must pass the returned token to [`Self::extend_with_token`] and
+    /// [`Self::release_with_token`] so an expired holder can never extend or
+    /// delete a lock later acquired by another run, even on the same driver instance.
+    async fn acquire_with_token(&self, key: &str, ttl: Duration) -> Result<Option<String>> {
+        if self.acquire(key, ttl).await? {
+            Ok(Some(String::new()))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Extends an active lock lease only if the stored owner token matches `token`.
+    async fn extend_with_token(&self, key: &str, token: &str, ttl: Duration) -> Result<bool> {
+        let _ = token;
+        self.extend(key, ttl).await
+    }
+
+    /// Releases an active lock only if the stored owner token matches `token`.
+    async fn release_with_token(&self, key: &str, token: &str) -> Result<()> {
+        let _ = token;
+        self.release(key).await
+    }
 }
 
 #[derive(Clone)]
@@ -38,11 +79,8 @@ impl InMemoryScheduleLockDriver {
         self.owner_id = owner_id.into();
         self
     }
-}
 
-#[async_trait]
-impl ScheduleLockDriver for InMemoryScheduleLockDriver {
-    async fn acquire(&self, key: &str, ttl: Duration) -> Result<bool> {
+    async fn acquire_with_owner(&self, key: &str, owner: &str, ttl: Duration) -> Result<bool> {
         let mut map = self.locks.lock().await;
         let now = Instant::now();
         map.retain(|_, (_, exp)| *exp > now);
@@ -51,26 +89,31 @@ impl ScheduleLockDriver for InMemoryScheduleLockDriver {
                 return Ok(false);
             }
         }
-        map.insert(key.to_string(), (self.owner_id.clone(), now + ttl));
+        let expires_at = now
+            .checked_add(ttl)
+            .unwrap_or_else(|| now + Duration::from_secs(315_360_000));
+        map.insert(key.to_string(), (owner.to_string(), expires_at));
         Ok(true)
     }
 
-    async fn extend(&self, key: &str, ttl: Duration) -> Result<bool> {
+    async fn extend_with_owner(&self, key: &str, owner: &str, ttl: Duration) -> Result<bool> {
         let mut map = self.locks.lock().await;
         let now = Instant::now();
-        if let Some((owner, exp)) = map.get_mut(key) {
-            if *exp > now && owner == &self.owner_id {
-                *exp = now + ttl;
+        if let Some((current_owner, exp)) = map.get_mut(key) {
+            if *exp > now && current_owner == owner {
+                *exp = now
+                    .checked_add(ttl)
+                    .unwrap_or_else(|| now + Duration::from_secs(315_360_000));
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    async fn release(&self, key: &str) -> Result<()> {
+    async fn release_with_owner(&self, key: &str, owner: &str) -> Result<()> {
         let mut map = self.locks.lock().await;
-        if let Some((owner, _)) = map.get(key) {
-            if owner == &self.owner_id {
+        if let Some((current_owner, _)) = map.get(key) {
+            if current_owner == owner {
                 map.remove(key);
             }
         }
@@ -78,10 +121,42 @@ impl ScheduleLockDriver for InMemoryScheduleLockDriver {
     }
 }
 
+#[async_trait]
+impl ScheduleLockDriver for InMemoryScheduleLockDriver {
+    async fn acquire(&self, key: &str, ttl: Duration) -> Result<bool> {
+        self.acquire_with_owner(key, &self.owner_id, ttl).await
+    }
+
+    async fn extend(&self, key: &str, ttl: Duration) -> Result<bool> {
+        self.extend_with_owner(key, &self.owner_id, ttl).await
+    }
+
+    async fn release(&self, key: &str) -> Result<()> {
+        self.release_with_owner(key, &self.owner_id).await
+    }
+
+    async fn acquire_with_token(&self, key: &str, ttl: Duration) -> Result<Option<String>> {
+        let token = next_fencing_token(&self.owner_id);
+        if self.acquire_with_owner(key, &token, ttl).await? {
+            Ok(Some(token))
+        } else {
+            Ok(None)
+        }
+    }
+
+    async fn extend_with_token(&self, key: &str, token: &str, ttl: Duration) -> Result<bool> {
+        self.extend_with_owner(key, token, ttl).await
+    }
+
+    async fn release_with_token(&self, key: &str, token: &str) -> Result<()> {
+        self.release_with_owner(key, token).await
+    }
+}
+
 #[cfg(feature = "redis-schedule")]
 #[derive(Clone)]
 pub struct RedisScheduleLockDriver {
-    conn: crate::redis_conn::SharedRedisConn,
+    conn: syathir_redis::SharedRedisConn,
     prefix: String,
     owner_id: String,
 }
@@ -90,7 +165,7 @@ pub struct RedisScheduleLockDriver {
 impl RedisScheduleLockDriver {
     pub fn new(client: redis::Client) -> Self {
         Self {
-            conn: crate::redis_conn::SharedRedisConn::new(client),
+            conn: syathir_redis::SharedRedisConn::new(client),
             prefix: "syathir:schedule:lock:".to_string(),
             owner_id: uuid::Uuid::new_v4().to_string(),
         }
@@ -111,24 +186,18 @@ impl RedisScheduleLockDriver {
         self.owner_id = owner_id.into();
         self
     }
-}
 
-#[cfg(feature = "redis-schedule")]
-#[async_trait]
-impl ScheduleLockDriver for RedisScheduleLockDriver {
-    async fn acquire(&self, key: &str, ttl: Duration) -> Result<bool> {
-        let mut conn = self
-            .conn
-            .get()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis schedule lock connection error: {e}")))?;
+    async fn acquire_with_owner(&self, key: &str, owner: &str, ttl: Duration) -> Result<bool> {
+        let mut conn = self.conn.get().await.map_err(|e| {
+            SyathirError::Internal(format!("Redis schedule lock connection error: {e}"))
+        })?;
 
         let redis_key = format!("{}{key}", self.prefix);
-        let ttl_ms = ttl.as_millis().max(1) as u64;
+        let ttl_ms = u64::try_from(ttl.as_millis().max(1)).unwrap_or(u64::MAX);
 
         let res: Option<String> = match redis::cmd("SET")
             .arg(&redis_key)
-            .arg(&self.owner_id)
+            .arg(owner)
             .arg("NX")
             .arg("PX")
             .arg(ttl_ms)
@@ -138,22 +207,22 @@ impl ScheduleLockDriver for RedisScheduleLockDriver {
             Ok(v) => v,
             Err(e) => {
                 self.conn.invalidate().await;
-                return Err(SyathirError::Internal(format!("Redis schedule lock acquire error: {e}")));
+                return Err(SyathirError::Internal(format!(
+                    "Redis schedule lock acquire error: {e}"
+                )));
             }
         };
 
         Ok(res.as_deref() == Some("OK"))
     }
 
-    async fn extend(&self, key: &str, ttl: Duration) -> Result<bool> {
-        let mut conn = self
-            .conn
-            .get()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis schedule lock connection error: {e}")))?;
+    async fn extend_with_owner(&self, key: &str, owner: &str, ttl: Duration) -> Result<bool> {
+        let mut conn = self.conn.get().await.map_err(|e| {
+            SyathirError::Internal(format!("Redis schedule lock connection error: {e}"))
+        })?;
 
         let redis_key = format!("{}{key}", self.prefix);
-        let ttl_ms = ttl.as_millis().max(1) as u64;
+        let ttl_ms = u64::try_from(ttl.as_millis().max(1)).unwrap_or(u64::MAX);
         let script = redis::Script::new(
             r#"
             if redis.call("GET", KEYS[1]) == ARGV[1] then
@@ -165,7 +234,7 @@ impl ScheduleLockDriver for RedisScheduleLockDriver {
         );
         let updated: i64 = match script
             .key(&redis_key)
-            .arg(&self.owner_id)
+            .arg(owner)
             .arg(ttl_ms)
             .invoke_async(&mut conn)
             .await
@@ -173,19 +242,19 @@ impl ScheduleLockDriver for RedisScheduleLockDriver {
             Ok(v) => v,
             Err(e) => {
                 self.conn.invalidate().await;
-                return Err(SyathirError::Internal(format!("Redis schedule lock extend error: {e}")));
+                return Err(SyathirError::Internal(format!(
+                    "Redis schedule lock extend error: {e}"
+                )));
             }
         };
 
         Ok(updated > 0)
     }
 
-    async fn release(&self, key: &str) -> Result<()> {
-        let mut conn = self
-            .conn
-            .get()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis schedule lock connection error: {e}")))?;
+    async fn release_with_owner(&self, key: &str, owner: &str) -> Result<()> {
+        let mut conn = self.conn.get().await.map_err(|e| {
+            SyathirError::Internal(format!("Redis schedule lock connection error: {e}"))
+        })?;
 
         let redis_key = format!("{}{key}", self.prefix);
 
@@ -200,15 +269,50 @@ impl ScheduleLockDriver for RedisScheduleLockDriver {
         );
         if let Err(e) = script
             .key(&redis_key)
-            .arg(&self.owner_id)
+            .arg(owner)
             .invoke_async::<i64>(&mut conn)
             .await
         {
             self.conn.invalidate().await;
-            return Err(SyathirError::Internal(format!("Redis schedule lock release error: {e}")));
+            return Err(SyathirError::Internal(format!(
+                "Redis schedule lock release error: {e}"
+            )));
         }
 
         Ok(())
+    }
+}
+
+#[cfg(feature = "redis-schedule")]
+#[async_trait]
+impl ScheduleLockDriver for RedisScheduleLockDriver {
+    async fn acquire(&self, key: &str, ttl: Duration) -> Result<bool> {
+        self.acquire_with_owner(key, &self.owner_id, ttl).await
+    }
+
+    async fn extend(&self, key: &str, ttl: Duration) -> Result<bool> {
+        self.extend_with_owner(key, &self.owner_id, ttl).await
+    }
+
+    async fn release(&self, key: &str) -> Result<()> {
+        self.release_with_owner(key, &self.owner_id).await
+    }
+
+    async fn acquire_with_token(&self, key: &str, ttl: Duration) -> Result<Option<String>> {
+        let token = next_fencing_token(&self.owner_id);
+        if self.acquire_with_owner(key, &token, ttl).await? {
+            Ok(Some(token))
+        } else {
+            Ok(None)
+        }
+    }
+
+    async fn extend_with_token(&self, key: &str, token: &str, ttl: Duration) -> Result<bool> {
+        self.extend_with_owner(key, token, ttl).await
+    }
+
+    async fn release_with_token(&self, key: &str, token: &str) -> Result<()> {
+        self.release_with_owner(key, token).await
     }
 }
 
@@ -259,17 +363,13 @@ impl DatabaseScheduleLockDriver {
             .map_err(|e| SyathirError::Database(format!("Failed to create {table} table: {e}")))?;
         Ok(())
     }
-}
-
-#[cfg(feature = "database-schedule")]
-#[async_trait]
-impl ScheduleLockDriver for DatabaseScheduleLockDriver {
-    async fn acquire(&self, key: &str, ttl: Duration) -> Result<bool> {
+    async fn acquire_with_owner(&self, key: &str, owner: &str, ttl: Duration) -> Result<bool> {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
         let now_ms = syathir_core::current_timestamp_ms();
-        let expires_at_ms = now_ms + ttl.as_millis() as i64;
+        let expires_at_ms =
+            now_ms.saturating_add(i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX));
 
         let res = match backend {
             syathir_orm::DatabaseBackend::Postgres => {
@@ -285,7 +385,7 @@ impl ScheduleLockDriver for DatabaseScheduleLockDriver {
                         &sql,
                         [
                             key.to_string().into(),
-                            self.owner_id.clone().into(),
+                            owner.to_string().into(),
                             expires_at_ms.into(),
                             now_ms.into(),
                         ],
@@ -297,7 +397,9 @@ impl ScheduleLockDriver for DatabaseScheduleLockDriver {
                             error = %e,
                             "Failed to cleanup or acquire postgres schedule lock"
                         );
-                        SyathirError::Database(format!("Failed to cleanup expired schedule lock: {e}"))
+                        SyathirError::Database(format!(
+                            "Failed to cleanup expired schedule lock: {e}"
+                        ))
                     })?
             }
             syathir_orm::DatabaseBackend::Sqlite => {
@@ -312,7 +414,7 @@ impl ScheduleLockDriver for DatabaseScheduleLockDriver {
                         &sql,
                         [
                             key.to_string().into(),
-                            self.owner_id.clone().into(),
+                            owner.to_string().into(),
                             expires_at_ms.into(),
                             now_ms.into(),
                         ],
@@ -324,11 +426,14 @@ impl ScheduleLockDriver for DatabaseScheduleLockDriver {
                             error = %e,
                             "Failed to cleanup or acquire sqlite schedule lock"
                         );
-                        SyathirError::Database(format!("Failed to cleanup expired schedule lock: {e}"))
+                        SyathirError::Database(format!(
+                            "Failed to cleanup expired schedule lock: {e}"
+                        ))
                     })?
             }
             syathir_orm::DatabaseBackend::MySql => {
-                let del_sql = format!("DELETE FROM {table} WHERE lock_key = ? AND expires_at_ms <= ?");
+                let del_sql =
+                    format!("DELETE FROM {table} WHERE lock_key = ? AND expires_at_ms <= ?");
                 self.db
                     .execute(Statement::from_sql_and_values(
                         backend,
@@ -342,7 +447,9 @@ impl ScheduleLockDriver for DatabaseScheduleLockDriver {
                             error = %e,
                             "Failed to delete expired schedule lock prior to acquire"
                         );
-                        SyathirError::Database(format!("Failed to cleanup expired schedule lock: {e}"))
+                        SyathirError::Database(format!(
+                            "Failed to cleanup expired schedule lock: {e}"
+                        ))
                     })?;
 
                 let ins_sql = format!(
@@ -354,7 +461,7 @@ impl ScheduleLockDriver for DatabaseScheduleLockDriver {
                         &ins_sql,
                         [
                             key.to_string().into(),
-                            self.owner_id.clone().into(),
+                            owner.to_string().into(),
                             expires_at_ms.into(),
                         ],
                     ))
@@ -368,13 +475,14 @@ impl ScheduleLockDriver for DatabaseScheduleLockDriver {
         Ok(res.rows_affected() > 0)
     }
 
-    async fn extend(&self, key: &str, ttl: Duration) -> Result<bool> {
+    async fn extend_with_owner(&self, key: &str, owner: &str, ttl: Duration) -> Result<bool> {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
         let now_ms = syathir_core::current_timestamp_ms();
-        let new_expires_ms = now_ms + ttl.as_millis() as i64;
+        let new_expires_ms =
+            now_ms.saturating_add(i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX));
 
         let upd_sql = if pg {
             format!(
@@ -394,7 +502,7 @@ impl ScheduleLockDriver for DatabaseScheduleLockDriver {
                 [
                     new_expires_ms.into(),
                     key.to_string().into(),
-                    self.owner_id.clone().into(),
+                    owner.to_string().into(),
                     now_ms.into(),
                 ],
             ))
@@ -404,7 +512,7 @@ impl ScheduleLockDriver for DatabaseScheduleLockDriver {
         Ok(res.rows_affected() > 0)
     }
 
-    async fn release(&self, key: &str) -> Result<()> {
+    async fn release_with_owner(&self, key: &str, owner: &str) -> Result<()> {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
@@ -420,7 +528,7 @@ impl ScheduleLockDriver for DatabaseScheduleLockDriver {
             .execute(Statement::from_sql_and_values(
                 backend,
                 &del_sql,
-                [key.to_string().into(), self.owner_id.clone().into()],
+                [key.to_string().into(), owner.to_string().into()],
             ))
             .await
             .map_err(|e| SyathirError::Database(format!("Failed to release schedule lock: {e}")))?;
@@ -429,3 +537,35 @@ impl ScheduleLockDriver for DatabaseScheduleLockDriver {
     }
 }
 
+#[cfg(feature = "database-schedule")]
+#[async_trait]
+impl ScheduleLockDriver for DatabaseScheduleLockDriver {
+    async fn acquire(&self, key: &str, ttl: Duration) -> Result<bool> {
+        self.acquire_with_owner(key, &self.owner_id, ttl).await
+    }
+
+    async fn extend(&self, key: &str, ttl: Duration) -> Result<bool> {
+        self.extend_with_owner(key, &self.owner_id, ttl).await
+    }
+
+    async fn release(&self, key: &str) -> Result<()> {
+        self.release_with_owner(key, &self.owner_id).await
+    }
+
+    async fn acquire_with_token(&self, key: &str, ttl: Duration) -> Result<Option<String>> {
+        let token = next_fencing_token(&self.owner_id);
+        if self.acquire_with_owner(key, &token, ttl).await? {
+            Ok(Some(token))
+        } else {
+            Ok(None)
+        }
+    }
+
+    async fn extend_with_token(&self, key: &str, token: &str, ttl: Duration) -> Result<bool> {
+        self.extend_with_owner(key, token, ttl).await
+    }
+
+    async fn release_with_token(&self, key: &str, token: &str) -> Result<()> {
+        self.release_with_owner(key, token).await
+    }
+}

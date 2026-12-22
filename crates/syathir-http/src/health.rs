@@ -26,7 +26,6 @@ pub enum HealthStatus {
 }
 
 impl HealthStatus {
-
     pub fn as_ietf_status(&self) -> &'static str {
         match self {
             Self::Up => "pass",
@@ -62,7 +61,6 @@ impl Default for HealthCheckRegistry {
 }
 
 impl HealthCheckRegistry {
-
     pub fn new() -> Self {
         Self {
             checks: Arc::new(RwLock::new(HashMap::new())),
@@ -80,22 +78,35 @@ impl HealthCheckRegistry {
         guard.insert(name.into(), Arc::new(check_fn));
     }
 
-    pub async fn check_database(&self, name: impl Into<String>, db_ping: impl Fn() -> Pin<Box<dyn Future<Output = std::result::Result<(), String>> + Send>> + Send + Sync + 'static) {
+    pub async fn check_database(
+        &self,
+        name: impl Into<String>,
+        db_ping: impl Fn() -> Pin<Box<dyn Future<Output = std::result::Result<(), String>> + Send>>
+            + Send
+            + Sync
+            + 'static,
+    ) {
         self.register(name, move || {
             let fut = db_ping();
-            async move {
-                fut.await.map(|_| None)
-            }
-        }).await;
+            async move { fut.await.map(|_| None) }
+        })
+        .await;
     }
 
-    pub async fn check_storage_directory(&self, name: impl Into<String>, dir_path: impl Into<std::path::PathBuf>) {
+    pub async fn check_storage_directory(
+        &self,
+        name: impl Into<String>,
+        dir_path: impl Into<std::path::PathBuf>,
+    ) {
         let path = dir_path.into();
         self.register(name, move || {
             let p = path.clone();
             async move {
                 if !tokio::fs::try_exists(&p).await.unwrap_or(false) {
-                    return Err(format!("Storage directory '{}' does not exist", p.display()));
+                    return Err(format!(
+                        "Storage directory '{}' does not exist",
+                        p.display()
+                    ));
                 }
                 match tokio::fs::metadata(&p).await {
                     Ok(m) if m.is_dir() => Ok(Some(serde_json::json!({
@@ -103,10 +114,14 @@ impl HealthCheckRegistry {
                         "is_dir": true
                     }))),
                     Ok(_) => Err(format!("Storage path '{}' is not a directory", p.display())),
-                    Err(e) => Err(format!("Storage directory '{}' inaccessible: {e}", p.display())),
+                    Err(e) => Err(format!(
+                        "Storage directory '{}' inaccessible: {e}",
+                        p.display()
+                    )),
                 }
             }
-        }).await;
+        })
+        .await;
     }
 
     pub async fn check_redis_ping<F, Fut>(&self, name: impl Into<String>, ping_fn: F)
@@ -116,10 +131,9 @@ impl HealthCheckRegistry {
     {
         self.register(name, move || {
             let fut = ping_fn();
-            async move {
-                fut.await.map(|_| None)
-            }
-        }).await;
+            async move { fut.await.map(|_| None) }
+        })
+        .await;
     }
 
     pub async fn evaluate(&self) -> HealthReport {
@@ -135,7 +149,8 @@ impl HealthCheckRegistry {
         for (name, check_fn) in checks_map {
             set.spawn(async move {
                 let start = Instant::now();
-                let result = tokio::time::timeout(Duration::from_secs(timeout_secs), check_fn()).await;
+                let result =
+                    tokio::time::timeout(Duration::from_secs(timeout_secs), check_fn()).await;
                 (name, start.elapsed().as_millis() as u64, result)
             });
         }
@@ -145,7 +160,6 @@ impl HealthCheckRegistry {
 
         while let Some(joined) = set.join_next().await {
             let Ok((name, latency_ms, result)) = joined else {
-
                 all_healthy = false;
                 continue;
             };
@@ -164,6 +178,7 @@ impl HealthCheckRegistry {
                 }
                 Ok(Err(err_msg)) => {
                     all_healthy = false;
+                    tracing::warn!(check = %name, error = %err_msg, "Health check failed");
                     components.insert(
                         name,
                         ComponentHealth {
@@ -201,6 +216,7 @@ impl HealthCheckRegistry {
             uptime_secs: self.boot_time.elapsed().as_secs(),
             checks: components,
         }
+        .redact_for_env(syathir_core::is_production_like())
     }
 }
 
@@ -214,19 +230,37 @@ pub struct HealthReport {
     pub checks: HashMap<String, ComponentHealth>,
 }
 
+impl HealthReport {
+    fn redact_for_env(mut self, production_like: bool) -> Self {
+        if !production_like {
+            return self;
+        }
+        for component in self.checks.values_mut() {
+            if component.status == HealthStatus::Up {
+                component.message = None;
+            } else if component.message.is_some() {
+                component.message = Some("Health check failed".to_string());
+            }
+            component.details = None;
+        }
+        self
+    }
+}
+
 fn default_pass_status() -> String {
     "pass".to_string()
 }
 
 impl IntoResponse for HealthReport {
     fn into_response(self) -> Response {
-        let status_code = if self.status == HealthStatus::Up {
+        let report = self.redact_for_env(syathir_core::is_production_like());
+        let status_code = if report.status == HealthStatus::Up {
             StatusCode::OK
         } else {
             StatusCode::SERVICE_UNAVAILABLE
         };
 
-        let body = serde_json::to_vec(&self).unwrap_or_default();
+        let body = serde_json::to_vec(&report).unwrap_or_default();
         Response::builder()
             .status(status_code)
             .header(
@@ -235,7 +269,7 @@ impl IntoResponse for HealthReport {
             )
             .header(header::CACHE_CONTROL, "no-cache, no-store, must-revalidate")
             .body(axum::body::Body::from(body))
-            .unwrap_or_else(|_| (status_code, Json(json!(self))).into_response())
+            .unwrap_or_else(|_| (status_code, Json(json!(report))).into_response())
     }
 }
 
@@ -313,7 +347,10 @@ mod tests {
         let start = Instant::now();
         let report = registry.evaluate().await;
 
-        assert!(start.elapsed() < Duration::from_millis(1000), "checks ran sequentially");
+        assert!(
+            start.elapsed() < Duration::from_millis(1000),
+            "checks ran sequentially"
+        );
         assert_eq!(report.checks.len(), 3);
         assert_eq!(report.status, HealthStatus::Up);
     }
@@ -343,8 +380,12 @@ mod tests {
         let registry = HealthCheckRegistry::new();
         let temp = tempfile::tempdir().unwrap();
 
-        registry.check_storage_directory("storage", temp.path()).await;
-        registry.check_redis_ping("redis", || async { Ok(()) }).await;
+        registry
+            .check_storage_directory("storage", temp.path())
+            .await;
+        registry
+            .check_redis_ping("redis", || async { Ok(()) })
+            .await;
 
         let report = registry.evaluate().await;
         assert_eq!(report.status, HealthStatus::Up);
@@ -362,11 +403,66 @@ mod tests {
 
         let registry = Arc::new(HealthCheckRegistry::new());
         registry.register("db", || async { Ok(None) }).await;
-        let ready_res = readiness_probe_handler(State(registry.clone())).await.into_response();
+        let ready_res = readiness_probe_handler(State(registry.clone()))
+            .await
+            .into_response();
         assert_eq!(ready_res.status(), StatusCode::OK);
 
-        registry.register("failing_service", || async { Err("fail".to_string()) }).await;
-        let ready_fail_res = readiness_probe_handler(State(registry)).await.into_response();
+        registry
+            .register("failing_service", || async { Err("fail".to_string()) })
+            .await;
+        let ready_fail_res = readiness_probe_handler(State(registry))
+            .await
+            .into_response();
         assert_eq!(ready_fail_res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[test]
+    fn test_health_report_redacts_errors_and_paths_in_production_like() {
+        let mut checks = HashMap::new();
+        checks.insert(
+            "db".to_string(),
+            ComponentHealth {
+                status: HealthStatus::Down,
+                latency_ms: 12,
+                message: Some("Connection refused to postgres://admin:pw@10.0.0.9:5432/app".into()),
+                details: Some(json!({ "host": "10.0.0.9" })),
+            },
+        );
+        checks.insert(
+            "storage".to_string(),
+            ComponentHealth {
+                status: HealthStatus::Up,
+                latency_ms: 2,
+                message: Some("/var/lib/secret-uploads".into()),
+                details: Some(json!({ "path": "/var/lib/secret-uploads", "is_dir": true })),
+            },
+        );
+        let report = HealthReport {
+            status: HealthStatus::Down,
+            ietf_status: "fail".to_string(),
+            uptime_secs: 42,
+            checks,
+        };
+
+        let dev = report.clone().redact_for_env(false);
+        assert!(dev.checks["db"]
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("10.0.0.9"));
+        assert!(dev.checks["storage"].details.is_some());
+
+        let prod = report.redact_for_env(true);
+        assert_eq!(
+            prod.checks["db"].message.as_deref(),
+            Some("Health check failed")
+        );
+        assert!(prod.checks["db"].details.is_none());
+        assert!(prod.checks["storage"].message.is_none());
+        assert!(prod.checks["storage"].details.is_none());
+        let serialized = serde_json::to_string(&prod).unwrap();
+        assert!(!serialized.contains("10.0.0.9"));
+        assert!(!serialized.contains("/var/lib/secret-uploads"));
     }
 }

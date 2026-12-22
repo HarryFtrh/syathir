@@ -13,29 +13,33 @@ pub type ResolverFn = Arc<dyn Fn(Option<String>) -> BoxFuture<Value> + Send + Sy
 
 #[async_trait]
 pub trait FeatureDriver: Send + Sync {
-
     async fn get(&self, feature: &str, scope: Option<&str>) -> Option<Value>;
+
+    /// Fetches a feature value while distinguishing missing entries (`Ok(None)`)
+    /// from backend driver errors (`Err(msg)`).
+    ///
+    /// Built-in Redis and Database drivers return `Err` on I/O, query, or decode
+    /// errors so [`FeatureManager`] fails closed instead of bypassing the global
+    /// kill switch or falling through to dynamic resolvers.
+    async fn try_get(&self, feature: &str, scope: Option<&str>) -> Result<Option<Value>, String> {
+        Ok(self.get(feature, scope).await)
+    }
 
     async fn set(&self, feature: &str, scope: Option<&str>, value: Value) -> Result<(), String>;
 
     async fn purge(&self, feature: &str) -> Result<(), String>;
 }
 
+type FeatureScopeMap = HashMap<Option<String>, Value>;
+
 #[derive(Default, Clone)]
 pub struct MemoryFeatureDriver {
-    store: Arc<RwLock<HashMap<String, Value>>>,
+    store: Arc<RwLock<HashMap<String, FeatureScopeMap>>>,
 }
 
 impl MemoryFeatureDriver {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    fn key(feature: &str, scope: Option<&str>) -> String {
-        match scope {
-            Some(s) => format!("{feature}::scope:{s}"),
-            None => format!("{feature}::global"),
-        }
     }
 }
 
@@ -43,21 +47,24 @@ impl MemoryFeatureDriver {
 impl FeatureDriver for MemoryFeatureDriver {
     async fn get(&self, feature: &str, scope: Option<&str>) -> Option<Value> {
         let guard = self.store.read().await;
-        let k = Self::key(feature, scope);
-        guard.get(&k).cloned()
+        guard
+            .get(feature)
+            .and_then(|scopes| scopes.get(&scope.map(ToOwned::to_owned)))
+            .cloned()
     }
 
     async fn set(&self, feature: &str, scope: Option<&str>, value: Value) -> Result<(), String> {
         let mut guard = self.store.write().await;
-        let k = Self::key(feature, scope);
-        guard.insert(k, value);
+        guard
+            .entry(feature.to_string())
+            .or_default()
+            .insert(scope.map(ToOwned::to_owned), value);
         Ok(())
     }
 
     async fn purge(&self, feature: &str) -> Result<(), String> {
         let mut guard = self.store.write().await;
-        let prefix = format!("{feature}::");
-        guard.retain(|k, _| !k.starts_with(&prefix));
+        guard.remove(feature);
         Ok(())
     }
 }
@@ -68,7 +75,7 @@ pub const DEFAULT_REDIS_FEATURE_PREFIX: &str = "syathir:features";
 #[cfg(feature = "redis-feature")]
 #[derive(Clone)]
 pub struct RedisFeatureDriver {
-    conn: crate::redis_conn::SharedRedisConn,
+    conn: syathir_redis::SharedRedisConn,
     prefix: String,
 }
 
@@ -81,7 +88,7 @@ impl RedisFeatureDriver {
 
     pub fn new(client: redis::Client) -> Self {
         Self {
-            conn: crate::redis_conn::SharedRedisConn::new(client),
+            conn: syathir_redis::SharedRedisConn::new(client),
             prefix: DEFAULT_REDIS_FEATURE_PREFIX.to_string(),
         }
     }
@@ -107,7 +114,11 @@ impl RedisFeatureDriver {
 #[async_trait]
 impl FeatureDriver for RedisFeatureDriver {
     async fn get(&self, feature: &str, scope: Option<&str>) -> Option<Value> {
-        let mut conn = self.conn.get().await.ok()?;
+        self.try_get(feature, scope).await.ok().flatten()
+    }
+
+    async fn try_get(&self, feature: &str, scope: Option<&str>) -> Result<Option<Value>, String> {
+        let mut conn = self.conn.get().await.map_err(|e| e.to_string())?;
         let raw: Option<String> = match redis::cmd("HGET")
             .arg(self.hash_key(feature))
             .arg(Self::scope_field(scope))
@@ -115,12 +126,17 @@ impl FeatureDriver for RedisFeatureDriver {
             .await
         {
             Ok(v) => v,
-            Err(_) => {
+            Err(e) => {
                 self.conn.invalidate().await;
-                return None;
+                return Err(e.to_string());
             }
         };
-        raw.and_then(|s| serde_json::from_str(&s).ok())
+        match raw {
+            Some(s) => serde_json::from_str(&s)
+                .map(Some)
+                .map_err(|e| e.to_string()),
+            None => Ok(None),
+        }
     }
 
     async fn set(&self, feature: &str, scope: Option<&str>, value: Value) -> Result<(), String> {
@@ -205,8 +221,12 @@ impl DatabaseFeatureDriver {
 #[async_trait]
 impl FeatureDriver for DatabaseFeatureDriver {
     async fn get(&self, feature: &str, scope: Option<&str>) -> Option<Value> {
+        self.try_get(feature, scope).await.ok().flatten()
+    }
+
+    async fn try_get(&self, feature: &str, scope: Option<&str>) -> Result<Option<Value>, String> {
         use syathir_orm::{ConnectionTrait, Statement};
-        let table = syathir_orm::validate_sql_ident(&self.table_name).ok()?;
+        let table = syathir_orm::validate_sql_ident(&self.table_name).map_err(|e| e.to_string())?;
         let backend = self.db.get_database_backend();
         let scope_str = match scope {
             None => "global".to_string(),
@@ -225,14 +245,20 @@ impl FeatureDriver for DatabaseFeatureDriver {
             .query_one(Statement::from_sql_and_values(
                 backend,
                 &sql,
-                [feature.to_string().into(), scope_str.to_string().into()],
+                [feature.to_string().into(), scope_str.into()],
             ))
             .await
-            .ok()?;
+            .map_err(|e| format!("Failed to read feature from database: {e}"))?;
 
-        let row = opt_row?;
-        let raw_val: String = row.try_get("", "value").ok()?;
-        serde_json::from_str(&raw_val).ok()
+        let Some(row) = opt_row else {
+            return Ok(None);
+        };
+        let raw_val: String = row
+            .try_get("", "value")
+            .map_err(|e| format!("Failed to decode feature value column: {e}"))?;
+        serde_json::from_str(&raw_val)
+            .map(Some)
+            .map_err(|e| format!("Failed to parse feature JSON value: {e}"))
     }
 
     async fn set(&self, feature: &str, scope: Option<&str>, value: Value) -> Result<(), String> {
@@ -314,7 +340,6 @@ impl Default for FeatureManager {
 }
 
 impl FeatureManager {
-
     pub fn new() -> Self {
         Self {
             driver: Arc::new(MemoryFeatureDriver::new()),
@@ -384,25 +409,60 @@ impl FeatureManager {
         match val {
             Some(Value::Bool(b)) => b,
             Some(Value::Null) | None => false,
-            Some(Value::Number(n)) => n.as_i64().map(|v| v != 0).unwrap_or(false),
+            Some(Value::Number(n)) => {
+                if let Some(i) = n.as_i64() {
+                    i != 0
+                } else if let Some(u) = n.as_u64() {
+                    u != 0
+                } else {
+                    n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan())
+                }
+            }
             Some(Value::String(s)) => !s.is_empty() && s != "false" && s != "0",
             Some(_) => true,
         }
     }
 
-    pub async fn value_for<'a>(&self, feature: &str, scope: impl Into<Option<&'a str>>) -> Option<Value> {
+    pub async fn value_for<'a>(
+        &self,
+        feature: &str,
+        scope: impl Into<Option<&'a str>>,
+    ) -> Option<Value> {
         let sc = scope.into();
 
         // Global kill-switch: explicit `deactivate(feature)` (`false` at global scope)
         // takes precedence over scoped overrides and dynamic resolvers so operators can kill a flag immediately.
-        if sc.is_some() {
-            if let Some(Value::Bool(false)) = self.driver.get(feature, None).await {
+        // Fail closed (`false`) if the driver returns an error so outages cannot bypass the kill switch.
+        let global_val = if sc.is_some() {
+            match self.driver.try_get(feature, None).await {
+                Ok(Some(Value::Bool(false))) => return Some(Value::Bool(false)),
+                Ok(val) => val,
+                Err(err) => {
+                    tracing::error!(
+                        feature = %feature,
+                        scope = ?sc,
+                        error = %err,
+                        "Feature driver error while checking global kill switch; failing closed"
+                    );
+                    return Some(Value::Bool(false));
+                }
+            }
+        } else {
+            None
+        };
+
+        match self.driver.try_get(feature, sc).await {
+            Ok(Some(stored)) => return Some(stored),
+            Ok(None) => {}
+            Err(err) => {
+                tracing::error!(
+                    feature = %feature,
+                    scope = ?sc,
+                    error = %err,
+                    "Feature driver error while reading feature flag; failing closed"
+                );
                 return Some(Value::Bool(false));
             }
-        }
-
-        if let Some(stored) = self.driver.get(feature, sc).await {
-            return Some(stored);
         }
 
         let resolver = {
@@ -416,7 +476,7 @@ impl FeatureManager {
         }
 
         if sc.is_some() {
-            return self.driver.get(feature, None).await;
+            return global_val;
         }
 
         None
@@ -434,11 +494,7 @@ impl FeatureManager {
         self.try_set_value(feature, None, json!(false)).await
     }
 
-    pub async fn try_deactivate_for(
-        &self,
-        feature: &str,
-        scope: &str,
-    ) -> syathir_core::Result<()> {
+    pub async fn try_deactivate_for(&self, feature: &str, scope: &str) -> syathir_core::Result<()> {
         self.try_set_value(feature, Some(scope), json!(false)).await
     }
 
@@ -477,7 +533,12 @@ impl FeatureManager {
         self.set_value(feature, Some(scope), json!(false)).await;
     }
 
-    pub async fn set_value<'a>(&self, feature: &str, scope: impl Into<Option<&'a str>>, value: Value) {
+    pub async fn set_value<'a>(
+        &self,
+        feature: &str,
+        scope: impl Into<Option<&'a str>>,
+        value: Value,
+    ) {
         if let Err(err) = self.try_set_value(feature, scope, value).await {
             tracing::error!(feature = %feature, error = %err, "Failed to persist feature flag value");
         }
@@ -527,11 +588,7 @@ impl FeatureFake {
         self.manager.try_deactivate(feature).await
     }
 
-    pub async fn try_deactivate_for(
-        &self,
-        feature: &str,
-        scope: &str,
-    ) -> syathir_core::Result<()> {
+    pub async fn try_deactivate_for(&self, feature: &str, scope: &str) -> syathir_core::Result<()> {
         self.manager.try_deactivate_for(feature, scope).await
     }
 
@@ -564,7 +621,12 @@ impl FeatureFake {
         self.manager.deactivate_for(feature, scope).await;
     }
 
-    pub async fn set_value<'a>(&self, feature: &str, scope: impl Into<Option<&'a str>>, value: Value) {
+    pub async fn set_value<'a>(
+        &self,
+        feature: &str,
+        scope: impl Into<Option<&'a str>>,
+        value: Value,
+    ) {
         self.manager.set_value(feature, scope, value).await;
     }
 
@@ -604,7 +666,6 @@ impl FeatureFake {
 pub struct Feature;
 
 impl Feature {
-
     pub fn manager() -> FeatureManager {
         FeatureManager::new()
     }
@@ -735,5 +796,86 @@ mod tests {
         let mgr = FeatureManager::database(db);
         assert!(mgr.try_activate("missing_table").await.is_err());
         assert!(mgr.try_purge("missing_table").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_driver_error_fails_closed_for_kill_switch_and_resolver() {
+        struct FailingFeatureDriver;
+        #[async_trait]
+        impl FeatureDriver for FailingFeatureDriver {
+            async fn get(&self, _feature: &str, _scope: Option<&str>) -> Option<Value> {
+                None
+            }
+            async fn try_get(
+                &self,
+                _feature: &str,
+                _scope: Option<&str>,
+            ) -> Result<Option<Value>, String> {
+                Err("backend unavailable".into())
+            }
+            async fn set(
+                &self,
+                _feature: &str,
+                _scope: Option<&str>,
+                _value: Value,
+            ) -> Result<(), String> {
+                Err("backend unavailable".into())
+            }
+            async fn purge(&self, _feature: &str) -> Result<(), String> {
+                Err("backend unavailable".into())
+            }
+        }
+
+        let mgr = FeatureManager::with_driver(Arc::new(FailingFeatureDriver));
+        mgr.define("guarded", |_scope| async { json!(true) }).await;
+
+        assert!(!mgr.active("guarded").await);
+        assert!(!mgr.active_for("guarded", "tenant_a").await);
+        assert_eq!(
+            mgr.value_for("guarded", "tenant_a").await,
+            Some(Value::Bool(false))
+        );
+    }
+
+    #[cfg(feature = "database-feature")]
+    #[tokio::test]
+    async fn test_database_feature_error_fails_closed_against_resolver() {
+        let db = syathir_orm::Db::memory().await.unwrap().conn;
+        let mgr = FeatureManager::database(db);
+        mgr.define("guarded", |_scope| async { json!(true) }).await;
+        assert!(!mgr.active("guarded").await);
+        assert!(!mgr.active_for("guarded", "tenant_a").await);
+    }
+
+    #[tokio::test]
+    async fn test_feature_float_and_u64_truthiness() {
+        let mgr = FeatureManager::new();
+        mgr.set_value("f_zero", None, json!(0.0)).await;
+        mgr.set_value("f_neg_zero", None, json!(-0.0)).await;
+        mgr.set_value("f_pos", None, json!(0.5)).await;
+        mgr.set_value("f_neg", None, json!(-0.25)).await;
+        mgr.set_value("u_max", None, json!(u64::MAX)).await;
+
+        assert!(!mgr.active("f_zero").await);
+        assert!(!mgr.active("f_neg_zero").await);
+        assert!(mgr.active("f_pos").await);
+        assert!(mgr.active("f_neg").await);
+        assert!(mgr.active("u_max").await);
+    }
+
+    #[tokio::test]
+    async fn test_purge_does_not_delete_prefix_sibling_features() {
+        let mgr = FeatureManager::new();
+        mgr.activate("billing").await;
+        mgr.activate_for("billing", "t1").await;
+        mgr.activate("billing::v2").await;
+        mgr.activate_for("billing::v2", "t1").await;
+
+        mgr.purge("billing").await;
+
+        assert!(!mgr.active("billing").await);
+        assert!(!mgr.active_for("billing", "t1").await);
+        assert!(mgr.active("billing::v2").await);
+        assert!(mgr.active_for("billing::v2", "t1").await);
     }
 }

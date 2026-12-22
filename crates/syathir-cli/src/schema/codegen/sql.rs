@@ -283,7 +283,10 @@ pub(super) fn build_create_table_ddl(
         }
     }
     if is_composite {
-        elements.push(format!("    PRIMARY KEY ({})", model.primary_keys.join(", ")));
+        elements.push(format!(
+            "    PRIMARY KEY ({})",
+            model.primary_keys.join(", ")
+        ));
     }
     for u_cols in &model.composite_uniques {
         elements.push(format!("    UNIQUE ({})", u_cols.join(", ")));
@@ -291,7 +294,10 @@ pub(super) fn build_create_table_ddl(
     if dialect.name() == "mysql" {
         for field in &model.fields {
             if field.is_indexed {
-                elements.push(format!("    INDEX idx_{table_name}_{} ({})", field.name, field.name));
+                elements.push(format!(
+                    "    INDEX idx_{table_name}_{} ({})",
+                    field.name, field.name
+                ));
             }
         }
         for idx_cols in &model.composite_indexes {
@@ -300,7 +306,10 @@ pub(super) fn build_create_table_ddl(
         }
     }
     let ine = if if_not_exists { "IF NOT EXISTS " } else { "" };
-    format!("CREATE TABLE {ine}{table_name} (\n{}\n);", elements.join(",\n"))
+    format!(
+        "CREATE TABLE {ine}{table_name} (\n{}\n);",
+        elements.join(",\n")
+    )
 }
 
 pub(super) fn build_m2m_pivot_ddls(
@@ -324,26 +333,85 @@ pub(super) fn build_m2m_pivot_ddls(
             let source_col = format!("{}_id", super::rust::to_snake(&model.name));
             let target_col = format!("{}_id", super::rust::to_snake(&m2m.target_model));
             let target_table = to_snake_plural(&m2m.target_model);
-            let (target_pk, target_sql_ty) = all_models
-                .iter()
-                .find(|m| m.name == m2m.target_model)
+            let target_model = all_models.iter().find(|m| m.name == m2m.target_model);
+            let (target_pk, target_sql_ty) = target_model
                 .map(|tm| resolve_pk_col_and_sql_type(tm, dialect))
                 .unwrap_or_else(|| ("id".to_string(), default_id_ty.clone()));
-            let ddl = format!(
-                "CREATE TABLE IF NOT EXISTS {pivot_name} (\n\
-                    {source_col} {source_sql_ty} NOT NULL,\n\
-                    {target_col} {target_sql_ty} NOT NULL,\n\
-                    PRIMARY KEY ({source_col}, {target_col}),\n\
-                    FOREIGN KEY ({source_col}) REFERENCES {table_name}({source_pk}) ON DELETE CASCADE,\n\
-                    FOREIGN KEY ({target_col}) REFERENCES {target_table}({target_pk}) ON DELETE CASCADE\n\
-                );"
-            );
+
+            let is_tenant =
+                model.is_tenant_scoped || target_model.is_some_and(|tm| tm.is_tenant_scoped);
+            let tenant_spec = if is_tenant {
+                let tenant_field = model
+                    .fields
+                    .iter()
+                    .find(|f| matches!(f.name.as_str(), "tenant_id" | "org_id" | "account_id"))
+                    .or_else(|| {
+                        target_model.and_then(|tm| {
+                            tm.fields.iter().find(|f| {
+                                matches!(f.name.as_str(), "tenant_id" | "org_id" | "account_id")
+                            })
+                        })
+                    });
+                if let Some(tf) = tenant_field {
+                    Some((
+                        tf.name.as_str(),
+                        dialect.sql_type(&tf.field_type),
+                        rls_cast_for_type(&tf.field_type),
+                    ))
+                } else {
+                    Some(("tenant_id", default_id_ty.clone(), "::bigint"))
+                }
+            } else {
+                None
+            };
+
+            let mut ddl = if let Some((tenant_col, tenant_sql_ty, _)) = &tenant_spec {
+                format!(
+                    "CREATE TABLE IF NOT EXISTS {pivot_name} (\n\
+                        {tenant_col} {tenant_sql_ty} NOT NULL,\n\
+                        {source_col} {source_sql_ty} NOT NULL,\n\
+                        {target_col} {target_sql_ty} NOT NULL,\n\
+                        PRIMARY KEY ({tenant_col}, {source_col}, {target_col}),\n\
+                        FOREIGN KEY ({source_col}) REFERENCES {table_name}({source_pk}) ON DELETE CASCADE,\n\
+                        FOREIGN KEY ({target_col}) REFERENCES {target_table}({target_pk}) ON DELETE CASCADE\n\
+                    );"
+                )
+            } else {
+                format!(
+                    "CREATE TABLE IF NOT EXISTS {pivot_name} (\n\
+                        {source_col} {source_sql_ty} NOT NULL,\n\
+                        {target_col} {target_sql_ty} NOT NULL,\n\
+                        PRIMARY KEY ({source_col}, {target_col}),\n\
+                        FOREIGN KEY ({source_col}) REFERENCES {table_name}({source_pk}) ON DELETE CASCADE,\n\
+                        FOREIGN KEY ({target_col}) REFERENCES {target_table}({target_pk}) ON DELETE CASCADE\n\
+                    );"
+                )
+            };
+
+            if let (Some((tenant_col, _, tenant_cast)), "postgres") = (&tenant_spec, dialect.name())
+            {
+                let policy_expr = format!(
+                    "{tenant_col} = NULLIF(current_setting('app.current_{tenant_col}', true), ''){tenant_cast}"
+                );
+                ddl.push_str(&format!(
+                    "\n\n-- Fail-Closed PostgreSQL Row Level Security (RLS)\n\
+                    ALTER TABLE {pivot_name} ENABLE ROW LEVEL SECURITY;\n\
+                    ALTER TABLE {pivot_name} FORCE ROW LEVEL SECURITY;\n\
+                    CREATE POLICY {pivot_name}_tenant_isolation_policy ON {pivot_name}\n\
+                        FOR ALL USING ({policy_expr})\n\
+                        WITH CHECK ({policy_expr});"
+                ));
+            }
             (pivot_name, ddl)
         })
         .collect()
 }
 
-pub(super) fn build_rls_ddl(model: &Model, dialect: &dyn SqlDialect, with_comment: bool) -> Option<String> {
+pub(super) fn build_rls_ddl(
+    model: &Model,
+    dialect: &dyn SqlDialect,
+    with_comment: bool,
+) -> Option<String> {
     if !model.is_scoped() || dialect.name() != "postgres" {
         return None;
     }
@@ -523,12 +591,11 @@ pub fn generate_column_def_with_composite(
     let mut def = format!("{name} ");
 
     match &field.field_type {
-        ResolvedType::Id => def.push_str(
-            dialect
-                .id_column(name, false, false)
-                .replace(name, "")
-                .trim(),
-        ),
+        ResolvedType::Id => {
+            let col_ddl = dialect.id_column(name, false, false);
+            let ty = col_ddl.strip_prefix(name).unwrap_or(&col_ddl).trim();
+            def.push_str(ty);
+        }
         ResolvedType::String(len) => def.push_str(&dialect.string_type(*len)),
         ResolvedType::Text => def.push_str(dialect.text_type()),
         ResolvedType::Int => def.push_str(dialect.int_type()),

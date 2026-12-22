@@ -70,6 +70,20 @@ impl Db {
     }
 }
 
+/// Converts a scope string into a SQL parameter value, preserving leading-zero
+/// identifiers (e.g. `"00123"`) as strings instead of coercing them to integers.
+pub(crate) fn parse_scope_value(v: &str) -> crate::Value {
+    let v = v.trim();
+    let is_canonical_int =
+        v == "0" || (!v.starts_with('0') && !v.starts_with("-0") && !v.starts_with('+'));
+    if is_canonical_int {
+        if let Ok(n) = v.parse::<i64>() {
+            return n.into();
+        }
+    }
+    v.to_string().into()
+}
+
 impl ScopedDb {
     pub fn backend(&self) -> Backend {
         match self.conn.get_database_backend() {
@@ -94,11 +108,7 @@ impl ScopedDb {
             } else {
                 format!("{k}_id")
             };
-            let val: crate::Value = if let Ok(n) = v.parse::<i64>() {
-                n.into()
-            } else {
-                v.clone().into()
-            };
+            let val = parse_scope_value(v);
             qb = qb.with_global_scope(crate::GlobalScope::eq_locked(col, val));
         }
         qb
@@ -122,6 +132,8 @@ impl ScopedDb {
 
         if self.backend() == Backend::Postgres {
             apply_postgres_rls_scopes(&txn, &self.scopes).await?;
+        } else {
+            crate::db::warn_rls_unsupported_once(self.backend());
         }
 
         let scoped_tx = ScopedTx {
@@ -161,11 +173,7 @@ impl ScopedTx {
             } else {
                 format!("{k}_id")
             };
-            let val: crate::Value = if let Ok(n) = v.parse::<i64>() {
-                n.into()
-            } else {
-                v.clone().into()
-            };
+            let val = parse_scope_value(v);
             qb = qb.with_global_scope(crate::GlobalScope::eq_locked(col, val));
         }
         qb
@@ -194,5 +202,37 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ScopedDb {
                 "Invalid or empty tenant/isolation scope for ScopedDb",
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_scope_value_preserves_leading_zeros() {
+        assert_eq!(
+            parse_scope_value("00123"),
+            crate::Value::String(Some(Box::new("00123".to_string())))
+        );
+        assert_eq!(
+            parse_scope_value(" 00123 "),
+            crate::Value::String(Some(Box::new("00123".to_string())))
+        );
+        assert_eq!(
+            parse_scope_value("+123"),
+            crate::Value::String(Some(Box::new("+123".to_string())))
+        );
+        assert_eq!(
+            parse_scope_value("-0"),
+            crate::Value::String(Some(Box::new("-0".to_string())))
+        );
+        assert_eq!(parse_scope_value("0"), crate::Value::BigInt(Some(0)));
+        assert_eq!(parse_scope_value("123"), crate::Value::BigInt(Some(123)));
+        assert_eq!(parse_scope_value("-42"), crate::Value::BigInt(Some(-42)));
+        assert_eq!(
+            parse_scope_value("tenant-abc"),
+            crate::Value::String(Some(Box::new("tenant-abc".to_string())))
+        );
     }
 }

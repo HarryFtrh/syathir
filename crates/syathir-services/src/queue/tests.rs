@@ -1,11 +1,11 @@
 #[cfg(test)]
+pub use super::*;
+#[cfg(test)]
 use async_trait::async_trait;
 #[cfg(test)]
 use std::sync::Arc;
 #[cfg(test)]
 use syathir_core::{Result, SyathirError};
-#[cfg(test)]
-pub use super::*;
 
 #[cfg(test)]
 mod memory_queue_tests {
@@ -180,14 +180,16 @@ mod memory_queue_tests {
         assert_eq!(decoded.available_at_ms, payload.available_at_ms);
         assert_eq!(decoded.base_backoff_ms, 250);
         assert_eq!(decoded.leased_at_ms, Some(1700000100));
-        assert_eq!(decoded.traceparent, Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".into()));
+        assert_eq!(
+            decoded.traceparent,
+            Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".into())
+        );
         assert_eq!(decoded.baggage, Some("userId=alice".into()));
     }
 
     #[cfg(feature = "redis-queue")]
     #[test]
     fn test_redis_queue_builder_and_validation() {
-
         let queue = RedisQueue::connect("redis://127.0.0.1:6379").unwrap();
         assert_eq!(queue.queue_name(), "default");
 
@@ -201,7 +203,6 @@ mod memory_queue_tests {
     #[cfg(feature = "redis-queue")]
     #[tokio::test]
     async fn test_redis_queue_unreachable_server_graceful_error() {
-
         let queue = RedisQueue::connect("redis://127.0.0.1:16379").unwrap();
 
         let push_res = queue.push_payload("test_job", "{}", 3).await;
@@ -245,7 +246,8 @@ mod memory_queue_tests {
             .await
             .unwrap();
 
-        let worker = Worker::new(queue.clone()).with_sleep_interval(std::time::Duration::from_millis(10));
+        let worker =
+            Worker::new(queue.clone()).with_sleep_interval(std::time::Duration::from_millis(10));
         assert!(worker.process_next().await.unwrap());
         assert_eq!(hits.load(Ordering::SeqCst), 1);
 
@@ -272,14 +274,23 @@ mod memory_queue_tests {
             }
         }
 
-        queue.push(Box::new(UniqueInvoiceJob { invoice_id: 42 })).await.unwrap();
+        queue
+            .push(Box::new(UniqueInvoiceJob { invoice_id: 42 }))
+            .await
+            .unwrap();
         assert_eq!(queue.len().await, 1);
         assert!(queue.is_unique_locked("invoice:42").await);
 
-        queue.push(Box::new(UniqueInvoiceJob { invoice_id: 42 })).await.unwrap();
+        queue
+            .push(Box::new(UniqueInvoiceJob { invoice_id: 42 }))
+            .await
+            .unwrap();
         assert_eq!(queue.len().await, 1);
 
-        queue.push(Box::new(UniqueInvoiceJob { invoice_id: 99 })).await.unwrap();
+        queue
+            .push(Box::new(UniqueInvoiceJob { invoice_id: 99 }))
+            .await
+            .unwrap();
         assert_eq!(queue.len().await, 2);
 
         let job = queue.pop().await.unwrap().unwrap();
@@ -287,7 +298,10 @@ mod memory_queue_tests {
         queue.ack(job_id).await.unwrap();
         assert!(!queue.is_unique_locked("invoice:42").await);
 
-        queue.push(Box::new(UniqueInvoiceJob { invoice_id: 42 })).await.unwrap();
+        queue
+            .push(Box::new(UniqueInvoiceJob { invoice_id: 42 }))
+            .await
+            .unwrap();
         assert_eq!(queue.len().await, 2);
     }
 
@@ -374,7 +388,10 @@ mod database_queue_tests {
     async fn push_in_tx_commit_persists_job() {
         let queue = sqlite_queue().await;
         let tx = queue.db.begin().await.unwrap();
-        queue.push_in_tx(&tx, Box::new(EmailJob("a@x.io"))).await.unwrap();
+        queue
+            .push_in_tx(&tx, Box::new(EmailJob("a@x.io")))
+            .await
+            .unwrap();
         tx.commit().await.unwrap();
 
         assert_eq!(queue.count().await.unwrap(), 1);
@@ -387,7 +404,10 @@ mod database_queue_tests {
     async fn push_in_tx_rollback_discards_job() {
         let queue = sqlite_queue().await;
         let tx = queue.db.begin().await.unwrap();
-        queue.push_in_tx(&tx, Box::new(EmailJob("lost@x.io"))).await.unwrap();
+        queue
+            .push_in_tx(&tx, Box::new(EmailJob("lost@x.io")))
+            .await
+            .unwrap();
         tx.rollback().await.unwrap();
 
         assert_eq!(queue.count().await.unwrap(), 0);
@@ -402,7 +422,11 @@ mod database_queue_tests {
         }
         for i in 0..20 {
             let job = queue.pop_payload().await.unwrap().unwrap();
-            assert_eq!(job.payload, i.to_string(), "dequeue order must match enqueue order");
+            assert_eq!(
+                job.payload,
+                i.to_string(),
+                "dequeue order must match enqueue order"
+            );
         }
         assert!(queue.pop_payload().await.unwrap().is_none());
     }
@@ -436,10 +460,7 @@ mod database_queue_tests {
         assert_eq!(failed[0].job_name, "invoice_sync");
         assert_eq!(failed[0].attempts, 2);
         assert_eq!(failed[0].error, "permanent upstream 500");
-        assert_eq!(
-            failed[0].payload.as_deref(),
-            Some(r#"{"invoice_id":42}"#)
-        );
+        assert_eq!(failed[0].payload.as_deref(), Some(r#"{"invoice_id":42}"#));
 
         assert!(queue.retry_failed(&job2.id).await.unwrap());
         assert_eq!(queue.failed_jobs(10).await.unwrap().len(), 0);
@@ -509,8 +530,8 @@ mod database_queue_tests {
         let queue = Arc::new(MemoryQueue::new());
         queue.push(Box::new(HangingJob)).await.unwrap();
 
-        let worker = Worker::new(queue.clone())
-            .with_job_timeout(std::time::Duration::from_millis(50));
+        let worker =
+            Worker::new(queue.clone()).with_job_timeout(std::time::Duration::from_millis(50));
 
         let res = worker.process_next().await;
         assert!(res.is_err());
@@ -579,7 +600,10 @@ mod database_queue_tests {
 
         let queue = Arc::new(MemoryQueue::new());
 
-        queue.push(Box::new(DelayedJob { delay_ms: 150 })).await.unwrap();
+        queue
+            .push(Box::new(DelayedJob { delay_ms: 150 }))
+            .await
+            .unwrap();
 
         assert!(queue.pop().await.unwrap().is_none());
         assert_eq!(queue.drain(1).await.unwrap(), 0);
@@ -621,10 +645,7 @@ mod database_queue_tests {
                 "ValidationFailJob"
             }
             fn retry_policy(&self) -> Option<RetryPolicy> {
-                Some(
-                    RetryPolicy::fixed(5, 50)
-                        .with_condition(RetryCondition::TransientOnly),
-                )
+                Some(RetryPolicy::fixed(5, 50).with_condition(RetryCondition::TransientOnly))
             }
         }
         queue.push(Box::new(BadValidationJob)).await.unwrap();
@@ -644,9 +665,11 @@ mod database_queue_tests {
             .iter()
             .any(|e| matches!(e.kind, AlertKind::WorkerJobDeadLettered)));
 
-        assert!(Queue::retry_failed(&*queue, &failed_via_trait[0].metadata.job_id)
-            .await
-            .unwrap());
+        assert!(
+            Queue::retry_failed(&*queue, &failed_via_trait[0].metadata.job_id)
+                .await
+                .unwrap()
+        );
         Queue::clear_failed(&*queue).await.unwrap();
         assert!(Queue::list_failed(&*queue).await.unwrap().is_empty());
 
@@ -698,8 +721,14 @@ mod database_queue_tests {
             }
         }
 
-        queue.push(Box::new(UniqueReportJob("inv-42".into()))).await.unwrap();
-        queue.push(Box::new(UniqueReportJob("inv-42".into()))).await.unwrap();
+        queue
+            .push(Box::new(UniqueReportJob("inv-42".into())))
+            .await
+            .unwrap();
+        queue
+            .push(Box::new(UniqueReportJob("inv-42".into())))
+            .await
+            .unwrap();
         assert_eq!(queue.count().await.unwrap(), 1);
 
         let popped = queue.pop().await.unwrap().unwrap();
@@ -707,7 +736,10 @@ mod database_queue_tests {
         assert_eq!(queue.count().await.unwrap(), 0);
 
         // Once acknowledged, the same unique_id can be enqueued again.
-        queue.push(Box::new(UniqueReportJob("inv-42".into()))).await.unwrap();
+        queue
+            .push(Box::new(UniqueReportJob("inv-42".into())))
+            .await
+            .unwrap();
         assert_eq!(queue.count().await.unwrap(), 1);
     }
 }

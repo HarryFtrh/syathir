@@ -8,6 +8,7 @@ pub struct S3Config {
     pub endpoint: Option<String>,
     pub access_key: String,
     pub secret_key: String,
+    pub session_token: Option<String>,
     pub path_style: bool,
 }
 
@@ -19,6 +20,10 @@ impl std::fmt::Debug for S3Config {
             .field("endpoint", &self.endpoint)
             .field("access_key", &"[REDACTED]")
             .field("secret_key", &"[REDACTED]")
+            .field(
+                "session_token",
+                &self.session_token.as_ref().map(|_| "[REDACTED]"),
+            )
             .field("path_style", &self.path_style)
             .finish()
     }
@@ -37,12 +42,77 @@ impl S3Config {
             endpoint: None,
             access_key: access_key.into(),
             secret_key: secret_key.into(),
+            session_token: None,
             path_style: false,
         }
     }
 
+    pub fn from_env() -> Option<Self> {
+        let bucket = std::env::var("S3_BUCKET")
+            .or_else(|_| std::env::var("AWS_BUCKET"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())?;
+        let access_key = std::env::var("S3_ACCESS_KEY_ID")
+            .or_else(|_| std::env::var("AWS_ACCESS_KEY_ID"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())?;
+        let secret_key = std::env::var("S3_SECRET_ACCESS_KEY")
+            .or_else(|_| std::env::var("AWS_SECRET_ACCESS_KEY"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())?;
+        let region = std::env::var("S3_REGION")
+            .or_else(|_| std::env::var("AWS_DEFAULT_REGION"))
+            .or_else(|_| std::env::var("AWS_REGION"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "us-east-1".to_string());
+
+        let mut cfg = Self::new(bucket, region, access_key, secret_key);
+
+        if let Some(ep) = std::env::var("S3_ENDPOINT")
+            .or_else(|_| std::env::var("AWS_ENDPOINT_URL"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            cfg = cfg.endpoint(ep);
+        }
+
+        if let Some(token) = std::env::var("S3_SESSION_TOKEN")
+            .or_else(|_| std::env::var("AWS_SESSION_TOKEN"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            cfg = cfg.with_session_token(token);
+        }
+
+        let path_style = std::env::var("S3_PATH_STYLE")
+            .or_else(|_| std::env::var("AWS_USE_PATH_STYLE_ENDPOINT"))
+            .ok()
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
+        cfg.path_style = path_style;
+
+        Some(cfg)
+    }
+
     pub fn endpoint(mut self, endpoint: impl Into<String>) -> Self {
         self.endpoint = Some(endpoint.into());
+        self
+    }
+
+    pub fn with_session_token(mut self, token: impl Into<String>) -> Self {
+        let trimmed = token.into().trim().to_string();
+        self.session_token = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
         self
     }
 
@@ -62,16 +132,28 @@ pub struct S3Driver {
 }
 
 #[cfg(feature = "s3")]
+fn validate_s3_identifier(value: &str, label: &str) -> Result<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(SyathirError::Config(format!("S3 {label} cannot be empty")));
+    }
+    if trimmed.contains("..")
+        || trimmed
+            .chars()
+            .any(|c| matches!(c, '/' | '?' | '#' | '\\') || c.is_whitespace() || c.is_control())
+    {
+        return Err(SyathirError::Config(format!(
+            "Invalid S3 {label} '{trimmed}': must not contain '/', '?', '#', whitespace, or '..'"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+#[cfg(feature = "s3")]
 impl S3Driver {
     pub fn new(config: S3Config) -> Result<Self> {
-        let bucket = config.bucket.trim();
-        if bucket.is_empty() {
-            return Err(SyathirError::Config("S3 bucket name cannot be empty".into()));
-        }
-        let region = config.region.trim();
-        if region.is_empty() {
-            return Err(SyathirError::Config("S3 region cannot be empty".into()));
-        }
+        let _bucket = validate_s3_identifier(&config.bucket, "bucket name")?;
+        let _region = validate_s3_identifier(&config.region, "region")?;
         if config.access_key.trim().is_empty() || config.secret_key.trim().is_empty() {
             return Err(SyathirError::Config(
                 "S3 access_key and secret_key must be non-empty".into(),
@@ -80,9 +162,16 @@ impl S3Driver {
 
         let (scheme, host, base_path) = resolve_s3_endpoint(&config)?;
 
+        let connect_timeout_secs = syathir_core::env_parse("S3_CONNECT_TIMEOUT_SECS", 10u64)
+            .unwrap_or(10)
+            .max(1);
+        let timeout_secs = syathir_core::env_parse("S3_TIMEOUT_SECS", 120u64)
+            .unwrap_or(120)
+            .max(1);
         let mut builder = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .timeout(std::time::Duration::from_secs(120));
+            .connect_timeout(std::time::Duration::from_secs(connect_timeout_secs))
+            .timeout(std::time::Duration::from_secs(timeout_secs))
+            .redirect(reqwest::redirect::Policy::none());
 
         if is_loopback_host(&host) {
             builder = builder.no_proxy();
@@ -131,6 +220,32 @@ impl S3Driver {
         uri
     }
 
+    fn active_session_token(&self) -> Option<&str> {
+        self.config
+            .session_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    fn apply_auth_headers(
+        &self,
+        req: reqwest::RequestBuilder,
+        amz_date: &str,
+        content_sha: &str,
+        auth: &str,
+    ) -> reqwest::RequestBuilder {
+        let req = req
+            .header("x-amz-date", amz_date)
+            .header("x-amz-content-sha256", content_sha)
+            .header("authorization", auth);
+        if let Some(token) = self.active_session_token() {
+            req.header("x-amz-security-token", token)
+        } else {
+            req
+        }
+    }
+
     fn sign_request(
         &self,
         method: &str,
@@ -143,11 +258,23 @@ impl S3Driver {
         let date_stamp = now.format("%Y%m%d").to_string();
         let canonical_query = build_canonical_query(query_params);
 
-        let canonical_headers = format!(
-            "host:{}\nx-amz-content-sha256:{}\nx-amz-date:{}\n",
-            self.host, payload_hash, amz_date
-        );
-        let signed_headers = "host;x-amz-content-sha256;x-amz-date";
+        let (canonical_headers, signed_headers) = if let Some(token) = self.active_session_token() {
+            (
+                format!(
+                    "host:{}\nx-amz-content-sha256:{}\nx-amz-date:{}\nx-amz-security-token:{}\n",
+                    self.host, payload_hash, amz_date, token
+                ),
+                "host;x-amz-content-sha256;x-amz-date;x-amz-security-token",
+            )
+        } else {
+            (
+                format!(
+                    "host:{}\nx-amz-content-sha256:{}\nx-amz-date:{}\n",
+                    self.host, payload_hash, amz_date
+                ),
+                "host;x-amz-content-sha256;x-amz-date",
+            )
+        };
 
         let canonical_request = format!(
             "{method}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
@@ -158,7 +285,8 @@ impl S3Driver {
             sha256_hex(canonical_request.as_bytes())
         );
 
-        let signing_key = derive_signing_key(&self.config.secret_key, &date_stamp, &self.config.region)?;
+        let signing_key =
+            derive_signing_key(&self.config.secret_key, &date_stamp, &self.config.region)?;
         let signature = hex::encode(hmac_sha256(&signing_key, string_to_sign.as_bytes())?);
 
         let authorization = format!(
@@ -192,13 +320,16 @@ impl S3Driver {
         let expires_str = expires_secs.clamp(1, 604_800).to_string();
         let canonical_uri = self.canonical_object_uri(clean_key);
 
-        let query_params = [
+        let mut query_params = vec![
             ("X-Amz-Algorithm", "AWS4-HMAC-SHA256"),
             ("X-Amz-Credential", credential.as_str()),
             ("X-Amz-Date", amz_date.as_str()),
             ("X-Amz-Expires", expires_str.as_str()),
             ("X-Amz-SignedHeaders", "host"),
         ];
+        if let Some(token) = self.active_session_token() {
+            query_params.push(("X-Amz-Security-Token", token));
+        }
         let canonical_query = build_canonical_query(&query_params);
         let canonical_headers = format!("host:{}\n", self.host);
         let canonical_request = format!(
@@ -209,7 +340,8 @@ impl S3Driver {
             sha256_hex(canonical_request.as_bytes())
         );
 
-        let signing_key = derive_signing_key(&self.config.secret_key, &date_stamp, &self.config.region)?;
+        let signing_key =
+            derive_signing_key(&self.config.secret_key, &date_stamp, &self.config.region)?;
         let signature = hex::encode(hmac_sha256(&signing_key, string_to_sign.as_bytes())?);
 
         Ok(format!(
@@ -222,7 +354,12 @@ impl S3Driver {
 #[cfg(feature = "s3")]
 fn resolve_s3_endpoint(config: &S3Config) -> Result<(String, String, String)> {
     let bucket = config.bucket.trim();
-    if let Some(raw_ep) = config.endpoint.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(raw_ep) = config
+        .endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let (scheme, rest) = if let Some(r) = raw_ep.strip_prefix("https://") {
             ("https".to_string(), r)
         } else if let Some(r) = raw_ep.strip_prefix("http://") {
@@ -267,11 +404,13 @@ fn resolve_s3_endpoint(config: &S3Config) -> Result<(String, String, String)> {
 
 #[cfg(feature = "s3")]
 fn is_loopback_host(host: &str) -> bool {
-    let h = host
-        .split(':')
-        .next()
-        .unwrap_or(host)
-        .trim_matches(['[', ']']);
+    let h = if let Some(rest) = host.strip_prefix('[') {
+        rest.split_once(']').map(|(ip, _)| ip).unwrap_or(rest)
+    } else if host.matches(':').count() == 1 {
+        host.split(':').next().unwrap_or(host)
+    } else {
+        host
+    };
     matches!(h, "127.0.0.1" | "localhost" | "::1")
 }
 
@@ -353,11 +492,11 @@ fn parse_list_objects_v2_xml(xml: &str) -> (Vec<String>, Option<String>) {
 
 #[cfg(feature = "s3")]
 fn unescape_xml(raw: &str) -> String {
-    raw.replace("&amp;", "&")
-        .replace("&lt;", "<")
+    raw.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 #[cfg(feature = "s3")]
@@ -365,7 +504,11 @@ fn unescape_xml(raw: &str) -> String {
 impl Driver for S3Driver {
     fn url(&self, path: &str) -> Result<String> {
         let clean = validate_relative_path(path)?;
-        Ok(format!("{}/{}", self.base_url().trim_end_matches('/'), clean))
+        Ok(format!(
+            "{}/{}",
+            self.base_url().trim_end_matches('/'),
+            clean
+        ))
     }
 
     async fn temporary_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
@@ -390,15 +533,13 @@ impl Driver for S3Driver {
             self.sign_request("PUT", &uri, &[], &payload_hash, chrono::Utc::now())?;
 
         let resp = self
-            .client
-            .put(&url)
-            .header("x-amz-date", amz_date)
-            .header("x-amz-content-sha256", content_sha)
-            .header("authorization", auth)
+            .apply_auth_headers(self.client.put(&url), &amz_date, &content_sha, &auth)
             .body(bytes.to_vec())
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("S3 put error on '{clean}': {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!("S3 put error on '{clean}': {}", e.without_url()))
+            })?;
 
         let status = resp.status().as_u16();
         if !(200..=299).contains(&status) {
@@ -410,28 +551,61 @@ impl Driver for S3Driver {
     }
 
     async fn get(&self, path: &str) -> Result<Vec<u8>> {
+        use futures_util::StreamExt;
+
         let clean = validate_relative_path(path)?;
         let uri = self.canonical_object_uri(clean);
         let empty_hash = sha256_hex(&[]);
         let (url, amz_date, content_sha, auth) =
             self.sign_request("GET", &uri, &[], &empty_hash, chrono::Utc::now())?;
+        let default_max = syathir_core::env_parse("STORAGE_MAX_STREAM_BYTES", 64u64 * 1024 * 1024)
+            .unwrap_or(64 * 1024 * 1024);
+        let max_bytes = syathir_core::env_parse("S3_MAX_GET_BYTES", default_max)
+            .unwrap_or(default_max)
+            .max(1024);
 
         let resp = self
-            .client
-            .get(&url)
-            .header("x-amz-date", amz_date)
-            .header("x-amz-content-sha256", content_sha)
-            .header("authorization", auth)
+            .apply_auth_headers(self.client.get(&url), &amz_date, &content_sha, &auth)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("S3 get_object error on '{clean}': {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!(
+                    "S3 get_object error on '{clean}': {}",
+                    e.without_url()
+                ))
+            })?;
 
         match resp.status().as_u16() {
-            200..=299 => resp
-                .bytes()
-                .await
-                .map(|b| b.to_vec())
-                .map_err(|e| SyathirError::Internal(format!("S3 get_object read error on '{clean}': {e}"))),
+            200..=299 => {
+                if let Some(content_len) = resp.content_length() {
+                    if content_len > max_bytes {
+                        return Err(SyathirError::Validation(format!(
+                            "S3 object '{clean}' size ({content_len} bytes) exceeds S3_MAX_GET_BYTES ({max_bytes} bytes); use get_stream() instead"
+                        )));
+                    }
+                }
+                let initial_cap = resp
+                    .content_length()
+                    .map(|n| (n as usize).min(1024 * 1024))
+                    .unwrap_or(0);
+                let mut buf = Vec::with_capacity(initial_cap);
+                let mut stream = resp.bytes_stream();
+                while let Some(chunk_res) = stream.next().await {
+                    let chunk = chunk_res.map_err(|e| {
+                        SyathirError::Internal(format!(
+                            "S3 get_object read error on '{clean}': {}",
+                            e.without_url()
+                        ))
+                    })?;
+                    if (buf.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
+                        return Err(SyathirError::Validation(format!(
+                            "S3 object '{clean}' exceeds S3_MAX_GET_BYTES ({max_bytes} bytes); use get_stream() instead"
+                        )));
+                    }
+                    buf.extend_from_slice(&chunk);
+                }
+                Ok(buf)
+            }
             404 => Err(SyathirError::NotFound(format!(
                 "S3 object not found '{clean}'"
             ))),
@@ -449,14 +623,12 @@ impl Driver for S3Driver {
             self.sign_request("DELETE", &uri, &[], &empty_hash, chrono::Utc::now())?;
 
         let resp = self
-            .client
-            .delete(&url)
-            .header("x-amz-date", amz_date)
-            .header("x-amz-content-sha256", content_sha)
-            .header("authorization", auth)
+            .apply_auth_headers(self.client.delete(&url), &amz_date, &content_sha, &auth)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("S3 delete error on '{clean}': {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!("S3 delete error on '{clean}': {}", e.without_url()))
+            })?;
 
         let status = resp.status().as_u16();
         if !(200..=299).contains(&status) && status != 404 {
@@ -475,14 +647,15 @@ impl Driver for S3Driver {
             self.sign_request("HEAD", &uri, &[], &empty_hash, chrono::Utc::now())?;
 
         let resp = self
-            .client
-            .head(&url)
-            .header("x-amz-date", amz_date)
-            .header("x-amz-content-sha256", content_sha)
-            .header("authorization", auth)
+            .apply_auth_headers(self.client.head(&url), &amz_date, &content_sha, &auth)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("S3 head_object error on '{clean}': {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!(
+                    "S3 head_object error on '{clean}': {}",
+                    e.without_url()
+                ))
+            })?;
 
         match resp.status().as_u16() {
             200..=299 => {
@@ -511,14 +684,15 @@ impl Driver for S3Driver {
             self.sign_request("HEAD", &uri, &[], &empty_hash, chrono::Utc::now())?;
 
         let resp = self
-            .client
-            .head(&url)
-            .header("x-amz-date", amz_date)
-            .header("x-amz-content-sha256", content_sha)
-            .header("authorization", auth)
+            .apply_auth_headers(self.client.head(&url), &amz_date, &content_sha, &auth)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("S3 head_object error on '{clean}': {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!(
+                    "S3 head_object error on '{clean}': {}",
+                    e.without_url()
+                ))
+            })?;
 
         match resp.status().as_u16() {
             200..=299 => Ok(true),
@@ -535,14 +709,14 @@ impl Driver for S3Driver {
         reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
     ) -> Result<()> {
         let clean = validate_relative_path(path)?;
-        let max_bytes = syathir_core::env_parse("STORAGE_MAX_STREAM_BYTES", 100u64 * 1024 * 1024)
-            .unwrap_or(100 * 1024 * 1024)
-            .max(1024);
+        let max_bytes = max_stream_bytes();
         let mut buf = Vec::new();
         let mut limited = tokio::io::AsyncReadExt::take(reader, max_bytes.saturating_add(1));
         tokio::io::AsyncReadExt::read_to_end(&mut limited, &mut buf)
             .await
-            .map_err(|e| SyathirError::Internal(format!("S3 put_stream read error on '{clean}': {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!("S3 put_stream read error on '{clean}': {e}"))
+            })?;
         if (buf.len() as u64) > max_bytes {
             return Err(SyathirError::Validation(format!(
                 "Upload stream exceeds maximum allowed size ({max_bytes} bytes)"
@@ -551,10 +725,7 @@ impl Driver for S3Driver {
         self.put(clean, &buf).await
     }
 
-    async fn get_stream(
-        &self,
-        path: &str,
-    ) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {
+    async fn get_stream(&self, path: &str) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {
         let clean = validate_relative_path(path)?;
         let uri = self.canonical_object_uri(clean);
         let empty_hash = sha256_hex(&[]);
@@ -562,15 +733,14 @@ impl Driver for S3Driver {
             self.sign_request("GET", &uri, &[], &empty_hash, chrono::Utc::now())?;
 
         let resp = self
-            .client
-            .get(&url)
-            .header("x-amz-date", amz_date)
-            .header("x-amz-content-sha256", content_sha)
-            .header("authorization", auth)
+            .apply_auth_headers(self.client.get(&url), &amz_date, &content_sha, &auth)
             .send()
             .await
             .map_err(|e| {
-                SyathirError::Internal(format!("S3 get_object_stream error on '{clean}': {e}"))
+                SyathirError::Internal(format!(
+                    "S3 get_object_stream error on '{clean}': {}",
+                    e.without_url()
+                ))
             })?;
 
         match resp.status().as_u16() {
@@ -598,10 +768,23 @@ impl Driver for S3Driver {
         };
         let uri = self.canonical_object_uri("");
         let empty_hash = sha256_hex(&[]);
+        let max_pages = syathir_core::env_parse("S3_LIST_MAX_PAGES", 1_000usize)
+            .unwrap_or(1_000)
+            .max(1);
+        let max_keys = syathir_core::env_parse("S3_LIST_MAX_KEYS", 100_000usize)
+            .unwrap_or(100_000)
+            .max(1);
         let mut keys = Vec::new();
         let mut continuation: Option<String> = None;
+        let mut pages = 0usize;
 
         loop {
+            pages += 1;
+            if pages > max_pages {
+                return Err(SyathirError::Internal(format!(
+                    "S3 list exceeded S3_LIST_MAX_PAGES ({max_pages})"
+                )));
+            }
             let mut params: Vec<(&str, &str)> = vec![("list-type", "2")];
             if !clean.is_empty() {
                 params.push(("prefix", clean.as_str()));
@@ -614,14 +797,12 @@ impl Driver for S3Driver {
                 self.sign_request("GET", &uri, &params, &empty_hash, chrono::Utc::now())?;
 
             let resp = self
-                .client
-                .get(&url)
-                .header("x-amz-date", amz_date)
-                .header("x-amz-content-sha256", content_sha)
-                .header("authorization", auth)
+                .apply_auth_headers(self.client.get(&url), &amz_date, &content_sha, &auth)
                 .send()
                 .await
-                .map_err(|e| SyathirError::Internal(format!("S3 list error: {e}")))?;
+                .map_err(|e| {
+                    SyathirError::Internal(format!("S3 list error: {}", e.without_url()))
+                })?;
 
             let status = resp.status().as_u16();
             if !(200..=299).contains(&status) {
@@ -629,15 +810,26 @@ impl Driver for S3Driver {
                     "S3 list unexpected status {status}"
                 )));
             }
-            let body = resp
-                .text()
-                .await
-                .map_err(|e| SyathirError::Internal(format!("S3 list read error: {e}")))?;
+            let body = resp.text().await.map_err(|e| {
+                SyathirError::Internal(format!("S3 list read error: {}", e.without_url()))
+            })?;
             let (page_keys, next_token) = parse_list_objects_v2_xml(&body);
+            if keys.len().saturating_add(page_keys.len()) > max_keys {
+                return Err(SyathirError::Internal(format!(
+                    "S3 list exceeded S3_LIST_MAX_KEYS ({max_keys})"
+                )));
+            }
             keys.extend(page_keys);
 
             match next_token {
-                Some(tok) => continuation = Some(tok),
+                Some(tok) => {
+                    if continuation.as_deref() == Some(tok.as_str()) {
+                        return Err(SyathirError::Internal(
+                            "S3 list pagination returned repeated continuation token".into(),
+                        ));
+                    }
+                    continuation = Some(tok);
+                }
                 None => break,
             }
         }
@@ -649,7 +841,10 @@ impl Driver for S3Driver {
 #[cfg(feature = "s3")]
 struct S3StreamReader {
     stream: std::pin::Pin<
-        Box<dyn futures_util::Stream<Item = std::result::Result<bytes::Bytes, reqwest::Error>> + Send>,
+        Box<
+            dyn futures_util::Stream<Item = std::result::Result<bytes::Bytes, reqwest::Error>>
+                + Send,
+        >,
     >,
     buffer: bytes::Bytes,
 }
@@ -674,7 +869,9 @@ impl tokio::io::AsyncRead for S3StreamReader {
                     self.buffer = chunk;
                 }
                 std::task::Poll::Ready(Some(Err(err))) => {
-                    return std::task::Poll::Ready(Err(std::io::Error::other(err.to_string())));
+                    return std::task::Poll::Ready(Err(std::io::Error::other(
+                        err.without_url().to_string(),
+                    )));
                 }
                 std::task::Poll::Ready(None) => {
                     return std::task::Poll::Ready(Ok(()));
@@ -740,5 +937,24 @@ mod tests {
         let (keys, next) = parse_list_objects_v2_xml(xml);
         assert_eq!(keys, vec!["a/b&c.txt", "d/e.png"]);
         assert_eq!(next.as_deref(), Some("tok&1"));
+    }
+
+    #[test]
+    fn s3_validates_bucket_region_and_ipv6_loopback() {
+        assert!(S3Driver::new(S3Config::new("bad/bucket", "us-east-1", "ak", "sk")).is_err());
+        assert!(S3Driver::new(S3Config::new("bucket?x=1", "us-east-1", "ak", "sk")).is_err());
+        assert!(S3Driver::new(S3Config::new("bucket#frag", "us-east-1", "ak", "sk")).is_err());
+        assert!(S3Driver::new(S3Config::new("my bucket", "us-east-1", "ak", "sk")).is_err());
+        assert!(S3Driver::new(S3Config::new("a..b", "us-east-1", "ak", "sk")).is_err());
+        assert!(S3Driver::new(S3Config::new("ok-bucket", "us/../eu", "ak", "sk")).is_err());
+        assert!(S3Driver::new(S3Config::new("ok-bucket", "us-east-1", "ak", "sk")).is_ok());
+
+        assert!(is_loopback_host("[::1]:9000"));
+        assert!(is_loopback_host("[::1]"));
+        assert!(is_loopback_host("::1"));
+        assert!(is_loopback_host("127.0.0.1:9000"));
+        assert!(is_loopback_host("localhost:9000"));
+        assert!(!is_loopback_host("s3.amazonaws.com"));
+        assert!(!is_loopback_host("[2001:db8::1]:9000"));
     }
 }

@@ -1,5 +1,3 @@
-use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
 use axum::extract::{Query, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::Next;
@@ -7,11 +5,12 @@ use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{delete, get};
 use axum::Router;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use tokio::sync::RwLock;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InspectorEntry {
-
     pub id: String,
 
     pub timestamp: String,
@@ -55,7 +54,6 @@ pub struct InspectorSummary {
 
 #[derive(Debug, Clone)]
 pub struct InspectorConfig {
-
     pub capacity: usize,
 
     pub ignore_paths: Vec<String>,
@@ -104,7 +102,6 @@ impl Default for Inspector {
 }
 
 impl Inspector {
-
     pub fn new(config: InspectorConfig) -> Self {
         Self {
             config,
@@ -388,7 +385,12 @@ pub async fn inspector_middleware(
 
     static INSPECTOR_RECORD_SEM: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> =
         std::sync::OnceLock::new();
-    let sem = INSPECTOR_RECORD_SEM.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(64)));
+    let sem = INSPECTOR_RECORD_SEM.get_or_init(|| {
+        let permits = syathir_core::env_parse("INSPECTOR_RECORD_CONCURRENCY", 64usize)
+            .unwrap_or(64)
+            .max(1);
+        Arc::new(tokio::sync::Semaphore::new(permits))
+    });
     if let Ok(permit) = sem.clone().try_acquire_owned() {
         let recorder = inspector.clone();
         tokio::spawn(async move {
@@ -463,7 +465,10 @@ pub async fn inspector_api_entries(
 
 pub async fn inspector_api_clear(State(inspector): State<Arc<Inspector>>) -> impl IntoResponse {
     if syathir_core::is_production_like() {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Not Found" })));
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Not Found" })),
+        );
     }
     inspector.clear().await;
     (StatusCode::OK, Json(serde_json::json!({ "cleared": true })))
@@ -488,7 +493,11 @@ pub async fn inspector_dashboard_at(base_path: &str) -> impl IntoResponse {
     };
     let html = include_str!("assets/inspector.html").replace("{{BASE_PATH}}", &mount);
 
-    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], Html(html)).into_response()
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        Html(html),
+    )
+        .into_response()
 }
 
 pub fn inspector_routes(inspector: Arc<Inspector>) -> Router {

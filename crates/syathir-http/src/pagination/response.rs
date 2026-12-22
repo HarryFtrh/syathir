@@ -72,13 +72,16 @@ pub struct PaginatedResponse<T> {
 }
 
 impl<T> PaginatedResponse<T> {
-
     pub fn new(items: Vec<T>, page: u64, per_page: u64, total: u64) -> Self {
         let safe_per_page = per_page.max(1);
         let last_page = total.div_ceil(safe_per_page).max(1);
         let count = items.len() as u64;
         let from = if count > 0 {
-            Some(page.saturating_sub(1).saturating_mul(safe_per_page).saturating_add(1))
+            Some(
+                page.saturating_sub(1)
+                    .saturating_mul(safe_per_page)
+                    .saturating_add(1),
+            )
         } else {
             None
         };

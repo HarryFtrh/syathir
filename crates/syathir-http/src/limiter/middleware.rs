@@ -38,32 +38,21 @@ fn insert_rate_limit_headers(
             HeaderValue::from(status.reset_after_secs),
         );
     }
-    headers.insert(
-        axum::http::header::HeaderName::from_static("ratelimit-limit"),
-        HeaderValue::from(status.limit),
-    );
-    headers.insert(
-        axum::http::header::HeaderName::from_static("ratelimit-remaining"),
-        HeaderValue::from(remaining),
-    );
-    headers.insert(
-        axum::http::header::HeaderName::from_static("ratelimit-reset"),
-        HeaderValue::from(status.reset_after_secs),
-    );
 }
 
 fn rate_limit_exceeded_response(status: &RateLimitStatus) -> Response {
-    let problem = crate::problem::ProblemDetails::new(
-        StatusCode::TOO_MANY_REQUESTS,
-        "Too Many Requests",
-    )
-    .r#type(syathir_core::problem_type_uri("rate-limit-exceeded"))
-    .detail("Rate limit quota exceeded. Please wait before retrying.")
-    .extension("retry_after", json!(status.reset_after_secs))
-    .extension("limit", json!(status.limit))
-    .extension("error", json!("Too Many Requests"))
-    .extension("message", json!("Rate limit exceeded. Please try again later."))
-    .with_api_envelope();
+    let problem =
+        crate::problem::ProblemDetails::new(StatusCode::TOO_MANY_REQUESTS, "Too Many Requests")
+            .r#type(syathir_core::problem_type_uri("rate-limit-exceeded"))
+            .detail("Rate limit quota exceeded. Please wait before retrying.")
+            .extension("retry_after", json!(status.reset_after_secs))
+            .extension("limit", json!(status.limit))
+            .extension("error", json!("Too Many Requests"))
+            .extension(
+                "message",
+                json!("Rate limit exceeded. Please try again later."),
+            )
+            .with_api_envelope();
 
     let mut res = problem.into_response();
     insert_rate_limit_headers(res.headers_mut(), status, 0, true);

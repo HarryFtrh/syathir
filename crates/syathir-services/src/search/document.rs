@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub trait Searchable: Send + Sync + 'static {
-
     fn index_name() -> &'static str;
 
     fn document_id(&self) -> String;
@@ -12,7 +11,6 @@ pub trait Searchable: Send + Sync + 'static {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct SearchDocument {
-
     pub id: String,
 
     #[serde(default)]
@@ -22,7 +20,6 @@ pub struct SearchDocument {
 }
 
 impl SearchDocument {
-
     pub fn new(id: impl Into<String>, fields: serde_json::Map<String, serde_json::Value>) -> Self {
         Self {
             id: id.into(),

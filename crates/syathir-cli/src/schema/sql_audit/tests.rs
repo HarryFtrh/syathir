@@ -145,10 +145,7 @@ pub async fn webhook_ok(
             report.errors
         );
         assert!(
-            !report
-                .errors
-                .iter()
-                .any(|e| e.contains("::webhook_ok")),
+            !report.errors.iter().any(|e| e.contains("::webhook_ok")),
             "webhook_ok with annotation should pass, got: {:?}",
             report.errors
         );
@@ -206,6 +203,76 @@ pub async fn webhook_ok(
         let mut report = DiagnosticReport::default();
         validate_sql_drift_and_handlers(root, Some(&schema), &mut report);
         assert!(report.is_clean(), "unexpected errors: {:?}", report.errors);
-        assert!(report.warnings.is_empty(), "unexpected warnings: {:?}", report.warnings);
+        assert!(
+            report.warnings.is_empty(),
+            "unexpected warnings: {:?}",
+            report.warnings
+        );
+    }
+
+    #[test]
+    fn lexer_handles_unterminated_raw_strings_escapes_utf8_and_cfg_test() {
+        let edge_inputs = [
+            "",
+            "\\",
+            "\"",
+            "\"\\",
+            "\"\\é",
+            "\"\\🚀",
+            "\"hello\\é\" \"world\\\"",
+            "r\"",
+            "r#\"",
+            "r###\"SELECT 1",
+            "r##\"unterminated \"#still open",
+            "br#\"SELECT 1",
+            "/* unterminated é",
+            "// comment 🚀",
+            "#[cfg(test)] mod t { let s = r#\"} ;\"#; }",
+            "let s = r#\"#[cfg(test)] mod fake { }\"#; pub fn real() {}",
+            "SELECT 'café 日本語 🚀' -- trailing\nFROM users /* note */",
+            "SELECT 'unterminated café",
+        ];
+        for input in edge_inputs {
+            let _ = extract_rust_string_literals(input);
+            let _ = strip_rust_comments_keep_lines(input);
+            let _ = strip_cfg_test_blocks(input);
+            let _ = strip_sql_comments(input);
+            let _ = strip_sql_string_literals(input);
+        }
+
+        // Exact assertions for raw strings, escapes, mojibake, and cfg(test)
+        assert_eq!(
+            extract_rust_string_literals(r##"r#"SELECT 'ok'"# "SELECT 2""##),
+            vec!["SELECT 'ok'".to_string(), "SELECT 2".to_string()]
+        );
+        assert!(extract_rust_string_literals("r#\"SELECT 1").is_empty());
+        assert_eq!(
+            extract_rust_string_literals("\"a\\éb\""),
+            vec!["a\\éb".to_string()]
+        );
+        assert_eq!(
+            extract_rust_string_literals("bar\"SELECT 1\""),
+            vec!["SELECT 1".to_string()]
+        );
+        assert_eq!(
+            strip_rust_comments_keep_lines("\"abc\\"),
+            "\"abc\\".to_string()
+        );
+        assert_eq!(
+            strip_rust_comments_keep_lines("\"a\\éb\" // note"),
+            "\"a\\éb\" ".to_string()
+        );
+        assert_eq!(
+            strip_sql_comments("SELECT 'café 日本語 🚀' -- drop me\n/* and me */ FROM t"),
+            "SELECT 'café 日本語 🚀'  FROM t"
+        );
+        let kept = strip_cfg_test_blocks("let a = r#\"#[cfg(test)] mod fake { }\"#;");
+        assert!(kept.contains("mod fake"));
+        let stripped = strip_cfg_test_blocks(
+            "pub fn keep() {}\n#[cfg(test)]\nmod tests {\n    fn t() { let _ = r#\"} ; \"#; }\n    fn t2() {}\n}\npub fn after() {}",
+        );
+        assert!(stripped.contains("pub fn keep()"));
+        assert!(!stripped.contains("fn t2()"));
+        assert!(stripped.contains("pub fn after()"));
     }
 }

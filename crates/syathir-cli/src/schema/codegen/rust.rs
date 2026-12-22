@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use super::super::ir::{Enum, Field, Model, ResolvedType};
 use super::super::stubs::StubManager;
+use super::is_sensitive_mass_assign_field;
 use super::sql::to_snake_plural;
 
 pub fn render_enum_block(enum_def: &Enum) -> String {
@@ -122,7 +123,12 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager, modular: bool) ->
         if attrs.is_empty() {
             fields.push(format!("    pub {}: {},", f.name, rust_type));
         } else {
-            fields.push(format!("{}\n    pub {}: {},", attrs.join("\n"), f.name, rust_type));
+            fields.push(format!(
+                "{}\n    pub {}: {},",
+                attrs.join("\n"),
+                f.name,
+                rust_type
+            ));
         }
     }
 
@@ -255,23 +261,6 @@ pub fn generate_combined_requests_rs(model: &Model, manager: &StubManager) -> St
     format!("{}\n\n{}\n", create_rs.trim_end(), update_body)
 }
 
-fn is_sensitive_mass_assign_field(name: &str) -> bool {
-    matches!(
-        name,
-        "password"
-            | "password_hash"
-            | "secret"
-            | "token"
-            | "api_key"
-            | "refresh_token"
-            | "role"
-            | "roles"
-            | "is_admin"
-            | "is_superuser"
-            | "permissions"
-    )
-}
-
 fn build_request_fields_and_statics(
     model: &Model,
     is_update: bool,
@@ -281,7 +270,6 @@ fn build_request_fields_and_statics(
     let mut regex_statics = Vec::new();
 
     for f in &model.fields {
-
         let skip_pk = f.is_primary
             && (is_update || f.is_autoincrement || matches!(f.field_type, ResolvedType::Uuid));
         if skip_pk
@@ -564,7 +552,10 @@ pub fn generate_module_rs(model: &Model, manager: &StubManager) -> String {
 fn build_validation_attributes(f: &Field, is_update: bool) -> Vec<String> {
     let mut validates = Vec::new();
     let is_str = matches!(f.field_type, ResolvedType::String(_) | ResolvedType::Text);
-    let is_float = matches!(f.field_type, ResolvedType::Double | ResolvedType::Decimal(_));
+    let is_float = matches!(
+        f.field_type,
+        ResolvedType::Double | ResolvedType::Decimal(_)
+    );
 
     if is_str {
         let mut len_parts = Vec::new();
@@ -607,7 +598,9 @@ fn build_validation_attributes(f: &Field, is_update: bool) -> Vec<String> {
             validates.push(format!("range({})", range_parts.join(", ")));
         }
         if is_float {
-            validates.push("custom(function = \"syathir::validation::validate_finite_f64\")".to_string());
+            validates.push(
+                "custom(function = \"syathir::validation::validate_finite_f64\")".to_string(),
+            );
         }
     }
     if f.is_email {

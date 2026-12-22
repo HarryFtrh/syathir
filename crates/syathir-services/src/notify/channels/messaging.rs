@@ -12,7 +12,6 @@ pub struct TelegramChannel {
 
 #[cfg(feature = "http-client")]
 impl TelegramChannel {
-
     pub fn new(bot_token: impl Into<String>) -> Result<Self> {
         let token = bot_token.into();
         if token.trim().is_empty() {
@@ -80,7 +79,9 @@ impl TelegramChannel {
             .json(&self.build_payload(chat_id, text))
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Telegram request failed: {}", e.without_url())))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!("Telegram request failed: {}", e.without_url()))
+            })?;
         if !resp.status().is_success() {
             let status = resp.status();
             let err_body = resp.text().await.unwrap_or_default();
@@ -123,7 +124,6 @@ pub struct WhatsAppChannel {
 
 #[cfg(feature = "http-client")]
 impl WhatsAppChannel {
-
     pub fn new(
         phone_number_id: impl Into<String>,
         access_token: impl Into<String>,
@@ -221,7 +221,9 @@ impl WhatsAppChannel {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("WhatsApp API request failed: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!("WhatsApp API request failed: {}", e.without_url()))
+            })?;
         if !resp.status().is_success() {
             let status = resp.status();
             let err_body = resp.text().await.unwrap_or_default();
@@ -363,7 +365,12 @@ impl SlackChannel {
         self
     }
 
-    pub fn build_payload(&self, text: &str, blocks: Option<Value>, channel_override: Option<&str>) -> Value {
+    pub fn build_payload(
+        &self,
+        text: &str,
+        blocks: Option<Value>,
+        channel_override: Option<&str>,
+    ) -> Value {
         let mut obj = serde_json::Map::new();
         obj.insert("text".into(), Value::String(text.to_string()));
         if let Some(b) = blocks {
@@ -394,7 +401,9 @@ impl SlackChannel {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Slack webhook request failed: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!("Slack webhook request failed: {}", e.without_url()))
+            })?;
         if !resp.status().is_success() {
             let status = resp.status();
             let err_body = resp.text().await.unwrap_or_default();
@@ -417,7 +426,8 @@ impl CustomChannel for SlackChannel {
             .unwrap_or("");
         let blocks = payload.get("blocks").cloned();
         let ch = payload.get("channel").and_then(|v| v.as_str());
-        self.post_payload(self.build_payload(text, blocks, ch)).await
+        self.post_payload(self.build_payload(text, blocks, ch))
+            .await
     }
 }
 
@@ -446,7 +456,10 @@ mod messaging_channel_tests {
             &["INV-2026-001", "$150.00"],
         );
         assert_eq!(wa_tpl["template"]["name"], "invoice_reminder");
-        assert_eq!(wa_tpl["template"]["components"][0]["parameters"][1]["text"], "$150.00");
+        assert_eq!(
+            wa_tpl["template"]["components"][0]["parameters"][1]["text"],
+            "$150.00"
+        );
 
         assert!(SlackChannel::new("not-a-url").is_err());
         let slack = SlackChannel::new("https://hooks.slack.com/services/T00/B00/XXX")
@@ -466,7 +479,10 @@ mod messaging_channel_tests {
         assert_eq!(sp["blocks"][0]["type"], "section");
 
         let sigs = sign_outgoing_standard_webhook(
-            &["whsec_c2VjcmV0MQ==".to_string(), "whsec_c2VjcmV0Mg==".to_string()],
+            &[
+                "whsec_c2VjcmV0MQ==".to_string(),
+                "whsec_c2VjcmV0Mg==".to_string(),
+            ],
             "msg_123",
             1_700_000_000,
             br#"{"ok":true}"#,

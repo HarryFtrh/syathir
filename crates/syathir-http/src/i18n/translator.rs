@@ -1,7 +1,7 @@
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
-use crate::{Result, SyathirError};
+use syathir_core::{Result, SyathirError};
 use tokio::sync::RwLock;
 
 #[derive(Clone)]
@@ -11,21 +11,20 @@ pub struct Translator {
     fallback_locale: String,
 }
 
-pub const DEFAULT_LOCALE: &str = crate::config::DEFAULT_LOCALE;
+pub const DEFAULT_LOCALE: &str = syathir_core::config::DEFAULT_LOCALE;
 
 impl Default for Translator {
     fn default() -> Self {
-        Self::from_config(&crate::config::I18nConfig::default())
+        Self::from_config(&syathir_core::config::I18nConfig::default())
     }
 }
 
 impl Translator {
-
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn from_config(config: &crate::config::I18nConfig) -> Self {
+    pub fn from_config(config: &syathir_core::config::I18nConfig) -> Self {
         Self {
             translations: Arc::new(RwLock::new(HashMap::new())),
             default_locale: config.default_locale.clone(),
@@ -214,7 +213,9 @@ fn interpolate(template: &str, params: &[(&str, &str)]) -> String {
 
         let upper_k = k.to_ascii_uppercase();
         if upper_k != k {
-            colon_map.entry(upper_k.clone()).or_insert_with(|| v.to_uppercase());
+            colon_map
+                .entry(upper_k.clone())
+                .or_insert_with(|| v.to_uppercase());
         }
 
         let mut chars = k.chars();
@@ -326,7 +327,11 @@ mod tests {
             .unwrap();
 
         let res = translator
-            .trans("fr-CA", "msg", &[("user", "Alice"), ("user_name", "AliceMartin")])
+            .trans(
+                "fr-CA",
+                "msg",
+                &[("user", "Alice"), ("user_name", "AliceMartin")],
+            )
             .await;
         assert_eq!(res, "Bonjour Alice et AliceMartin");
 
@@ -338,7 +343,9 @@ mod tests {
         assert!(translator.has("fr", "msg").await);
         assert!(!translator.has("fr", "non_existent_key").await);
 
-        let t_res = translator.t("fr", "msg", &[("user", "Bob"), ("user_name", "BobDupont")]).await;
+        let t_res = translator
+            .t("fr", "msg", &[("user", "Bob"), ("user_name", "BobDupont")])
+            .await;
         assert_eq!(t_res, "Bonjour Bob et BobDupont");
     }
 }

@@ -12,7 +12,6 @@ use super::UploadedFile;
 
 #[derive(Debug, Clone)]
 pub struct UploadConfig {
-
     pub memory_threshold: usize,
 
     pub max_file_size: usize,
@@ -25,17 +24,13 @@ pub const DEFAULT_UPLOAD_MAX_FILE_SIZE: usize = 50 * 1024 * 1024;
 
 impl Default for UploadConfig {
     fn default() -> Self {
-        let memory_threshold = syathir_core::env_parse(
-            "UPLOAD_MEMORY_THRESHOLD",
-            DEFAULT_UPLOAD_MEMORY_THRESHOLD,
-        )
-        .unwrap_or(DEFAULT_UPLOAD_MEMORY_THRESHOLD);
+        let memory_threshold =
+            syathir_core::env_parse("UPLOAD_MEMORY_THRESHOLD", DEFAULT_UPLOAD_MEMORY_THRESHOLD)
+                .unwrap_or(DEFAULT_UPLOAD_MEMORY_THRESHOLD);
 
-        let max_file_size = syathir_core::env_parse(
-            "UPLOAD_MAX_FILE_SIZE",
-            DEFAULT_UPLOAD_MAX_FILE_SIZE,
-        )
-        .unwrap_or(DEFAULT_UPLOAD_MAX_FILE_SIZE);
+        let max_file_size =
+            syathir_core::env_parse("UPLOAD_MAX_FILE_SIZE", DEFAULT_UPLOAD_MAX_FILE_SIZE)
+                .unwrap_or(DEFAULT_UPLOAD_MAX_FILE_SIZE);
 
         let spool_dir = std::env::var("UPLOAD_SPOOL_DIR")
             .ok()
@@ -67,7 +62,6 @@ pub struct MultipartForm {
 }
 
 impl MultipartForm {
-
     pub fn get(&self, key: &str) -> Option<&str> {
         self.fields.get(key).map(|s| s.as_str())
     }
@@ -123,7 +117,10 @@ where
         let mut form = MultipartForm::default();
         const MAX_MULTIPART_FIELDS: usize = 200;
         let max_total_bytes = config.max_file_size.saturating_mul(4).max(20 * 1024 * 1024);
-        let max_total_memory_bytes = config.memory_threshold.saturating_mul(4).max(10 * 1024 * 1024);
+        let max_total_memory_bytes = config
+            .memory_threshold
+            .saturating_mul(4)
+            .max(10 * 1024 * 1024);
         let mut field_count: usize = 0;
         let mut cumulative_total_bytes: usize = 0;
         let mut cumulative_memory_bytes: usize = 0;
@@ -172,7 +169,8 @@ where
                     total_size = total_size.saturating_add(chunk.len());
                     cumulative_total_bytes = cumulative_total_bytes.saturating_add(chunk.len());
 
-                    if total_size > config.max_file_size || cumulative_total_bytes > max_total_bytes {
+                    if total_size > config.max_file_size || cumulative_total_bytes > max_total_bytes
+                    {
                         if let Some((_, ref temp_path)) = spooled_file {
                             let _ = tokio::fs::remove_file(temp_path).await;
                         }
@@ -201,9 +199,9 @@ where
                                 .into_response()
                         })?;
                     } else if buffer.len() + chunk.len() > config.memory_threshold
-                        || cumulative_memory_bytes.saturating_add(buffer.len() + chunk.len()) > max_total_memory_bytes
+                        || cumulative_memory_bytes.saturating_add(buffer.len() + chunk.len())
+                            > max_total_memory_bytes
                     {
-
                         let temp_path = if let Some(ref dir) = config.spool_dir {
                             tokio::fs::create_dir_all(dir).await.map_err(|e| {
                                 (

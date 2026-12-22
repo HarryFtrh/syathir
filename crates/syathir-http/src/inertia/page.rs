@@ -4,7 +4,6 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct InertiaPage {
-
     pub component: String,
 
     pub props: serde_json::Value,
@@ -27,7 +26,6 @@ pub struct InertiaPage {
 }
 
 impl InertiaPage {
-
     pub fn new(
         component: impl Into<String>,
         props: serde_json::Value,

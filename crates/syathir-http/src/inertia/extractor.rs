@@ -38,7 +38,6 @@ impl InertiaSharedProps {
 
 #[derive(Debug, Clone)]
 pub struct Inertia {
-
     pub is_inertia: bool,
 
     pub url: String,
@@ -78,7 +77,6 @@ impl Default for Inertia {
 }
 
 impl Inertia {
-
     pub fn share(&mut self, key: impl Into<String>, value: impl serde::Serialize) {
         if let Ok(v) = serde_json::to_value(value) {
             self.shared_props.insert(key.into(), v);

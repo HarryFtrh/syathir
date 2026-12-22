@@ -42,11 +42,7 @@ pub(crate) fn parse_dotenv_file(content: &str) -> HashMap<String, String> {
         let cleaned = trimmed.strip_prefix("export ").unwrap_or(trimmed);
         if let Some((k, v)) = cleaned.split_once('=') {
             let key = k.trim().to_string();
-            let val = v
-                .trim()
-                .trim_matches('"')
-                .trim_matches('\'')
-                .to_string();
+            let val = v.trim().trim_matches('"').trim_matches('\'').to_string();
             if !key.is_empty() {
                 map.insert(key, val);
             }
@@ -82,7 +78,8 @@ pub(crate) fn evaluate_app_key(app_key: Option<&str>) -> DoctorCheck {
                 DoctorCheck {
                     name: "app_key".into(),
                     status: CheckStatus::Fail,
-                    detail: "APP_KEY is weak or placeholder (use `syathir env key`, >= 32 bytes)".into(),
+                    detail: "APP_KEY is weak or placeholder (use `syathir env key`, >= 32 bytes)"
+                        .into(),
                 }
             } else {
                 DoctorCheck {
@@ -101,7 +98,10 @@ fn extract_host_port(url: &str, default_port: u16) -> Option<String> {
         .split_once("://")
         .map(|(_, rest)| rest)
         .unwrap_or(url.trim());
-    let after_auth = stripped.rsplit_once('@').map(|(_, h)| h).unwrap_or(stripped);
+    let after_auth = stripped
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(stripped);
     let authority = after_auth.split('/').next().unwrap_or("").trim();
     if authority.is_empty() {
         return None;
@@ -129,6 +129,14 @@ async fn tcp_reachable(addr: &str) -> bool {
         tokio::time::timeout(Duration::from_secs(3), tokio::net::TcpStream::connect(addr)).await,
         Ok(Ok(_))
     )
+}
+
+pub(crate) fn evaluate_database_url_missing() -> DoctorCheck {
+    DoctorCheck {
+        name: "database".into(),
+        status: CheckStatus::Warn,
+        detail: "DATABASE_URL not set (default database is PostgreSQL)".into(),
+    }
 }
 
 pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
@@ -174,11 +182,8 @@ pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
 
     // 3. Database connectivity
     if let Some(db_url) = lookup_env(&dotenv, "DATABASE_URL") {
-        let ping = tokio::time::timeout(
-            Duration::from_secs(5),
-            syathir_orm::Db::connect(&db_url),
-        )
-        .await;
+        let ping =
+            tokio::time::timeout(Duration::from_secs(5), syathir_orm::Db::connect(&db_url)).await;
         match ping {
             Ok(Ok(_)) => {
                 checks.push(DoctorCheck {
@@ -199,11 +204,7 @@ pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
             }),
         }
     } else {
-        checks.push(DoctorCheck {
-            name: "database".into(),
-            status: CheckStatus::Warn,
-            detail: "DATABASE_URL not set (will default to local SQLite/memory)".into(),
-        });
+        checks.push(evaluate_database_url_missing());
     }
 
     // 3b. Read replica connectivity (if configured)
@@ -270,16 +271,26 @@ pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
             let host = lookup_env(&dotenv, "MEILISEARCH_HOST")
                 .or_else(|| lookup_env(&dotenv, "MEILISEARCH_URL"))
                 .unwrap_or_else(|| syathir_core::DEFAULT_MEILISEARCH_HOST.to_string());
-            let ok = extract_host_port(&host, 7700)
-                .map(|a| async move { tcp_reachable(&a).await });
+            let ok = extract_host_port(&host, 7700).map(|a| async move { tcp_reachable(&a).await });
             let reachable = match ok {
                 Some(fut) => fut.await,
                 None => false,
             };
             checks.push(DoctorCheck {
                 name: "search".into(),
-                status: if reachable { CheckStatus::Ok } else { CheckStatus::Fail },
-                detail: format!("meilisearch ({host}) {}", if reachable { "reachable" } else { "unreachable" }),
+                status: if reachable {
+                    CheckStatus::Ok
+                } else {
+                    CheckStatus::Fail
+                },
+                detail: format!(
+                    "meilisearch ({host}) {}",
+                    if reachable {
+                        "reachable"
+                    } else {
+                        "unreachable"
+                    }
+                ),
             });
         }
         "opensearch" => {
@@ -292,8 +303,19 @@ pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
             };
             checks.push(DoctorCheck {
                 name: "search".into(),
-                status: if reachable { CheckStatus::Ok } else { CheckStatus::Fail },
-                detail: format!("opensearch ({host}) {}", if reachable { "reachable" } else { "unreachable" }),
+                status: if reachable {
+                    CheckStatus::Ok
+                } else {
+                    CheckStatus::Fail
+                },
+                detail: format!(
+                    "opensearch ({host}) {}",
+                    if reachable {
+                        "reachable"
+                    } else {
+                        "unreachable"
+                    }
+                ),
             });
         }
         "elasticsearch" => {
@@ -306,8 +328,19 @@ pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
             };
             checks.push(DoctorCheck {
                 name: "search".into(),
-                status: if reachable { CheckStatus::Ok } else { CheckStatus::Fail },
-                detail: format!("elasticsearch ({host}) {}", if reachable { "reachable" } else { "unreachable" }),
+                status: if reachable {
+                    CheckStatus::Ok
+                } else {
+                    CheckStatus::Fail
+                },
+                detail: format!(
+                    "elasticsearch ({host}) {}",
+                    if reachable {
+                        "reachable"
+                    } else {
+                        "unreachable"
+                    }
+                ),
             });
         }
         other => checks.push(DoctorCheck {
@@ -317,15 +350,8 @@ pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
         }),
     }
 
-    // 6. Container runtime (Kiri / Docker)
-    let kiri_sock = Path::new("/run/kiri/docker.sock").exists();
-    if kiri_sock {
-        checks.push(DoctorCheck {
-            name: "container_runtime".into(),
-            status: CheckStatus::Ok,
-            detail: "Kiri engine active (/run/kiri/docker.sock)".into(),
-        });
-    } else if std::process::Command::new("docker")
+    // 6. Container runtime (Docker / Podman)
+    if std::process::Command::new("docker")
         .arg("info")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -338,11 +364,24 @@ pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
             status: CheckStatus::Ok,
             detail: "Docker daemon active".into(),
         });
+    } else if std::process::Command::new("podman")
+        .arg("info")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
+        checks.push(DoctorCheck {
+            name: "container_runtime".into(),
+            status: CheckStatus::Ok,
+            detail: "Podman runtime active".into(),
+        });
     } else {
         checks.push(DoctorCheck {
             name: "container_runtime".into(),
             status: CheckStatus::Warn,
-            detail: "Neither Kiri nor Docker daemon detected".into(),
+            detail: "No container runtime (Docker/Podman) detected".into(),
         });
     }
 
@@ -400,13 +439,19 @@ pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
             Ok(res) => {
                 let vuln_count = serde_json::from_slice::<serde_json::Value>(&res.stdout)
                     .ok()
-                    .and_then(|v| v.pointer("/vulnerabilities/found").and_then(|x| x.as_bool()).map(|found| {
-                        if found {
-                            v.pointer("/vulnerabilities/count").and_then(|c| c.as_u64()).unwrap_or(1)
-                        } else {
-                            0
-                        }
-                    }))
+                    .and_then(|v| {
+                        v.pointer("/vulnerabilities/found")
+                            .and_then(|x| x.as_bool())
+                            .map(|found| {
+                                if found {
+                                    v.pointer("/vulnerabilities/count")
+                                        .and_then(|c| c.as_u64())
+                                        .unwrap_or(1)
+                                } else {
+                                    0
+                                }
+                            })
+                    })
                     .unwrap_or(if res.status.success() { 0 } else { 1 });
                 if vuln_count == 0 {
                     checks.push(DoctorCheck {
@@ -469,10 +514,16 @@ mod tests {
             parsed.get("APP_KEY").map(String::as_str),
             Some("0123456789abcdef0123456789abcdef")
         );
-        assert_eq!(parsed.get("SEARCH_DRIVER").map(String::as_str), Some("opensearch"));
+        assert_eq!(
+            parsed.get("SEARCH_DRIVER").map(String::as_str),
+            Some("opensearch")
+        );
 
         assert_eq!(evaluate_app_key(None).status, CheckStatus::Warn);
-        assert_eq!(evaluate_app_key(Some("changeme-123456789012345678901234567890")).status, CheckStatus::Fail);
+        assert_eq!(
+            evaluate_app_key(Some("changeme-123456789012345678901234567890")).status,
+            CheckStatus::Fail
+        );
         assert_eq!(evaluate_app_key(Some("short")).status, CheckStatus::Fail);
         assert_eq!(
             evaluate_app_key(Some("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4")).status,
@@ -491,11 +542,28 @@ mod tests {
             Some("opensearch:9200")
         );
         let rep = DoctorReport::from_checks(vec![
-            DoctorCheck { name: "a".into(), status: CheckStatus::Ok, detail: "good".into() },
-            DoctorCheck { name: "b".into(), status: CheckStatus::Warn, detail: "heads up".into() },
+            DoctorCheck {
+                name: "a".into(),
+                status: CheckStatus::Ok,
+                detail: "good".into(),
+            },
+            DoctorCheck {
+                name: "b".into(),
+                status: CheckStatus::Warn,
+                detail: "heads up".into(),
+            },
         ]);
         assert!(rep.ok);
         let j = serde_json::to_string(&rep).unwrap();
         assert!(j.contains("\"ok\":true"));
+    }
+
+    #[test]
+    fn test_default_database_message_references_postgres() {
+        let check = evaluate_database_url_missing();
+        assert_eq!(check.name, "database");
+        assert_eq!(check.status, CheckStatus::Warn);
+        assert!(check.detail.contains("PostgreSQL"));
+        assert!(!check.detail.to_ascii_lowercase().contains("sqlite"));
     }
 }

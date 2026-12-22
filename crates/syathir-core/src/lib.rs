@@ -29,13 +29,8 @@ pub mod upload;
 pub mod uuid_v7;
 pub mod w3c;
 
-#[cfg(feature = "i18n")]
-pub mod i18n;
-#[cfg(feature = "validation")]
-pub mod validation;
-
 pub use config_loader::{load_layered_config_files, parse_layered_toml};
-pub use contract::{Contract, ContractRejection, DomainEvent, ServiceContract};
+pub use contract::DomainEvent;
 pub use correlation::{
     current_request_correlation, notify_sql_observers, record_request_sql_trace,
     register_sql_observer, scope_request_correlation, set_correlation_tenant_scope,
@@ -53,28 +48,28 @@ pub use w3c::{
 
 pub use config::{
     env_bool, env_or, env_parse, env_required, resolve_app_secret, resolve_app_secret_with,
-    AppConfig, AuthConfig, CacheConfig,
-    CorsConfig, DatabaseConfig, Env, I18nConfig, LimiterConfig, MailConfig, NotificationsConfig,
-    QueueConfig, SearchConfig, SecurityConfig, ServerConfig, StorageConfig, DEFAULT_APP_NAME,
-    DEFAULT_AUTH_COOKIE_PATH, DEFAULT_AUTH_COOKIE_SAME_SITE,
-    DEFAULT_AUTH_THROTTLE_LOCKOUT_SECS, DEFAULT_AUTH_THROTTLE_MAX_ATTEMPTS,
-    DEFAULT_AUTH_THROTTLE_WINDOW_SECS, DEFAULT_BODY_LIMIT_BYTES, DEFAULT_CACHE_DRIVER,
-    DEFAULT_CACHE_PREFIX, DEFAULT_CACHE_TTL_SECS, DEFAULT_CORS_ALLOWED_METHODS,
-    DEFAULT_CSRF_COOKIE_NAME, DEFAULT_CSRF_COOKIE_PATH, DEFAULT_CSRF_HEADER_NAME,
-    DEFAULT_DATABASE_DIR, DEFAULT_DB_CONNECT_TIMEOUT_SECS, DEFAULT_DB_IDLE_TIMEOUT_SECS,
-    DEFAULT_DB_MAX_CONNECTIONS, DEFAULT_DB_MAX_LIFETIME_SECS, DEFAULT_DB_MIN_CONNECTIONS,
-    DEFAULT_ELASTICSEARCH_URL, DEFAULT_FALLBACK_LOCALE, DEFAULT_FRAME_OPTIONS, DEFAULT_HOST, DEFAULT_HSTS_MAX_AGE_SECS,
+    AppConfig, AuthConfig, CacheConfig, CorsConfig, DatabaseConfig, Env, I18nConfig, LimiterConfig,
+    MailConfig, NotificationsConfig, QueueConfig, SearchConfig, SecurityConfig, ServerConfig,
+    StorageConfig, DEFAULT_ALT_SVC, DEFAULT_APP_NAME, DEFAULT_AUTH_COOKIE_PATH,
+    DEFAULT_AUTH_COOKIE_SAME_SITE, DEFAULT_AUTH_THROTTLE_LOCKOUT_SECS,
+    DEFAULT_AUTH_THROTTLE_MAX_ATTEMPTS, DEFAULT_AUTH_THROTTLE_WINDOW_SECS,
+    DEFAULT_BODY_LIMIT_BYTES, DEFAULT_CACHE_DRIVER, DEFAULT_CACHE_PREFIX, DEFAULT_CACHE_TTL_SECS,
+    DEFAULT_COOP, DEFAULT_CORP, DEFAULT_CORS_ALLOWED_METHODS, DEFAULT_CSRF_COOKIE_NAME,
+    DEFAULT_CSRF_COOKIE_PATH, DEFAULT_CSRF_HEADER_NAME, DEFAULT_DATABASE_DIR,
+    DEFAULT_DB_CONNECT_TIMEOUT_SECS, DEFAULT_DB_IDLE_TIMEOUT_SECS, DEFAULT_DB_MAX_CONNECTIONS,
+    DEFAULT_DB_MAX_LIFETIME_SECS, DEFAULT_DB_MIN_CONNECTIONS, DEFAULT_ELASTICSEARCH_URL,
+    DEFAULT_FALLBACK_LOCALE, DEFAULT_FRAME_OPTIONS, DEFAULT_HOST, DEFAULT_HSTS_MAX_AGE_SECS,
     DEFAULT_IDEMPOTENCY_TTL_SECS, DEFAULT_INERTIA_VERSION, DEFAULT_LOCALE, DEFAULT_LOG_LEVEL,
     DEFAULT_MAIL_DRIVER, DEFAULT_MAIL_FROM_ADDRESS, DEFAULT_MEILISEARCH_HOST,
-    DEFAULT_NOTIFICATIONS_TABLE_NAME, DEFAULT_OPENSEARCH_URL, DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS,
-    DEFAULT_PERMISSIONS_POLICY, DEFAULT_ALT_SVC, DEFAULT_COOP, DEFAULT_CORP, DEFAULT_PORT, DEFAULT_QUEUE_BACKOFF_MS,
-    DEFAULT_QUEUE_MAX_RETRIES, DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PREFIX,
+    DEFAULT_NOTIFICATIONS_TABLE_NAME, DEFAULT_OPENSEARCH_URL,
+    DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS, DEFAULT_PERMISSIONS_POLICY, DEFAULT_PORT,
+    DEFAULT_QUEUE_BACKOFF_MS, DEFAULT_QUEUE_MAX_RETRIES, DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PREFIX,
     DEFAULT_QUEUE_TABLE_NAME, DEFAULT_RATE_LIMIT_FALLBACK_KEY, DEFAULT_RATE_LIMIT_MAX,
     DEFAULT_RATE_LIMIT_WINDOW_SECS, DEFAULT_REFERRER_POLICY, DEFAULT_REMEMBER_ME_MAX_AGE_SECS,
     DEFAULT_REQUEST_ID_HEADER, DEFAULT_SEARCH_DRIVER, DEFAULT_SESSION_COOKIE_NAME,
-    DEFAULT_SESSION_TTL_SECS, DEFAULT_SIGNED_URL_EXPIRES_PARAM,
-    DEFAULT_SIGNED_URL_SIGNATURE_PARAM, DEFAULT_SQLITE_FILENAME, DEFAULT_STORAGE_DIR,
-    DEFAULT_STORAGE_DISK, DEFAULT_STORAGE_ROOT, DEFAULT_TOKEN_TTL_SECS,
+    DEFAULT_SESSION_TTL_SECS, DEFAULT_SIGNED_URL_EXPIRES_PARAM, DEFAULT_SIGNED_URL_SIGNATURE_PARAM,
+    DEFAULT_SQLITE_FILENAME, DEFAULT_STORAGE_DIR, DEFAULT_STORAGE_DISK, DEFAULT_STORAGE_ROOT,
+    DEFAULT_TOKEN_TTL_SECS,
 };
 pub use container::ServiceContainer;
 pub use crypto::{
@@ -102,8 +97,6 @@ pub fn escape_html(input: &str) -> String {
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-use tracing_subscriber::EnvFilter;
 
 pub fn now_ms() -> u64 {
     SystemTime::now()
@@ -169,18 +162,10 @@ impl AppState {
         }
     }
 
+    #[deprecated(note = "logging is initialized by syathir-http App")]
     pub fn boot_logging(&self) {
-        // Defer subscriber initialization when an OTLP endpoint is configured so
-        // `syathir_http::telemetry::init_subscriber` can attach `OtlpLayer`.
-        let otlp_configured = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
-            .ok()
-            .is_some_and(|v| !v.trim().is_empty());
-        if otlp_configured {
-            return;
-        }
-        let filter = EnvFilter::try_from_default_env()
-            .unwrap_or_else(|_| EnvFilter::new(&self.app_config.server.log_level));
-        let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+        // Logging subscriber initialization lives in `syathir-http` (behind the `telemetry` feature)
+        // so `syathir-core` stays feature-free and never triggers workspace-wide feature rebuilds.
     }
 }
 
@@ -196,7 +181,10 @@ mod tests {
         let state = AppState::with_app_config(cfg);
         assert_eq!(state.app_config.server.name, "CustomApp");
         assert_eq!(state.app_config.server.port, 9090);
-        let server_cfg = state.services.get::<ServerConfig>().expect("ServerConfig in services");
+        let server_cfg = state
+            .services
+            .get::<ServerConfig>()
+            .expect("ServerConfig in services");
         assert_eq!(server_cfg.name, "CustomApp");
         assert_eq!(server_cfg.port, 9090);
     }

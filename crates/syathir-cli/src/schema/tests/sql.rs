@@ -1,4 +1,6 @@
-use super::super::codegen::sql::{generate_migration_sql, MySqlDialect, PostgresDialect, SqliteDialect};
+use super::super::codegen::sql::{
+    generate_migration_sql, MySqlDialect, PostgresDialect, SqliteDialect,
+};
 use super::super::parser::parse_str;
 use super::super::validate::validate_schema;
 
@@ -237,4 +239,49 @@ fn test_sql_non_id_primary_keys_emit_not_null_and_primary_key() {
     assert!(token_pg.contains("id UUID NOT NULL PRIMARY KEY"));
     assert!(country_pg.contains("code VARCHAR(2) NOT NULL PRIMARY KEY"));
     assert!(country_sqlite.contains("code VARCHAR(2) NOT NULL PRIMARY KEY"));
+}
+
+#[test]
+fn test_sql_postgres_tenant_m2m_pivot_rls_generation() {
+    let source = r#"
+        model Project {
+            id id @primary
+            @tenant
+            name string
+            @manyToMany(Tag, pivot: project_tags)
+        }
+        model Tag {
+            id id @primary
+            label string
+        }
+    "#;
+    let ast = parse_str(source).unwrap();
+    let ir = validate_schema(&ast).unwrap();
+    let sql = super::super::codegen::sql::generate_migration_sql_with_models(
+        &ir.models[0],
+        &ir.models,
+        &PostgresDialect,
+    );
+    assert!(sql.contains("CREATE TABLE IF NOT EXISTS project_tags ("));
+    assert!(sql.contains("tenant_id BIGINT NOT NULL,"));
+    assert!(sql.contains("PRIMARY KEY (tenant_id, project_id, tag_id)"));
+    assert!(sql.contains("ALTER TABLE project_tags ENABLE ROW LEVEL SECURITY;"));
+    assert!(sql.contains("ALTER TABLE project_tags FORCE ROW LEVEL SECURITY;"));
+    assert!(sql.contains("CREATE POLICY project_tags_tenant_isolation_policy ON project_tags"));
+}
+
+#[test]
+fn test_sql_id_column_uses_strip_prefix_when_name_matches_type_substring() {
+    let source = r#"
+        model RefCheck {
+            id id @primary
+            INT id
+        }
+    "#;
+    let ast = parse_str(source).unwrap();
+    let ir = validate_schema(&ast).unwrap();
+    let sqlite_sql = generate_migration_sql(&ir.models[0], &SqliteDialect);
+    assert!(sqlite_sql.contains("INT INTEGER NOT NULL"));
+    let pg_sql = generate_migration_sql(&ir.models[0], &PostgresDialect);
+    assert!(pg_sql.contains("INT BIGINT NOT NULL"));
 }

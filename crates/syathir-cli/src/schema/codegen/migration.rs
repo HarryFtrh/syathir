@@ -343,16 +343,6 @@ PRAGMA foreign_keys=on;"
             );
         }
 
-        for idx in &model_diff.added_indexes {
-            let idx_name = format!("idx_{table_name}_{}", idx.column_name);
-            let unique = if idx.is_unique { "UNIQUE " } else { "" };
-            up_lines.push(format!(
-                "CREATE {unique}INDEX {idx_name} ON {table_name} ({});",
-                idx.column_name
-            ));
-            down_lines.insert(0, drop_index_sql(dialect, &table_name, &idx_name));
-        }
-
         for idx in &model_diff.dropped_indexes {
             let idx_name = format!("idx_{table_name}_{}", idx.column_name);
             let unique = if idx.is_unique { "UNIQUE " } else { "" };
@@ -364,6 +354,16 @@ PRAGMA foreign_keys=on;"
                     idx.column_name
                 ),
             );
+        }
+
+        for idx in &model_diff.added_indexes {
+            let idx_name = format!("idx_{table_name}_{}", idx.column_name);
+            let unique = if idx.is_unique { "UNIQUE " } else { "" };
+            up_lines.push(format!(
+                "CREATE {unique}INDEX {idx_name} ON {table_name} ({});",
+                idx.column_name
+            ));
+            down_lines.insert(0, drop_index_sql(dialect, &table_name, &idx_name));
         }
     }
 

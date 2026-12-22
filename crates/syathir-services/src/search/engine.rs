@@ -6,7 +6,6 @@ use crate::search::query::{RawSearchResult, SearchQuery};
 
 #[async_trait]
 pub trait SearchEngine: Send + Sync {
-
     fn name(&self) -> &'static str;
 
     async fn search(&self, query: &SearchQuery) -> Result<RawSearchResult>;

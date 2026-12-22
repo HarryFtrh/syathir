@@ -7,13 +7,13 @@ pub mod redirect;
 pub mod response;
 pub use crate::view;
 
+pub use crate::view::{escape_html, render, render_template, view, View, ViewEngine};
 pub use config::InertiaConfig;
 pub use error::InertiaError;
 pub use extractor::{Inertia, InertiaSharedProps};
 pub use headers::*;
 pub use page::InertiaPage;
 pub use response::InertiaResponse;
-pub use crate::view::{escape_html, render, render_template, view, View, ViewEngine};
 
 #[cfg(test)]
 mod tests {
@@ -303,7 +303,10 @@ mod tests {
             .unwrap()
             .with_defer("analytics");
 
-        assert_eq!(resp.page.props.get("analytics"), Some(&json!({ "revenue": 1000 })));
+        assert_eq!(
+            resp.page.props.get("analytics"),
+            Some(&json!({ "revenue": 1000 }))
+        );
         assert!(resp.page.props.get("orders").is_none());
         assert!(resp.page.deferred_props.is_none());
     }
@@ -312,7 +315,9 @@ mod tests {
     async fn test_inertia_ssr_template_builder_and_fallback() {
         let config = InertiaConfig::new("v1.0")
             .with_ssr(true)
-            .with_root_template("<!DOCTYPE html><html><head>@inertiaHead</head><body>@inertia</body></html>");
+            .with_root_template(
+                "<!DOCTYPE html><html><head>@inertiaHead</head><body>@inertia</body></html>",
+            );
 
         let inertia = Inertia {
             is_inertia: false,
@@ -321,17 +326,48 @@ mod tests {
             ..Default::default()
         };
 
-        let resp = inertia.render("Dashboard", json!({ "user": "Alice" })).unwrap();
-        let head = vec!["<title>Dashboard</title>".to_string(), "<meta name=\"description\">".to_string()];
+        let resp = inertia
+            .render("Dashboard", json!({ "user": "Alice" }))
+            .unwrap();
+        let head = vec![
+            "<title>Dashboard</title>".to_string(),
+            "<meta name=\"description\">".to_string(),
+        ];
         let body = "<div id=\"app\" data-page=\"...\"><h1>Hello SSR</h1></div>";
         let ssr_html = resp.build_ssr_html(&head, body);
         assert!(ssr_html.contains("<title>Dashboard</title>"));
         assert!(ssr_html.contains("<meta name=\"description\">"));
         assert!(ssr_html.contains("<h1>Hello SSR</h1>"));
 
-        let ssr_resp = inertia.render_ssr("Dashboard", json!({ "user": "Alice" })).await.unwrap();
+        let ssr_resp = inertia
+            .render_ssr("Dashboard", json!({ "user": "Alice" }))
+            .await
+            .unwrap();
         let http_res = ssr_resp.into_response();
         assert_eq!(http_res.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn test_inertia_ssr_preserves_literal_placeholder_inside_head() {
+        let config = InertiaConfig::new("v1.0")
+            .with_ssr(true)
+            .with_root_template(
+                "<!DOCTYPE html><html><head>@inertiaHead</head><body>@inertia</body></html>",
+            );
+        let inertia = Inertia {
+            is_inertia: false,
+            url: "/posts".into(),
+            config: Arc::new(config),
+            ..Default::default()
+        };
+        let resp = inertia.render("Posts", json!({})).unwrap();
+        let head = vec![r#"<meta name="description" content="@inertia">"#.to_string()];
+        let body = "<main>SSR_BODY_ONLY</main>";
+        let html = resp.build_ssr_html(&head, body);
+
+        assert!(html.contains(r#"<head><meta name="description" content="@inertia"></head>"#));
+        assert!(html.contains("<body><main>SSR_BODY_ONLY</main></body>"));
+        assert_eq!(html.matches("SSR_BODY_ONLY").count(), 1);
     }
 
     #[tokio::test]
@@ -344,7 +380,9 @@ mod tests {
         inertia.share("appName", "Syathir Enterprise");
         inertia.share("auth_user", json!({ "id": 1, "name": "Admin" }));
 
-        let resp = inertia.render("Profile", json!({ "bio": "Rust Developer" })).unwrap();
+        let resp = inertia
+            .render("Profile", json!({ "bio": "Rust Developer" }))
+            .unwrap();
         let props = resp.page.props;
         assert_eq!(props["appName"], "Syathir Enterprise");
         assert_eq!(props["auth_user"]["name"], "Admin");

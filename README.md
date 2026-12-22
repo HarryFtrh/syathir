@@ -10,7 +10,7 @@
 
 ### Why Syathir?
 
-- **Lean PostgreSQL-first default**: Fast compiles with 12 core features (`orm`, `postgres`, `auth`, `database-auth`, `validation`, `module`, `view`, `inertia`, `cache`, `limiter`, `telemetry`, `macros`). Opt into Redis, SQLite, MySQL, ClickHouse, S3, SMTP, Queue, Search, OAuth, or OTLP only when needed.
+- **Lean PostgreSQL-first default**: Fast compiles with 14 core features (`orm`, `postgres`, `column-encryption`, `auth`, `database-auth`, `validation`, `module`, `view`, `inertia`, `cache`, `limiter`, `telemetry`, `rfc-extras`, `macros`). Opt into Redis, SQLite, MySQL, ClickHouse, S3, SMTP, Queue, Search, OAuth, SSR, or OTLP only when needed.
 - **Fullstack & API-ready**: Built-in Inertia (Vue 3 default, Svelte 5, React 18), server-side `view` templates, single-binary `EmbeddedAssets`, and OpenAPI 3.1 / TypeScript codegen.
 - **Zero-unsafe, security-first**: Argon2id passwords, typed `RbacSeeder` (0 raw SQL), `syathir auth create-admin`, RFC 6648 `csrf-token`, `syathir doctor` CVE audit, and redacted runtime `/_ops` dashboard.
 - **Modular monolith → microservice**: Slice apps by domain modules, and extract any module with `syathir split module <name> [--grpc]`.
@@ -21,8 +21,6 @@
 cargo install --path crates/syathir-cli
 syathir new my_app
 cd my_app
-cp .env.example .env
-syathir env key
 syathir db setup
 syathir dev
 ```
@@ -50,7 +48,7 @@ Other root docs: [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md) · [
 
 ### Kenapa Syathir?
 
-- **Default ramping berbasis PostgreSQL**: Compile cepat dengan 12 fitur inti (`orm`, `postgres`, `auth`, `database-auth`, `validation`, `module`, `view`, `inertia`, `cache`, `limiter`, `telemetry`, `macros`). Fitur tambahan seperti Redis, SQLite, MySQL, ClickHouse, S3, SMTP, Queue, Search, OAuth, dan OTLP cukup diaktifkan sesuai kebutuhan.
+- **Default ramping berbasis PostgreSQL**: Compile cepat dengan 14 fitur inti (`orm`, `postgres`, `column-encryption`, `auth`, `database-auth`, `validation`, `module`, `view`, `inertia`, `cache`, `limiter`, `telemetry`, `rfc-extras`, `macros`). Fitur tambahan seperti Redis, SQLite, MySQL, ClickHouse, S3, SMTP, Queue, Search, OAuth, SSR, dan OTLP cukup diaktifkan sesuai kebutuhan.
 - **Fullstack & siap API**: Inertia bawaan (default Vue 3, juga mendukung Svelte 5 & React 18), template `view`, single-binary `EmbeddedAssets`, serta codegen OpenAPI 3.1 & TypeScript.
 - **Tanpa `unsafe`, keamanan bawaan**: Password Argon2id, `RbacSeeder` bertipe (tanpa raw SQL), `syathir auth create-admin`, header CSRF RFC 6648 (`csrf-token`), audit CVE via `syathir doctor`, dan dashboard `/_ops` dengan sensor env otomatis.
 - **Modular monolith → microservice**: Pisahkan kode per domain modul, lalu ekstrak kapan saja lewat `syathir split module <nama> [--grpc]`.
@@ -61,8 +59,6 @@ Other root docs: [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md) · [
 cargo install --path crates/syathir-cli
 syathir new my_app
 cd my_app
-cp .env.example .env
-syathir env key
 syathir db setup
 syathir dev
 ```

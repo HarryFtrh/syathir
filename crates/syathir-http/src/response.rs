@@ -140,7 +140,9 @@ impl ApiError {
         let raw = err.to_string();
         let problem = crate::problem::ProblemDetails::from_db_error(context, &raw);
         let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::BAD_REQUEST);
-        let msg = problem.detail.unwrap_or_else(|| format!("{context}: {raw}"));
+        let msg = problem
+            .detail
+            .unwrap_or_else(|| format!("{context}: {raw}"));
         Self::new(status, msg)
     }
 
@@ -207,7 +209,8 @@ impl IntoResponse for ApiError {
         let mut res = problem.into_response();
         if let Some(secs) = self.retry_after {
             if let Ok(hv) = axum::http::HeaderValue::from_str(&secs.to_string()) {
-                res.headers_mut().insert(axum::http::header::RETRY_AFTER, hv);
+                res.headers_mut()
+                    .insert(axum::http::header::RETRY_AFTER, hv);
             }
         }
         res
@@ -240,7 +243,14 @@ impl<T, E: std::fmt::Display> ResultApiExt<T, E> for std::result::Result<T, E> {
     }
 
     fn or_internal(self, ctx: &str) -> HttpResult<T> {
-        self.map_err(|e| ApiError::internal(format!("{ctx}: {e}")))
+        self.map_err(|e| {
+            if syathir_core::is_production_like() {
+                tracing::error!(context = %ctx, error = %e, "Internal server error");
+                ApiError::internal("Internal server error")
+            } else {
+                ApiError::internal(format!("{ctx}: {e}"))
+            }
+        })
     }
 
     fn or_conflict(self, ctx: &str) -> HttpResult<T> {
@@ -311,10 +321,18 @@ where
             .cloned()
             .map(Inject)
             .ok_or_else(|| {
-                ApiError::internal(format!(
-                    "Missing injected service `{}` — register it via `.with_extension(...)`",
-                    std::any::type_name::<T>()
-                ))
+                let type_name = std::any::type_name::<T>();
+                if syathir_core::is_production_like() {
+                    tracing::error!(
+                        service_type = %type_name,
+                        "Missing injected service — register it via `.with_extension(...)`"
+                    );
+                    ApiError::internal("Internal server error")
+                } else {
+                    ApiError::internal(format!(
+                        "Missing injected service `{type_name}` — register it via `.with_extension(...)`"
+                    ))
+                }
             })
     }
 }
@@ -418,12 +436,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn client_ip_joins_multiple_x_forwarded_for_headers_and_uses_configured_trusted_proxies() {
+    async fn client_ip_joins_multiple_x_forwarded_for_headers_and_uses_configured_trusted_proxies()
+    {
         let mut req = Request::builder().uri("/").body(()).unwrap();
         req.headers_mut()
             .append("x-forwarded-for", HeaderValue::from_static("198.51.100.10"));
-        req.headers_mut()
-            .append("x-forwarded-for", HeaderValue::from_static("203.0.113.5, 192.0.2.2"));
+        req.headers_mut().append(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.5, 192.0.2.2"),
+        );
 
         let mut app_config = syathir_core::AppConfig::default();
         app_config.server.trusted_proxies = vec!["127.0.0.1".to_string(), "192.0.2.2".to_string()];

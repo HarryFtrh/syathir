@@ -29,7 +29,10 @@ async fn load_http_router_and_sqlite_500_concurrent_requests() {
         get(move || {
             let db = db_clone.clone();
             async move {
-                match db.exec("INSERT INTO hits (worker) VALUES (?)", (1_i64,)).await {
+                match db
+                    .exec("INSERT INTO hits (worker) VALUES (?)", (1_i64,))
+                    .await
+                {
                     Ok(_) => StatusCode::OK,
                     Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
                 }
@@ -58,9 +61,14 @@ async fn load_http_router_and_sqlite_500_concurrent_requests() {
         }
     }
     let elapsed = start.elapsed();
-    eprintln!("[LOAD] 500 concurrent HTTP+SQLite requests: ok={ok}, err={err}, elapsed={elapsed:?}");
+    eprintln!(
+        "[LOAD] 500 concurrent HTTP+SQLite requests: ok={ok}, err={err}, elapsed={elapsed:?}"
+    );
 
-    assert_eq!(err, 0, "Expected 0 failed requests under 500 concurrent hits");
+    assert_eq!(
+        err, 0,
+        "Expected 0 failed requests under 500 concurrent hits"
+    );
     assert_eq!(ok, 500);
 }
 
@@ -122,7 +130,6 @@ async fn chaos_idempotency_50_concurrent_identical_posts() {
             post(move || {
                 let counter = exec_clone.clone();
                 async move {
-
                     tokio::time::sleep(Duration::from_millis(20)).await;
                     let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
                     (StatusCode::CREATED, format!("{{\"order_id\":{n}}}"))

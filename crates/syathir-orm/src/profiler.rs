@@ -135,7 +135,7 @@ impl QueryProfiler {
             guard.remove(0);
         }
         guard.push(QueryRecord {
-            sql: sql.to_string(),
+            sql: normalized_sql.clone(),
             normalized_sql,
             duration_ms,
             is_slow,
@@ -152,13 +152,24 @@ impl QueryProfiler {
         let mut out = String::new();
         out.push_str("# HELP syathir_profiler_queries_buffered Number of buffered SQL queries\n");
         out.push_str("# TYPE syathir_profiler_queries_buffered gauge\n");
-        out.push_str(&format!("syathir_profiler_queries_buffered {}\n", report.total_queries));
+        out.push_str(&format!(
+            "syathir_profiler_queries_buffered {}\n",
+            report.total_queries
+        ));
         out.push_str("# HELP syathir_profiler_slow_queries_buffered Buffered slow SQL queries\n");
         out.push_str("# TYPE syathir_profiler_slow_queries_buffered gauge\n");
-        out.push_str(&format!("syathir_profiler_slow_queries_buffered {}\n", report.slow_queries.len()));
-        out.push_str("# HELP syathir_profiler_duration_ms_sum Sum of buffered SQL durations in ms\n");
+        out.push_str(&format!(
+            "syathir_profiler_slow_queries_buffered {}\n",
+            report.slow_queries.len()
+        ));
+        out.push_str(
+            "# HELP syathir_profiler_duration_ms_sum Sum of buffered SQL durations in ms\n",
+        );
         out.push_str("# TYPE syathir_profiler_duration_ms_sum gauge\n");
-        out.push_str(&format!("syathir_profiler_duration_ms_sum {:.3}\n", report.total_duration_ms));
+        out.push_str(&format!(
+            "syathir_profiler_duration_ms_sum {:.3}\n",
+            report.total_duration_ms
+        ));
         out
     }
 
@@ -166,8 +177,7 @@ impl QueryProfiler {
         let guard = self.records.read().unwrap_or_else(|e| e.into_inner());
         let total_queries = guard.len();
         let total_duration_ms: f64 = guard.iter().map(|r| r.duration_ms).sum();
-        let slow_queries: Vec<QueryRecord> =
-            guard.iter().filter(|r| r.is_slow).cloned().collect();
+        let slow_queries: Vec<QueryRecord> = guard.iter().filter(|r| r.is_slow).cloned().collect();
 
         let mut counts: HashMap<&str, usize> = HashMap::new();
         for rec in guard.iter() {
@@ -203,9 +213,33 @@ pub fn normalize_sql_shape(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len());
     let mut chars = sql.chars().peekable();
     let mut prev_space = false;
+    let mut prev_char: Option<char> = None;
 
     while let Some(c) = chars.next() {
-        if c == '\'' {
+        let prev_is_ident_or_param =
+            prev_char.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$');
+
+        if (c == 'e' || c == 'E') && !prev_is_ident_or_param && chars.peek() == Some(&'\'') {
+            let _ = chars.next();
+            out.push('?');
+            while let Some(next) = chars.next() {
+                if next == '\\' {
+                    let _ = chars.next();
+                } else if next == '\'' {
+                    if chars.peek() == Some(&'\'') {
+                        let _ = chars.next();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            prev_space = false;
+            prev_char = Some('?');
+        } else if (c == 'x' || c == 'X' || c == 'b' || c == 'B')
+            && !prev_is_ident_or_param
+            && chars.peek() == Some(&'\'')
+        {
+            let _ = chars.next();
             out.push('?');
             while let Some(next) = chars.next() {
                 if next == '\'' {
@@ -217,14 +251,121 @@ pub fn normalize_sql_shape(sql: &str) -> String {
                 }
             }
             prev_space = false;
+            prev_char = Some('?');
+        } else if c == '\'' {
+            out.push('?');
+            while let Some(next) = chars.next() {
+                if next == '\\' {
+                    if matches!(chars.peek(), Some('\'') | Some('\\')) {
+                        let _ = chars.next();
+                    }
+                } else if next == '\'' {
+                    if chars.peek() == Some(&'\'') {
+                        let _ = chars.next();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            prev_space = false;
+            prev_char = Some('?');
+        } else if c == '$' {
+            let mut lookahead = chars.clone();
+            let mut tag = String::new();
+            let mut is_dollar_quote = false;
+            if lookahead.peek() == Some(&'$') {
+                let _ = lookahead.next();
+                is_dollar_quote = true;
+            } else if lookahead
+                .peek()
+                .is_some_and(|ch| ch.is_ascii_alphabetic() || *ch == '_')
+            {
+                while let Some(&ch) = lookahead.peek() {
+                    if ch.is_ascii_alphanumeric() || ch == '_' {
+                        tag.push(ch);
+                        let _ = lookahead.next();
+                    } else {
+                        break;
+                    }
+                }
+                if lookahead.peek() == Some(&'$') {
+                    let _ = lookahead.next();
+                    is_dollar_quote = true;
+                }
+            }
+            if is_dollar_quote {
+                chars = lookahead;
+                out.push('?');
+                while let Some(nc) = chars.next() {
+                    if nc == '$' {
+                        let mut close = chars.clone();
+                        let mut matched = true;
+                        for expected in tag.chars() {
+                            if close.next() != Some(expected) {
+                                matched = false;
+                                break;
+                            }
+                        }
+                        if matched && close.next() == Some('$') {
+                            chars = close;
+                            break;
+                        }
+                    }
+                }
+                prev_space = false;
+                prev_char = Some('?');
+            } else {
+                out.push('$');
+                prev_space = false;
+                prev_char = Some('$');
+            }
+        } else if c.is_ascii_digit() && !prev_is_ident_or_param {
+            out.push('?');
+            if c == '0' && matches!(chars.peek(), Some('x' | 'X')) {
+                let _ = chars.next();
+                while chars.peek().is_some_and(|ch| ch.is_ascii_hexdigit()) {
+                    let _ = chars.next();
+                }
+            } else {
+                while chars.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                    let _ = chars.next();
+                }
+                if chars.peek() == Some(&'.') {
+                    let mut dot_lookahead = chars.clone();
+                    let _ = dot_lookahead.next();
+                    if dot_lookahead.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                        let _ = chars.next();
+                        while chars.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                            let _ = chars.next();
+                        }
+                    }
+                }
+                if matches!(chars.peek(), Some('e' | 'E')) {
+                    let mut exp_lookahead = chars.clone();
+                    let _ = exp_lookahead.next();
+                    if matches!(exp_lookahead.peek(), Some('+' | '-')) {
+                        let _ = exp_lookahead.next();
+                    }
+                    if exp_lookahead.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                        chars = exp_lookahead;
+                        while chars.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                            let _ = chars.next();
+                        }
+                    }
+                }
+            }
+            prev_space = false;
+            prev_char = Some('?');
         } else if c.is_ascii_whitespace() {
             if !prev_space && !out.is_empty() {
                 out.push(' ');
                 prev_space = true;
             }
+            prev_char = Some(' ');
         } else {
             out.push(c);
             prev_space = false;
+            prev_char = Some(c);
         }
     }
 
@@ -255,5 +396,32 @@ mod tests {
             report.n_plus_one_alerts[0].normalized_sql,
             "SELECT * FROM order_items WHERE order_id = ?"
         );
+    }
+
+    #[test]
+    fn profiler_redacts_literals_in_stored_sql() {
+        let profiler = QueryProfiler::new(1.0, 5);
+        let raw = r"SELECT col1 FROM users WHERE email = 'alice@secret.test' AND pin = 987654 AND note = $$private-token$$ AND code = E'it\'s-secret' AND blob = X'DEADBEEF' AND mask = 0xCAFE AND amt = 12.34 AND exp = 1e-5 AND id = $1";
+        profiler.record(raw, Duration::from_millis(10));
+
+        let report = profiler.report();
+        assert_eq!(report.slow_queries.len(), 1);
+        let stored = &report.slow_queries[0].sql;
+        assert_eq!(
+            stored,
+            "SELECT col1 FROM users WHERE email = ? AND pin = ? AND note = ? AND code = ? AND blob = ? AND mask = ? AND amt = ? AND exp = ? AND id = $1"
+        );
+        for leaked in [
+            "alice@secret.test",
+            "987654",
+            "private-token",
+            "it\\'s-secret",
+            "DEADBEEF",
+            "CAFE",
+            "12.34",
+            "1e-5",
+        ] {
+            assert!(!stored.contains(leaked), "leaked `{leaked}` in `{stored}`");
+        }
     }
 }

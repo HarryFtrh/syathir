@@ -2,7 +2,6 @@ use super::*;
 
 #[async_trait]
 pub trait Migration: Send + Sync {
-
     fn name(&self) -> &'static str;
 
     async fn up(&self, db: &Db) -> Result<()>;
@@ -19,7 +18,7 @@ impl Default for RustMigrator {
     fn default() -> Self {
         Self {
             migrations: Vec::new(),
-            table_name: "_syathir_migrations".to_string(),
+            table_name: syathir_core::env_or("RUST_MIGRATIONS_TABLE", "_syathir_migrations"),
         }
     }
 }
@@ -69,7 +68,7 @@ impl RustMigrator {
         let lock_key = self.lock_key();
         let lock = crate::migrate::acquire_migration_lock(db, lock_key).await?;
         let res = self.up_unlocked(db).await;
-        crate::migrate::release_migration_lock(lock, lock_key).await;
+        lock.release().await;
         res
     }
 
@@ -130,7 +129,7 @@ impl RustMigrator {
         let lock_key = self.lock_key();
         let lock = crate::migrate::acquire_migration_lock(db, lock_key).await?;
         let res = self.down_unlocked(db, steps).await;
-        crate::migrate::release_migration_lock(lock, lock_key).await;
+        lock.release().await;
         res
     }
 

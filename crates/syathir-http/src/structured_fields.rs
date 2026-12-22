@@ -11,7 +11,6 @@ pub enum SfItem {
 }
 
 impl SfItem {
-
     pub fn serialize(&self) -> String {
         match self {
             SfItem::Integer(i) => i.to_string(),
@@ -105,7 +104,11 @@ impl SfDictionary {
     }
 
     pub fn get(&self, key: &str) -> Option<&SfValue> {
-        self.entries.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v)
+        self.entries
+            .iter()
+            .rev()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v)
     }
 
     pub fn serialize(&self) -> String {
@@ -201,7 +204,9 @@ impl<'a> SfParser<'a> {
             Some(':') => self.parse_byte_sequence(),
             Some(ch) if ch == '-' || ch.is_ascii_digit() => self.parse_number(),
             Some(ch) if ch.is_ascii_alphabetic() || ch == '*' => self.parse_token(),
-            _ => Err(SyathirError::Validation("Invalid structured field bare item".into())),
+            _ => Err(SyathirError::Validation(
+                "Invalid structured field bare item".into(),
+            )),
         }
     }
 
@@ -210,7 +215,9 @@ impl<'a> SfParser<'a> {
         match self.next_char() {
             Some('1') => Ok(SfItem::Boolean(true)),
             Some('0') => Ok(SfItem::Boolean(false)),
-            _ => Err(SyathirError::Validation("Invalid structured field boolean (expected 0 or 1)".into())),
+            _ => Err(SyathirError::Validation(
+                "Invalid structured field boolean (expected 0 or 1)".into(),
+            )),
         }
     }
 
@@ -221,7 +228,9 @@ impl<'a> SfParser<'a> {
             match ch {
                 '\\' => {
                     let next = self.next_char().ok_or_else(|| {
-                        SyathirError::Validation("Unterminated string escape in structured field".into())
+                        SyathirError::Validation(
+                            "Unterminated string escape in structured field".into(),
+                        )
                     })?;
                     out.push(next);
                 }
@@ -229,7 +238,9 @@ impl<'a> SfParser<'a> {
                 c => out.push(c),
             }
         }
-        Err(SyathirError::Validation("Unterminated string in structured field".into()))
+        Err(SyathirError::Validation(
+            "Unterminated string in structured field".into(),
+        ))
     }
 
     fn parse_byte_sequence(&mut self) -> Result<SfItem> {
@@ -241,14 +252,16 @@ impl<'a> SfParser<'a> {
                 self.pos += 1;
                 use base64::engine::general_purpose::STANDARD;
                 use base64::Engine;
-                let bytes = STANDARD
-                    .decode(b64_str)
-                    .map_err(|e| SyathirError::Validation(format!("Invalid base64 byte sequence: {e}")))?;
+                let bytes = STANDARD.decode(b64_str).map_err(|e| {
+                    SyathirError::Validation(format!("Invalid base64 byte sequence: {e}"))
+                })?;
                 return Ok(SfItem::ByteSequence(bytes));
             }
             self.pos += ch.len_utf8();
         }
-        Err(SyathirError::Validation("Unterminated byte sequence in structured field".into()))
+        Err(SyathirError::Validation(
+            "Unterminated byte sequence in structured field".into(),
+        ))
     }
 
     fn parse_number(&mut self) -> Result<SfItem> {
@@ -269,14 +282,14 @@ impl<'a> SfParser<'a> {
         }
         let slice = &self.input[start..self.pos];
         if is_decimal {
-            let val: f64 = slice
-                .parse()
-                .map_err(|e| SyathirError::Validation(format!("Invalid decimal in structured field: {e}")))?;
+            let val: f64 = slice.parse().map_err(|e| {
+                SyathirError::Validation(format!("Invalid decimal in structured field: {e}"))
+            })?;
             Ok(SfItem::Decimal(val))
         } else {
-            let val: i64 = slice
-                .parse()
-                .map_err(|e| SyathirError::Validation(format!("Invalid integer in structured field: {e}")))?;
+            let val: i64 = slice.parse().map_err(|e| {
+                SyathirError::Validation(format!("Invalid integer in structured field: {e}"))
+            })?;
             Ok(SfItem::Integer(val))
         }
     }
@@ -332,14 +345,22 @@ impl<'a> SfParser<'a> {
     fn parse_key(&mut self) -> Result<String> {
         let start = self.pos;
         while let Some(ch) = self.peek() {
-            if ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-' || ch == '.' || ch == '*' {
+            if ch.is_ascii_lowercase()
+                || ch.is_ascii_digit()
+                || ch == '_'
+                || ch == '-'
+                || ch == '.'
+                || ch == '*'
+            {
                 self.pos += 1;
             } else {
                 break;
             }
         }
         if start == self.pos {
-            return Err(SyathirError::Validation("Empty key in structured field parameter".into()));
+            return Err(SyathirError::Validation(
+                "Empty key in structured field parameter".into(),
+            ));
         }
         Ok(self.input[start..self.pos].to_string())
     }
@@ -356,7 +377,10 @@ impl<'a> SfParser<'a> {
                 self.pos += 1;
                 let item = self.parse_bare_item()?;
                 let params = self.parse_parameters()?;
-                SfValue { item, parameters: params }
+                SfValue {
+                    item,
+                    parameters: params,
+                }
             } else {
                 let params = self.parse_parameters()?;
                 SfValue {

@@ -1,4 +1,6 @@
-use super::ir::{Field, Model, Schema};
+use super::ast::Span;
+use super::ir::{Field, Model, ResolvedDefault, ResolvedType, Schema};
+use super::symbols::FieldId;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -26,6 +28,8 @@ pub struct ModelDiff {
     pub altered_fields: Vec<FieldAlterDiff>,
     pub added_indexes: Vec<IndexDiff>,
     pub dropped_indexes: Vec<IndexDiff>,
+    pub timestamps_changed: bool,
+    pub soft_deletes_changed: bool,
 }
 
 impl ModelDiff {
@@ -35,6 +39,8 @@ impl ModelDiff {
             && self.altered_fields.is_empty()
             && self.added_indexes.is_empty()
             && self.dropped_indexes.is_empty()
+            && !self.timestamps_changed
+            && !self.soft_deletes_changed
     }
 }
 
@@ -89,6 +95,32 @@ pub fn diff_schemas(old: &Schema, new: &Schema) -> SchemaDiff {
     }
 }
 
+fn synthetic_datetime_field(
+    name: &str,
+    optional: bool,
+    default_value: Option<ResolvedDefault>,
+) -> Field {
+    Field {
+        id: FieldId(usize::MAX),
+        name: name.to_string(),
+        field_type: ResolvedType::DateTime,
+        optional,
+        is_primary: false,
+        is_autoincrement: false,
+        is_unique: false,
+        is_indexed: false,
+        scope: None,
+        min_val: None,
+        max_len: None,
+        is_email: false,
+        default_value,
+        foreign_key: None,
+        check_expr: None,
+        regex_pattern: None,
+        span: Span::dummy(),
+    }
+}
+
 fn diff_model(old: &Model, new: &Model) -> ModelDiff {
     let old_fields: HashMap<&str, &Field> =
         old.fields.iter().map(|f| (f.name.as_str(), f)).collect();
@@ -103,19 +135,23 @@ fn diff_model(old: &Model, new: &Model) -> ModelDiff {
 
     for new_f in &new.fields {
         if let Some(old_f) = old_fields.get(new_f.name.as_str()) {
-
-            if (new_f.is_unique && !old_f.is_unique) || (new_f.is_indexed && !old_f.is_indexed) {
-                added_indexes.push(IndexDiff {
-                    column_name: new_f.name.clone(),
-                    is_unique: new_f.is_unique,
-                });
-            }
-
-            if (!new_f.is_unique && old_f.is_unique) || (!new_f.is_indexed && old_f.is_indexed) {
-                dropped_indexes.push(IndexDiff {
-                    column_name: new_f.name.clone(),
-                    is_unique: old_f.is_unique,
-                });
+            let old_idx = (!old_f.is_primary && (old_f.is_unique || old_f.is_indexed))
+                .then_some(old_f.is_unique);
+            let new_idx = (!new_f.is_primary && (new_f.is_unique || new_f.is_indexed))
+                .then_some(new_f.is_unique);
+            if old_idx != new_idx {
+                if let Some(was_unique) = old_idx {
+                    dropped_indexes.push(IndexDiff {
+                        column_name: old_f.name.clone(),
+                        is_unique: was_unique,
+                    });
+                }
+                if let Some(is_unique) = new_idx {
+                    added_indexes.push(IndexDiff {
+                        column_name: new_f.name.clone(),
+                        is_unique,
+                    });
+                }
             }
 
             if new_f.field_type != old_f.field_type
@@ -138,6 +174,47 @@ fn diff_model(old: &Model, new: &Model) -> ModelDiff {
         }
     }
 
+    let timestamps_changed = old.has_timestamps != new.has_timestamps;
+    let soft_deletes_changed = old.is_soft_deletes != new.is_soft_deletes;
+
+    if timestamps_changed {
+        for ts_col in ["created_at", "updated_at"] {
+            if new.has_timestamps
+                && !old_fields.contains_key(ts_col)
+                && !added_fields.iter().any(|f| f.name == ts_col)
+            {
+                added_fields.push(synthetic_datetime_field(
+                    ts_col,
+                    false,
+                    Some(ResolvedDefault::Now),
+                ));
+            } else if !new.has_timestamps
+                && !new_fields.contains_key(ts_col)
+                && !dropped_fields.iter().any(|f| f.name == ts_col)
+            {
+                dropped_fields.push(synthetic_datetime_field(
+                    ts_col,
+                    false,
+                    Some(ResolvedDefault::Now),
+                ));
+            }
+        }
+    }
+
+    if soft_deletes_changed
+        && new.is_soft_deletes
+        && !old_fields.contains_key("deleted_at")
+        && !added_fields.iter().any(|f| f.name == "deleted_at")
+    {
+        added_fields.push(synthetic_datetime_field("deleted_at", true, None));
+    } else if soft_deletes_changed
+        && !new.is_soft_deletes
+        && !new_fields.contains_key("deleted_at")
+        && !dropped_fields.iter().any(|f| f.name == "deleted_at")
+    {
+        dropped_fields.push(synthetic_datetime_field("deleted_at", true, None));
+    }
+
     ModelDiff {
         model_name: new.name.clone(),
         old_model: (*old).clone(),
@@ -147,5 +224,7 @@ fn diff_model(old: &Model, new: &Model) -> ModelDiff {
         altered_fields,
         added_indexes,
         dropped_indexes,
+        timestamps_changed,
+        soft_deletes_changed,
     }
 }

@@ -10,13 +10,15 @@ pub struct CursorQuery {
 }
 
 impl CursorQuery {
-
     pub fn clamped_limit(&self, default_limit: i64, max_limit: i64) -> i64 {
-        self.limit.unwrap_or(default_limit).clamp(1, max_limit.max(1))
+        self.limit
+            .unwrap_or(default_limit)
+            .clamp(1, max_limit.max(1))
     }
 
     pub fn fetch_limit(&self, default_limit: i64, max_limit: i64) -> i64 {
-        self.clamped_limit(default_limit, max_limit).saturating_add(1)
+        self.clamped_limit(default_limit, max_limit)
+            .saturating_add(1)
     }
 
     pub fn cursor_pair(&self) -> Option<(&str, i64)> {
@@ -41,7 +43,6 @@ pub struct CursorPage<T> {
 }
 
 impl<T> CursorPage<T> {
-
     pub fn from_oversampled<F>(mut rows: Vec<T>, limit: i64, extract_cursor: F) -> Self
     where
         F: Fn(&T) -> CursorPoint,

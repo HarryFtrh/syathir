@@ -14,7 +14,6 @@ pub struct SingleFlight {
 }
 
 impl SingleFlight {
-
     pub fn new() -> Self {
         Self::default()
     }
@@ -24,7 +23,6 @@ impl SingleFlight {
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = Result<String>> + Send + 'static,
     {
-
         let waiter_rx = {
             let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(sender) = map.get(key) {
@@ -40,14 +38,8 @@ impl SingleFlight {
             return match rx.recv().await {
                 Ok(Ok(val)) => Ok(val),
                 Ok(Err(err_msg)) => Err(SyathirError::Internal(err_msg)),
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-
-                    fetcher().await
-                }
-                Err(broadcast::error::RecvError::Closed) => {
-
-                    fetcher().await
-                }
+                Err(broadcast::error::RecvError::Lagged(_)) => fetcher().await,
+                Err(broadcast::error::RecvError::Closed) => fetcher().await,
             };
         }
 
@@ -140,9 +132,7 @@ mod tests {
         leader_handle.abort();
 
         let res = sf
-            .execute("cancel_key", || async {
-                Ok("fallback_result".to_string())
-            })
+            .execute("cancel_key", || async { Ok("fallback_result".to_string()) })
             .await
             .unwrap();
 

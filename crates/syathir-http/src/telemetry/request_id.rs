@@ -18,7 +18,6 @@ pub use syathir_core::w3c::{
 pub struct RequestId(pub String);
 
 impl RequestId {
-
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -117,9 +116,7 @@ pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
     use tracing::Instrument;
     let mut response = syathir_core::scope_request_correlation(
         corr,
-        syathir_core::with_trace_context(w3c_ctx, baggage, || {
-            next.run(req).instrument(span)
-        }),
+        syathir_core::with_trace_context(w3c_ctx, baggage, || next.run(req).instrument(span)),
     )
     .await;
 

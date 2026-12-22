@@ -5,7 +5,6 @@ pub struct SchemaStatement {
 }
 
 impl SchemaStatement {
-
     pub fn to_sql(&self, backend: DatabaseBackend) -> Result<Vec<String>> {
         match &self.op {
             SchemaOp::Create { table, blueprint } => {
@@ -220,7 +219,10 @@ impl SchemaStatement {
         let uq = if unique { "UNIQUE " } else { "" };
         match backend {
             DatabaseBackend::MySql => {
-                format!("CREATE {uq}INDEX {idx_name} ON {table} ({})", cols.join(", "))
+                format!(
+                    "CREATE {uq}INDEX {idx_name} ON {table} ({})",
+                    cols.join(", ")
+                )
             }
             _ => format!(
                 "CREATE {uq}INDEX IF NOT EXISTS {idx_name} ON {table} ({})",
@@ -289,7 +291,6 @@ impl SchemaStatement {
 pub struct Schema;
 
 impl Schema {
-
     pub fn create(table: impl Into<String>, f: impl FnOnce(&mut Blueprint)) -> SchemaStatement {
         let mut blueprint = Blueprint::default();
         f(&mut blueprint);

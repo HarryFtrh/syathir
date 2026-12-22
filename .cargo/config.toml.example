@@ -1,0 +1,10 @@
+# Copy to `.cargo/config.toml` for optional local build acceleration.
+# Do NOT commit machine-specific paths or linkers into `.cargo/config.toml`.
+#
+# [build]
+# target-dir = "/path/to/shared/.cargo-target"
+# rustc-wrapper = "sccache"
+# jobs = 4
+#
+# [target.x86_64-unknown-linux-gnu]
+# rustflags = ["-C", "link-arg=-fuse-ld=mold"]

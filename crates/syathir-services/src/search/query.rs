@@ -5,7 +5,6 @@ use crate::search::document::{SearchDocument, Searchable};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SearchQuery {
-
     pub index: String,
 
     pub term: String,
@@ -24,7 +23,6 @@ pub struct SearchQuery {
 }
 
 impl SearchQuery {
-
     pub fn new(index: impl Into<String>, term: impl Into<String>) -> Self {
         Self {
             index: index.into(),
@@ -85,7 +83,6 @@ impl SearchQuery {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RawSearchResult {
-
     pub ids: Vec<String>,
 
     pub documents: Vec<SearchDocument>,
@@ -100,7 +97,6 @@ pub struct RawSearchResult {
 }
 
 impl RawSearchResult {
-
     pub fn new(documents: Vec<SearchDocument>, total: u64, page: u64, per_page: u64) -> Self {
         let ids = documents.iter().map(|d| d.id.clone()).collect();
         let total_pages = if per_page == 0 {

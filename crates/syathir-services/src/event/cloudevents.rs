@@ -7,7 +7,6 @@ pub const CLOUDEVENTS_JSON_MEDIA_TYPE: &str = "application/json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloudEvent<T> {
-
     pub specversion: String,
 
     pub id: String,
@@ -36,7 +35,6 @@ fn default_datacontenttype() -> String {
 }
 
 impl<T> CloudEvent<T> {
-
     pub fn new(source: impl Into<String>, event_type: impl Into<String>, data: T) -> Self {
         let now_rfc3339 = current_rfc3339_utc();
         let id = uuid::Uuid::new_v4().simple().to_string();
@@ -101,7 +99,20 @@ fn current_rfc3339_utc() -> String {
         }
     }
     let leap = is_leap_year(year);
-    let months = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let months = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
     let mut month = 1u64;
     for dim in months {
         if days >= dim {

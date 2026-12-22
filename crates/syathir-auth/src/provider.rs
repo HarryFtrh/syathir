@@ -49,11 +49,10 @@ pub trait UserProvider: Send + Sync {
     async fn find_by_id(&self, id: i64) -> Result<Option<User>>;
 
     async fn verify_password(&self, record: &UserRecord, password: &str) -> Result<bool> {
-        Ok(crate::hasher::verify_password_async(
-            record.password.clone(),
-            password.to_string(),
+        Ok(
+            crate::hasher::verify_password_async(record.password.clone(), password.to_string())
+                .await,
         )
-        .await)
     }
 
     async fn update_password(&self, email: &str, new_password_hash: &str) -> Result<bool> {
@@ -222,7 +221,6 @@ pub struct DatabaseUserProvider {
 
 #[cfg(feature = "database")]
 impl DatabaseUserProvider {
-
     pub fn new(db: syathir_orm::DatabaseConnection) -> Self {
         Self {
             db,
@@ -331,19 +329,28 @@ impl DatabaseUserProvider {
         self.db
             .execute(Statement::from_string(backend, sql))
             .await
-            .map_err(|e| syathir_core::SyathirError::Database(format!("Failed to create {table} table: {e}")))?;
+            .map_err(|e| {
+                syathir_core::SyathirError::Database(format!("Failed to create {table} table: {e}"))
+            })?;
 
         Ok(())
     }
 }
 
 #[cfg(feature = "database")]
-fn decode_email_verified_at(row: &syathir_orm::QueryResult) -> Option<chrono::DateTime<chrono::Utc>> {
-    if let Ok(Some(dt)) = row.try_get::<Option<chrono::DateTime<chrono::Utc>>>("", "email_verified_at") {
+fn decode_email_verified_at(
+    row: &syathir_orm::QueryResult,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    if let Ok(Some(dt)) =
+        row.try_get::<Option<chrono::DateTime<chrono::Utc>>>("", "email_verified_at")
+    {
         return Some(dt);
     }
     if let Ok(Some(ndt)) = row.try_get::<Option<chrono::NaiveDateTime>>("", "email_verified_at") {
-        return Some(chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(ndt, chrono::Utc));
+        return Some(chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
+            ndt,
+            chrono::Utc,
+        ));
     }
     if let Ok(Some(s)) = row.try_get::<Option<String>>("", "email_verified_at") {
         let trimmed = s.trim();
@@ -356,7 +363,10 @@ fn decode_email_verified_at(row: &syathir_orm::QueryResult) -> Option<chrono::Da
         if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S")
             .or_else(|_| chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f"))
         {
-            return Some(chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(ndt, chrono::Utc));
+            return Some(chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
+                ndt,
+                chrono::Utc,
+            ));
         }
     }
     None
@@ -437,7 +447,11 @@ impl UserProvider for DatabaseUserProvider {
                         [email.trim().to_string().into()],
                     ))
                     .await
-                    .map_err(|e| syathir_core::SyathirError::Database(format!("Database user lookup error: {e}")))?
+                    .map_err(|e| {
+                        syathir_core::SyathirError::Database(format!(
+                            "Database user lookup error: {e}"
+                        ))
+                    })?
             }
         };
 
@@ -508,7 +522,11 @@ impl UserProvider for DatabaseUserProvider {
         };
         let opt_row = match self
             .db
-            .query_one(Statement::from_sql_and_values(backend, &sql_with_verified, [id.into()]))
+            .query_one(Statement::from_sql_and_values(
+                backend,
+                &sql_with_verified,
+                [id.into()],
+            ))
             .await
         {
             Ok(r) => r,
@@ -523,9 +541,17 @@ impl UserProvider for DatabaseUserProvider {
                     )
                 };
                 self.db
-                    .query_one(Statement::from_sql_and_values(backend, &sql_legacy, [id.into()]))
+                    .query_one(Statement::from_sql_and_values(
+                        backend,
+                        &sql_legacy,
+                        [id.into()],
+                    ))
                     .await
-                    .map_err(|e| syathir_core::SyathirError::Database(format!("Database user find_by_id error: {e}")))?
+                    .map_err(|e| {
+                        syathir_core::SyathirError::Database(format!(
+                            "Database user find_by_id error: {e}"
+                        ))
+                    })?
             }
         };
 
@@ -597,7 +623,9 @@ impl UserProvider for DatabaseUserProvider {
                 ],
             ))
             .await
-            .map_err(|e| syathir_core::SyathirError::Database(format!("Failed to update user password: {e}")))?;
+            .map_err(|e| {
+                syathir_core::SyathirError::Database(format!("Failed to update user password: {e}"))
+            })?;
 
         Ok(res.rows_affected() > 0)
     }
@@ -644,7 +672,9 @@ impl UserProvider for DatabaseUserProvider {
                 ],
             ))
             .await
-            .map_err(|e| syathir_core::SyathirError::Database(format!("Failed to create user: {e}")))?;
+            .map_err(|e| {
+                syathir_core::SyathirError::Database(format!("Failed to create user: {e}"))
+            })?;
 
         Ok(self.find_by_email(&clean_email).await?.map(|r| r.user))
     }
@@ -704,22 +734,41 @@ mod tests {
         .await
         .unwrap();
 
-        let record = provider.find_by_email("DEV@EXAMPLE.LOCALHOST").await.unwrap().expect("User should exist");
+        let record = provider
+            .find_by_email("DEV@EXAMPLE.LOCALHOST")
+            .await
+            .unwrap()
+            .expect("User should exist");
         assert_eq!(record.user.email, "dev@example.localhost");
         assert_eq!(record.user.name, "Developer");
         assert_eq!(record.user.role, "admin");
         assert!(record.user.is_active);
         assert_eq!(record.password(), "hashed_pass_123");
 
-        let user = provider.find_by_id(record.user.id).await.unwrap().expect("User should be found by id");
+        let user = provider
+            .find_by_id(record.user.id)
+            .await
+            .unwrap()
+            .expect("User should be found by id");
         assert_eq!(user.email, "dev@example.localhost");
 
-        let updated = provider.update_password("dev@example.localhost", "new_hashed_secret").await.unwrap();
+        let updated = provider
+            .update_password("dev@example.localhost", "new_hashed_secret")
+            .await
+            .unwrap();
         assert!(updated);
-        let record_updated = provider.find_by_email("dev@example.localhost").await.unwrap().unwrap();
+        let record_updated = provider
+            .find_by_email("dev@example.localhost")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(record_updated.password(), "new_hashed_secret");
 
-        assert!(provider.find_by_email("ghost@example.localhost").await.unwrap().is_none());
+        assert!(provider
+            .find_by_email("ghost@example.localhost")
+            .await
+            .unwrap()
+            .is_none());
         assert!(provider.find_by_id(99999).await.unwrap().is_none());
     }
 }

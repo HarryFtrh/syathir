@@ -1,5 +1,5 @@
 // Syathir Schema DSL — Single Source of Truth
-// Run `syathir schema generate` or `syathir migrate:diff` to compile.
+// Run `syathir schema generate` or `syathir db diff` to compile.
 
 enum Role {
     Admin,

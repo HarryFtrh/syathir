@@ -22,7 +22,6 @@ impl std::ops::Deref for AuthUser {
 }
 
 impl AuthUser {
-
     pub fn into_inner(self) -> User {
         self.0
     }
@@ -409,7 +408,8 @@ pub fn require_permission(
        + 'static {
     move |req: Request, next: Next| {
         Box::pin(async move {
-            let Some(CurrentUser(Some(user))) = req.extensions().get::<CurrentUser>().cloned() else {
+            let Some(CurrentUser(Some(user))) = req.extensions().get::<CurrentUser>().cloned()
+            else {
                 return unauthorized_response();
             };
             if !user.is_active {
@@ -470,7 +470,7 @@ pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
                 let _ = auth.tokens().revoke(&token).await;
                 None
             } else {
-                match auth.user_from_token(&token).await {
+                match auth.user_from_token_skip_revocation_check(&token).await {
                     Ok(Some(u)) => {
                         if let Some(reg) = auth.session_registry() {
                             let sid = crate::enterprise::SessionRegistry::derive_session_id(&token);
@@ -510,14 +510,16 @@ pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
             for (k, v) in &u.scopes {
                 iso.push(k, v);
             }
-            let scope_summary: Vec<String> = iso.0.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            let scope_summary: Vec<String> =
+                iso.0.iter().map(|(k, v)| format!("{k}={v}")).collect();
             if !scope_summary.is_empty() {
                 syathir_core::set_correlation_tenant_scope(scope_summary.join(","));
             }
             req.extensions_mut().insert(iso);
         }
     } else {
-        req.extensions_mut().remove::<syathir_core::VerifiedIdentity>();
+        req.extensions_mut()
+            .remove::<syathir_core::VerifiedIdentity>();
     }
 
     req.extensions_mut().insert(CurrentUser(user));
@@ -574,8 +576,11 @@ mod tests {
 
     #[tokio::test]
     async fn require_role_and_permission_extractors_enforce_401_and_403() {
-
-        let (mut parts, _) = HttpRequest::builder().uri("/").body(()).unwrap().into_parts();
+        let (mut parts, _) = HttpRequest::builder()
+            .uri("/")
+            .body(())
+            .unwrap()
+            .into_parts();
         let err = RequireRole::<AdminRole>::from_request_parts(&mut parts, &())
             .await
             .err()

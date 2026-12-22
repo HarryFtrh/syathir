@@ -77,7 +77,7 @@ let db = refresh_database_url(&std::env::var("TEST_DATABASE_URL")?, "db/migratio
 | Storage | `MemoryDisk` |
 | Auth / RBAC | `MemoryUserProvider`, `MemoryTokenStore`, `MemoryTotpStore`, `MemoryPasskeyStore` |
 
-### 4. Running Tests & Security Audit
+### 5. Running Tests & Security Audit
 
 ```bash
 cargo test --workspace
@@ -159,7 +159,7 @@ let db = refresh_database_url(&std::env::var("TEST_DATABASE_URL")?, "db/migratio
 | Storage | `MemoryDisk` |
 | Auth / RBAC | `MemoryUserProvider`, `MemoryTokenStore`, `MemoryTotpStore`, `MemoryPasskeyStore` |
 
-### 4. Menjalankan Test & Audit Keamanan
+### 5. Menjalankan Test & Audit Keamanan
 
 ```bash
 cargo test --workspace

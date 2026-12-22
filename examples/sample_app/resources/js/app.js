@@ -8,11 +8,7 @@ createInertiaApp({
     if (vuePages[`./Pages/${name}.vue`]) {
       return vuePages[`./Pages/${name}.vue`];
     }
-    const sveltePages = import.meta.glob('./Pages/**/*.svelte', { eager: true });
-    if (sveltePages[`./Pages/${name}.svelte`]) {
-      return sveltePages[`./Pages/${name}.svelte`];
-    }
-    throw new Error(`Component ${name} not found in ./Pages/ as .vue or .svelte`);
+    throw new Error(`Component ${name} not found in ./Pages/ as .vue`);
   },
   setup({ el, App, props, plugin }) {
     createApp({ render: () => h(App, props) })

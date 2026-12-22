@@ -131,9 +131,16 @@ pub fn load_layered_config_files(root: impl AsRef<Path>) -> BTreeMap<String, Str
         .trim()
         .to_ascii_lowercase();
 
-    let env_path = root.join(format!("config/{env_name}.toml"));
-    if let Ok(text) = fs::read_to_string(&env_path) {
-        merged.extend(parse_layered_toml(&text));
+    let is_safe_env = !env_name.is_empty()
+        && !env_name.contains("..")
+        && env_name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if is_safe_env {
+        let env_path = root.join(format!("config/{env_name}.toml"));
+        if let Ok(text) = fs::read_to_string(&env_path) {
+            merged.extend(parse_layered_toml(&text));
+        }
     }
 
     merged.extend(dotenv_entries);
@@ -183,9 +190,18 @@ prefix = "my_app"
             parsed.get("DATABASE_URL").map(String::as_str),
             Some("postgres://postgres:secret@localhost:5432/app")
         );
-        assert_eq!(parsed.get("DB_MAX_CONNECTIONS").map(String::as_str), Some("25"));
-        assert_eq!(parsed.get("CACHE_DRIVER").map(String::as_str), Some("redis"));
-        assert_eq!(parsed.get("CACHE_PREFIX").map(String::as_str), Some("my_app"));
+        assert_eq!(
+            parsed.get("DB_MAX_CONNECTIONS").map(String::as_str),
+            Some("25")
+        );
+        assert_eq!(
+            parsed.get("CACHE_DRIVER").map(String::as_str),
+            Some("redis")
+        );
+        assert_eq!(
+            parsed.get("CACHE_PREFIX").map(String::as_str),
+            Some("my_app")
+        );
     }
 
     #[test]
@@ -211,7 +227,10 @@ prefix = "my_app"
 
         let merged = load_layered_config_files(&dir);
         assert_eq!(merged.get("APP_PORT").map(String::as_str), Some("8080"));
-        assert_eq!(merged.get("CACHE_DRIVER").map(String::as_str), Some("redis"));
+        assert_eq!(
+            merged.get("CACHE_DRIVER").map(String::as_str),
+            Some("redis")
+        );
 
         let cfg = AppConfig::load_layered(&dir).unwrap();
         assert_eq!(cfg.server.port, 8080);

@@ -41,7 +41,9 @@ pub fn is_valid_sql_ident(ident: &str) -> bool {
 }
 
 fn sanitize_header_val(s: &str) -> String {
-    s.chars().filter(|&c| c != '\r' && c != '\n' && c != '\0').collect()
+    s.chars()
+        .filter(|&c| c != '\r' && c != '\n' && c != '\0')
+        .collect()
 }
 
 fn redact_url_creds(msg: &str) -> String {
@@ -109,18 +111,16 @@ impl ClickHouseClient {
         req
     }
 
-    fn build_query_url(
+    fn build_params_url(
         &self,
-        sql: &str,
         params: &[(&str, &str)],
         extra_query: &str,
     ) -> syathir_core::Result<String> {
         let clean_db = sanitize_header_val(&self.config.database);
         let mut url = format!(
-            "{}/?database={}&query={}",
+            "{}/?database={}",
             self.base_url(),
             urlencoding::encode(&clean_db),
-            urlencoding::encode(sql),
         );
         for (k, v) in params {
             if !is_valid_sql_ident(k) {
@@ -128,12 +128,24 @@ impl ClickHouseClient {
                     "Invalid ClickHouse parameter name: '{k}'"
                 )));
             }
-            url.push_str(&format!(
-                "&param_{}={}",
-                k,
-                urlencoding::encode(v),
-            ));
+            url.push_str(&format!("&param_{}={}", k, urlencoding::encode(v),));
         }
+        if !extra_query.is_empty() {
+            url.push('&');
+            url.push_str(extra_query);
+        }
+        Ok(url)
+    }
+
+    fn build_query_url(
+        &self,
+        sql: &str,
+        params: &[(&str, &str)],
+        extra_query: &str,
+    ) -> syathir_core::Result<String> {
+        let mut url = self.build_params_url(params, "")?;
+        url.push_str("&query=");
+        url.push_str(&urlencoding::encode(sql));
         if !extra_query.is_empty() {
             url.push('&');
             url.push_str(extra_query);
@@ -180,7 +192,10 @@ impl ClickHouseClient {
                     }
                 }
                 Err(e) => {
-                    last_err = format!("ClickHouse request error: {}", redact_url_creds(&e.to_string()));
+                    last_err = format!(
+                        "ClickHouse request error: {}",
+                        redact_url_creds(&e.to_string())
+                    );
                 }
             }
 
@@ -210,9 +225,14 @@ impl ClickHouseClient {
 
     pub async fn execute(&self, sql: &str, params: &[(&str, &str)]) -> syathir_core::Result<()> {
         let started = std::time::Instant::now();
-        let url = self.build_query_url(sql, params, "")?;
+        let url = self.build_params_url(params, "")?;
         let res = self
-            .send_with_retry(reqwest::Method::POST, &url, None, None)
+            .send_with_retry(
+                reqwest::Method::POST,
+                &url,
+                Some(sql.to_string()),
+                Some("text/plain; charset=utf-8"),
+            )
             .await;
         tracing::debug!(
             engine = "clickhouse",
@@ -238,13 +258,14 @@ impl ClickHouseClient {
         } else {
             format!("{trimmed} FORMAT JSONEachRow")
         };
-        let url = self.build_query_url(
-            &final_sql,
-            params,
-            "output_format_json_quote_64bit_integers=0",
-        )?;
+        let url = self.build_params_url(params, "output_format_json_quote_64bit_integers=0")?;
         let text = self
-            .send_with_retry(reqwest::Method::POST, &url, None, None)
+            .send_with_retry(
+                reqwest::Method::POST,
+                &url,
+                Some(final_sql),
+                Some("text/plain; charset=utf-8"),
+            )
             .await?;
 
         let mut rows = Vec::new();
@@ -285,7 +306,10 @@ impl ClickHouseClient {
         sql: &str,
         params: &[(&str, &str)],
     ) -> syathir_core::Result<Option<T>> {
-        let Some(row) = self.query_one::<serde_json::Map<String, Value>>(sql, params).await? else {
+        let Some(row) = self
+            .query_one::<serde_json::Map<String, Value>>(sql, params)
+            .await?
+        else {
             return Ok(None);
         };
         let Some((_, val)) = row.into_iter().next() else {
@@ -322,7 +346,11 @@ impl ClickHouseClient {
 
         let body = Self::format_json_each_row(&values);
         let extra = if self.config.async_insert {
-            let wait = if self.config.wait_for_async_insert { 1 } else { 0 };
+            let wait = if self.config.wait_for_async_insert {
+                1
+            } else {
+                0
+            };
             format!("async_insert=1&wait_for_async_insert={wait}")
         } else {
             String::new()
@@ -415,7 +443,11 @@ impl ClickHouseClient {
             urlencoding::encode(&format!("INSERT INTO {table} FORMAT JSONEachRow"))
         );
         if self.config.async_insert {
-            let wait = if self.config.wait_for_async_insert { 1 } else { 0 };
+            let wait = if self.config.wait_for_async_insert {
+                1
+            } else {
+                0
+            };
             path.push_str(&format!("&async_insert=1&wait_for_async_insert={wait}"));
         }
         Ok((path, body))
@@ -441,9 +473,53 @@ impl ClickHouseClient {
             }
         }
 
+        struct CancelRequeueGuard {
+            buffer: Arc<Mutex<Vec<(String, Value)>>>,
+            remaining: Option<Vec<(String, Vec<Value>)>>,
+            sent_chunks: usize,
+        }
+        impl Drop for CancelRequeueGuard {
+            fn drop(&mut self) {
+                if let Some(chunks) = self.remaining.take() {
+                    if self.sent_chunks < chunks.len() {
+                        let mut unsent = Vec::new();
+                        for (t, rows) in &chunks[self.sent_chunks..] {
+                            for row in rows {
+                                unsent.push((t.clone(), row.clone()));
+                            }
+                        }
+                        if let Ok(mut buf) = self.buffer.try_lock() {
+                            unsent.append(&mut *buf);
+                            if unsent.len() > MAX_CLICKHOUSE_BUFFER_CAPACITY {
+                                unsent.truncate(MAX_CLICKHOUSE_BUFFER_CAPACITY);
+                            }
+                            *buf = unsent;
+                        } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                            let buffer = self.buffer.clone();
+                            handle.spawn(async move {
+                                let mut buf = buffer.lock().await;
+                                unsent.append(&mut *buf);
+                                if unsent.len() > MAX_CLICKHOUSE_BUFFER_CAPACITY {
+                                    unsent.truncate(MAX_CLICKHOUSE_BUFFER_CAPACITY);
+                                }
+                                *buf = unsent;
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut cancel_guard = CancelRequeueGuard {
+            buffer: self.buffer.clone(),
+            remaining: Some(work_chunks.clone()),
+            sent_chunks: 0,
+        };
+
         let mut total_rows = 0;
         for (idx, (table, rows)) in work_chunks.iter().enumerate() {
             if !is_valid_sql_ident(table) {
+                cancel_guard.remaining = None;
                 return Err(syathir_core::SyathirError::Validation(format!(
                     "Invalid ClickHouse table identifier: {table}"
                 )));
@@ -460,6 +536,7 @@ impl ClickHouseClient {
                 .await;
 
             if let Err(err) = send_res {
+                cancel_guard.remaining = None;
                 let mut buf = self.buffer.lock().await;
                 let mut unsent: Vec<(String, Value)> = Vec::new();
                 for (rem_table, rem_rows) in &work_chunks[idx..] {
@@ -474,19 +551,17 @@ impl ClickHouseClient {
                 *buf = unsent;
                 return Err(err);
             }
-
             total_rows += rows.len();
+            cancel_guard.sent_chunks = idx + 1;
         }
+        cancel_guard.remaining = None;
 
         Ok(total_rows)
     }
 
     pub fn spawn_worker(&self) -> tokio::task::JoinHandle<()> {
         let client = self.clone();
-        let interval = client
-            .config
-            .flush_interval
-            .max(Duration::from_millis(100));
+        let interval = client.config.flush_interval.max(Duration::from_millis(100));
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(interval);
             loop {
@@ -505,10 +580,7 @@ impl ClickHouseClient {
         mut shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> tokio::task::JoinHandle<()> {
         let client = self.clone();
-        let interval = client
-            .config
-            .flush_interval
-            .max(Duration::from_millis(100));
+        let interval = client.config.flush_interval.max(Duration::from_millis(100));
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(interval);
             loop {
@@ -636,7 +708,9 @@ mod tests {
         assert_eq!(client.pending_count().await, 0);
 
         let received_http = server_task.await.unwrap();
-        assert!(received_http.contains("POST /?database=analytics&query=INSERT%20INTO%20events%20FORMAT%20JSONEachRow"));
+        assert!(received_http.contains(
+            "POST /?database=analytics&query=INSERT%20INTO%20events%20FORMAT%20JSONEachRow"
+        ));
         assert!(received_http.contains("\"event\":\"checkout\""));
     }
 
@@ -688,7 +762,10 @@ mod tests {
 
         let req = server_task.await.unwrap();
         assert!(req.contains("param_t=acme"));
-        assert!(req.contains("FORMAT%20JSONEachRow"));
+        assert!(!req.contains("query="));
+        assert!(req.contains(
+            "SELECT tenant, total FROM metrics WHERE tenant = {t:String} FORMAT JSONEachRow"
+        ));
     }
 
     #[tokio::test]

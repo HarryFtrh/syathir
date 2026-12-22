@@ -14,7 +14,6 @@ pub enum SortDirection {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PaginationParams {
-
     #[serde(default = "default_page")]
     pub page: u64,
 
@@ -53,7 +52,6 @@ impl Default for PaginationParams {
 }
 
 impl PaginationParams {
-
     pub fn offset(&self) -> u64 {
         self.page.saturating_sub(1).saturating_mul(self.per_page)
     }
@@ -182,7 +180,6 @@ where
                         .strip_prefix("filter[")
                         .and_then(|k| k.strip_suffix(']'))
                     {
-
                         if filter.len() < 50 && field.len() <= 64 && val.len() <= 256 {
                             filter.insert(field.to_string(), val);
                         }

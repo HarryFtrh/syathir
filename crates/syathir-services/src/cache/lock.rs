@@ -16,7 +16,6 @@ pub struct Lock {
 }
 
 impl Lock {
-
     pub fn new(
         driver: Arc<dyn CacheDriver>,
         name: impl Into<String>,
@@ -59,7 +58,34 @@ impl Lock {
         if !self.acquire().await? {
             return Ok(None);
         }
+        struct ReleaseOnCancel {
+            driver: Arc<dyn CacheDriver>,
+            name: String,
+            owner: String,
+            armed: bool,
+        }
+        impl Drop for ReleaseOnCancel {
+            fn drop(&mut self) {
+                if self.armed {
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        let driver = self.driver.clone();
+                        let name = self.name.clone();
+                        let owner = self.owner.clone();
+                        handle.spawn(async move {
+                            let _ = driver.release_lock(&name, &owner).await;
+                        });
+                    }
+                }
+            }
+        }
+        let mut guard = ReleaseOnCancel {
+            driver: self.driver.clone(),
+            name: self.name.clone(),
+            owner: self.owner.clone(),
+            armed: true,
+        };
         let res = callback().await;
+        guard.armed = false;
         if let Err(e) = self.release().await {
             tracing::warn!(lock = %self.name, error = %e, "Failed to release cache lock");
         }
@@ -73,12 +99,14 @@ impl Lock {
     {
         let start = std::time::Instant::now();
         loop {
-            if self.acquire().await? {
-                let res = callback().await;
+            if let Some(res) = self.get_once_if_acquired().await? {
+                let mut guard = res;
+                let out = callback().await;
+                guard.disarm();
                 if let Err(e) = self.release().await {
                     tracing::warn!(lock = %self.name, error = %e, "Failed to release cache lock");
                 }
-                return res;
+                return out;
             }
             if start.elapsed() >= wait_timeout {
                 return Err(SyathirError::Internal(format!(
@@ -87,6 +115,46 @@ impl Lock {
                 )));
             }
             sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    async fn get_once_if_acquired(&self) -> Result<Option<LockDropGuard>> {
+        if !self.acquire().await? {
+            return Ok(None);
+        }
+        Ok(Some(LockDropGuard {
+            driver: self.driver.clone(),
+            name: self.name.clone(),
+            owner: self.owner.clone(),
+            armed: true,
+        }))
+    }
+}
+
+struct LockDropGuard {
+    driver: Arc<dyn CacheDriver>,
+    name: String,
+    owner: String,
+    armed: bool,
+}
+
+impl LockDropGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for LockDropGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let driver = self.driver.clone();
+                let name = self.name.clone();
+                let owner = self.owner.clone();
+                handle.spawn(async move {
+                    let _ = driver.release_lock(&name, &owner).await;
+                });
+            }
         }
     }
 }

@@ -2,12 +2,13 @@ use crate::driver::{DatabaseBackend, Value};
 use crate::sql::IntoParam;
 use syathir_core::{Result, SyathirError};
 
+use super::types::{validate_expr_or_alias_for_backend, validate_ident_for_backend};
 use super::{
-    escape_like_literal, rewrite_raw_placeholders, validate_col_op, validate_expr_or_alias,
-    validate_ident, LockMode, QueryBuilder, WhereClause, MAX_SEARCH_TOKENS,
+    escape_like_literal, max_search_tokens, rewrite_raw_placeholders, validate_col_op, LockMode,
+    QueryBuilder, WhereClause,
 };
 
-fn validate_window_func_expr(expr: &str) -> Result<String> {
+fn validate_window_func_expr(expr: &str, backend: DatabaseBackend) -> Result<String> {
     let trimmed = expr.trim();
     if trimmed.is_empty() || trimmed == "INVALID_WINDOW_COL" || trimmed.len() > 128 {
         return Err(SyathirError::Validation(
@@ -51,23 +52,23 @@ fn validate_window_func_expr(expr: &str) -> Result<String> {
             if raw_args == "*" {
                 Ok("COUNT(*)".to_string())
             } else {
-                let col = validate_ident(raw_args)?;
+                let col = validate_ident_for_backend(raw_args, backend)?;
                 Ok(format!("COUNT({col})"))
             }
         }
         "SUM" | "AVG" | "MIN" | "MAX" | "FIRST_VALUE" | "LAST_VALUE" => {
-            let col = validate_ident(raw_args)?;
+            let col = validate_ident_for_backend(raw_args, backend)?;
             Ok(format!("{func}({col})"))
         }
         "LAG" | "LEAD" => {
             let parts: Vec<&str> = raw_args.split(',').map(str::trim).collect();
             match parts.as_slice() {
                 [col] => {
-                    let c = validate_ident(col)?;
+                    let c = validate_ident_for_backend(col, backend)?;
                     Ok(format!("{func}({c})"))
                 }
                 [col, offset] => {
-                    let c = validate_ident(col)?;
+                    let c = validate_ident_for_backend(col, backend)?;
                     let off: u32 = offset.parse().map_err(|_| {
                         SyathirError::Validation(format!(
                             "{func}() offset must be a non-negative integer"
@@ -91,15 +92,15 @@ impl<'a> QueryBuilder<'a> {
         crate::sql_placeholder(backend, idx)
     }
 
-    fn build_joins(&self) -> Result<String> {
+    fn build_joins(&self, backend: DatabaseBackend) -> Result<String> {
         if self.joins.is_empty() {
             return Ok(String::new());
         }
         let mut out = String::new();
         for j in &self.joins {
-            let tbl = validate_expr_or_alias(&j.table)?;
-            let left = validate_ident(&j.left_col)?;
-            let right = validate_ident(&j.right_col)?;
+            let tbl = validate_expr_or_alias_for_backend(&j.table, backend)?;
+            let left = validate_ident_for_backend(&j.left_col, backend)?;
+            let right = validate_ident_for_backend(&j.right_col, backend)?;
             out.push_str(&format!(" {} {tbl} ON {left} = {right}", j.kind));
         }
         Ok(out)
@@ -115,14 +116,14 @@ impl<'a> QueryBuilder<'a> {
         for (i, w) in clauses.iter().enumerate() {
             let (is_or, fragment) = match w {
                 WhereClause::Op { or, col, op, val } => {
-                    let c = validate_ident(col)?;
+                    let c = validate_ident_for_backend(col, backend)?;
                     let p = Self::ph(backend, *idx);
                     vals.push(val.clone());
                     *idx += 1;
                     (*or, format!("{c} {op} {p}"))
                 }
                 WhereClause::IsNull { or, col, negated } => {
-                    let c = validate_ident(col)?;
+                    let c = validate_ident_for_backend(col, backend)?;
                     let frag = if *negated {
                         format!("{c} IS NOT NULL")
                     } else {
@@ -136,7 +137,7 @@ impl<'a> QueryBuilder<'a> {
                     negated,
                     vals: list,
                 } => {
-                    let c = validate_ident(col)?;
+                    let c = validate_ident_for_backend(col, backend)?;
                     let frag = if list.is_empty() {
                         if *negated {
                             "1 = 1".to_string()
@@ -156,7 +157,7 @@ impl<'a> QueryBuilder<'a> {
                     (*or, frag)
                 }
                 WhereClause::Between { or, col, min, max } => {
-                    let c = validate_ident(col)?;
+                    let c = validate_ident_for_backend(col, backend)?;
                     let p1 = Self::ph(backend, *idx);
                     let p2 = Self::ph(backend, *idx + 1);
                     vals.push(min.clone());
@@ -169,7 +170,7 @@ impl<'a> QueryBuilder<'a> {
                     (*or, format!("({inner})"))
                 }
                 WhereClause::LikeEscaped { or, col, op, val } => {
-                    let c = validate_ident(col)?;
+                    let c = validate_ident_for_backend(col, backend)?;
                     let p = Self::ph(backend, *idx);
                     vals.push(val.clone());
                     *idx += 1;
@@ -182,7 +183,7 @@ impl<'a> QueryBuilder<'a> {
                 WhereClause::FullText { cols, query } => {
                     let mut vcols = Vec::with_capacity(cols.len());
                     for c in cols {
-                        vcols.push(validate_ident(c)?);
+                        vcols.push(validate_ident_for_backend(c, backend)?);
                     }
                     if backend == DatabaseBackend::Postgres {
                         let expr = vcols
@@ -204,7 +205,7 @@ impl<'a> QueryBuilder<'a> {
                             _ => "ESCAPE '\\'",
                         };
                         let mut token_groups = Vec::new();
-                        for token in query.split_whitespace().take(MAX_SEARCH_TOKENS) {
+                        for token in query.split_whitespace().take(max_search_tokens()) {
                             let pat = format!("%{}%", escape_like_literal(token));
                             let mut col_parts = Vec::with_capacity(vcols.len());
                             for c in &vcols {
@@ -224,13 +225,23 @@ impl<'a> QueryBuilder<'a> {
                     op,
                     right,
                 } => {
-                    let l = validate_ident(left)?;
-                    let r = validate_ident(right)?;
+                    let l = validate_ident_for_backend(left, backend)?;
+                    let r = validate_ident_for_backend(right, backend)?;
                     let valid_op = validate_col_op(op)?;
                     (*or, format!("{l} {valid_op} {r}"))
                 }
                 WhereClause::Raw { or, sql, params } => {
+                    let start_idx = *idx;
                     let rewritten = rewrite_raw_placeholders(sql, backend, idx);
+                    let placeholder_count = idx.saturating_sub(start_idx);
+                    if placeholder_count != params.len() {
+                        tracing::warn!(
+                            placeholder_count,
+                            param_count = params.len(),
+                            "WhereClause::Raw placeholder count ({placeholder_count}) does not match param count ({})",
+                            params.len()
+                        );
+                    }
                     vals.extend(params.iter().cloned());
                     (*or, format!("({rewritten})"))
                 }
@@ -246,7 +257,7 @@ impl<'a> QueryBuilder<'a> {
                     (*or, format!("{kw} ({rewritten})"))
                 }
                 WhereClause::JsonEq { or, col, path, val } => {
-                    let c = validate_ident(col)?;
+                    let c = validate_ident_for_backend(col, backend)?;
                     let p_clean = super::types::validate_json_key(path)?;
                     let p = Self::ph(backend, *idx);
                     vals.push(val.clone());
@@ -270,7 +281,7 @@ impl<'a> QueryBuilder<'a> {
                     (*or, frag)
                 }
                 WhereClause::JsonContains { or, col, json } => {
-                    let c = validate_ident(col)?;
+                    let c = validate_ident_for_backend(col, backend)?;
                     let frag = match backend {
                         DatabaseBackend::Postgres => {
                             let p = Self::ph(backend, *idx);
@@ -335,7 +346,7 @@ impl<'a> QueryBuilder<'a> {
                     (*or, frag)
                 }
                 WhereClause::JsonHasKey { or, col, key } => {
-                    let c = validate_ident(col)?;
+                    let c = validate_ident_for_backend(col, backend)?;
                     let k = super::types::validate_json_key(key)?;
                     let frag = match backend {
                         DatabaseBackend::Postgres => {
@@ -363,8 +374,13 @@ impl<'a> QueryBuilder<'a> {
         Ok(sql)
     }
 
-    pub(super) fn build_where(&self, backend: DatabaseBackend, start_idx: usize) -> Result<(String, Vec<Value>)> {
+    pub(super) fn build_where(
+        &self,
+        backend: DatabaseBackend,
+        start_idx: usize,
+    ) -> Result<(String, Vec<Value>)> {
         self.check_scope_error()?;
+        self.check_validation_error()?;
         if self.wheres.is_empty() && self.global_scopes.is_empty() {
             return Ok((String::new(), Vec::new()));
         }
@@ -373,6 +389,13 @@ impl<'a> QueryBuilder<'a> {
         let mut combined: Vec<WhereClause> = Vec::with_capacity(self.global_scopes.len() + 1);
         for gs in &self.global_scopes {
             match &gs.kind {
+                super::GlobalScopeKind::Eq(v) if gs.locked && v.is_null() => {
+                    combined.push(WhereClause::IsNull {
+                        or: false,
+                        col: gs.column.clone(),
+                        negated: false,
+                    })
+                }
                 super::GlobalScopeKind::Eq(v) => combined.push(WhereClause::Op {
                     or: false,
                     col: gs.column.clone(),
@@ -395,7 +418,6 @@ impl<'a> QueryBuilder<'a> {
             if self.global_scopes.is_empty() {
                 combined.extend(self.wheres.iter().cloned());
             } else {
-
                 combined.push(WhereClause::Group {
                     or: false,
                     clauses: self.wheres.clone(),
@@ -406,10 +428,14 @@ impl<'a> QueryBuilder<'a> {
         Ok((format!(" WHERE {inner}"), vals))
     }
 
-    pub(super) fn build_select(&self, override_select: Option<&str>) -> Result<(String, Vec<Value>)> {
+    pub(super) fn build_select(
+        &self,
+        override_select: Option<&str>,
+    ) -> Result<(String, Vec<Value>)> {
         self.check_scope_error()?;
+        self.check_validation_error()?;
         let backend = self.conn.backend();
-        let table = validate_expr_or_alias(&self.table)?;
+        let table = validate_expr_or_alias_for_backend(&self.table, backend)?;
         let distinct = if self.distinct_flag && override_select.is_none() {
             "DISTINCT "
         } else {
@@ -426,30 +452,33 @@ impl<'a> QueryBuilder<'a> {
             let mut parts = Vec::with_capacity(
                 self.columns.len() + self.raw_selects.len() + self.window_selects.len(),
             );
-            if self.columns.is_empty() && self.raw_selects.is_empty() && !self.window_selects.is_empty() {
+            if self.columns.is_empty()
+                && self.raw_selects.is_empty()
+                && !self.window_selects.is_empty()
+            {
                 parts.push("*".to_string());
             }
             for c in &self.columns {
-                parts.push(validate_expr_or_alias(c)?);
+                parts.push(validate_expr_or_alias_for_backend(c, backend)?);
             }
             for raw in &self.raw_selects {
                 parts.push(raw.clone());
             }
             for w in &self.window_selects {
-                let func_sql = validate_window_func_expr(&w.func_expr)?;
-                let alias = validate_ident(&w.alias)?;
+                let func_sql = validate_window_func_expr(&w.func_expr, backend)?;
+                let alias = validate_ident_for_backend(&w.alias, backend)?;
                 let mut over_parts = Vec::new();
                 if !w.partition_by.is_empty() {
                     let mut pcols = Vec::with_capacity(w.partition_by.len());
                     for p in &w.partition_by {
-                        pcols.push(validate_ident(p)?);
+                        pcols.push(validate_ident_for_backend(p, backend)?);
                     }
                     over_parts.push(format!("PARTITION BY {}", pcols.join(", ")));
                 }
                 if !w.order_by.is_empty() {
                     let mut ocols = Vec::with_capacity(w.order_by.len());
                     for (col, dir) in &w.order_by {
-                        let c = validate_ident(col)?;
+                        let c = validate_ident_for_backend(col, backend)?;
                         let d = match dir.trim().to_ascii_uppercase().as_str() {
                             "ASC" => "ASC",
                             "DESC" => "DESC",
@@ -471,7 +500,7 @@ impl<'a> QueryBuilder<'a> {
             parts.join(", ")
         };
 
-        let mut join_sql = self.build_joins()?;
+        let mut join_sql = self.build_joins(backend)?;
         let mut vals = Vec::new();
         let mut idx = 1usize;
 
@@ -481,7 +510,7 @@ impl<'a> QueryBuilder<'a> {
             let any_recursive = self.ctes.iter().any(|c| c.recursive);
             let mut cte_parts = Vec::with_capacity(self.ctes.len());
             for cte in &self.ctes {
-                let name = validate_ident(&cte.name)?;
+                let name = validate_ident_for_backend(&cte.name, backend)?;
                 let rewritten = rewrite_raw_placeholders(&cte.sql, backend, &mut idx);
                 vals.extend(cte.params.iter().cloned());
                 cte_parts.push(format!("{name} AS ({rewritten})"));
@@ -494,7 +523,7 @@ impl<'a> QueryBuilder<'a> {
         };
 
         for lj in &self.lateral_joins {
-            let alias = validate_ident(&lj.alias)?;
+            let alias = validate_ident_for_backend(&lj.alias, backend)?;
             let rewritten = rewrite_raw_placeholders(&lj.sql, backend, &mut idx);
             vals.extend(lj.params.iter().cloned());
             join_sql.push_str(&format!(" {} ({rewritten}) AS {alias} ON TRUE", lj.kind));
@@ -504,13 +533,14 @@ impl<'a> QueryBuilder<'a> {
         idx += where_vals.len();
         vals.extend(where_vals);
 
-        let mut sql = format!("{cte_prefix}SELECT {distinct}{cols} FROM {table}{join_sql}{where_sql}");
+        let mut sql =
+            format!("{cte_prefix}SELECT {distinct}{cols} FROM {table}{join_sql}{where_sql}");
 
         if override_select.is_none() {
             if !self.group_bys.is_empty() {
                 let mut gb = Vec::with_capacity(self.group_bys.len());
                 for c in &self.group_bys {
-                    gb.push(validate_ident(c)?);
+                    gb.push(validate_ident_for_backend(c, backend)?);
                 }
                 sql.push_str(&format!(" GROUP BY {}", gb.join(", ")));
             }
@@ -531,9 +561,14 @@ impl<'a> QueryBuilder<'a> {
                     let c = if h.col.trim() == "*" {
                         "*".to_string()
                     } else {
-                        validate_ident(&h.col)?
+                        validate_ident_for_backend(&h.col, backend)?
                     };
-                    hv_parts.push(format!("{}({c}) {} {}", h.func, h.op, Self::ph(backend, idx)));
+                    hv_parts.push(format!(
+                        "{}({c}) {} {}",
+                        h.func,
+                        h.op,
+                        Self::ph(backend, idx)
+                    ));
                     vals.push(h.val.clone());
                     idx += 1;
                 }
@@ -548,7 +583,7 @@ impl<'a> QueryBuilder<'a> {
             if !self.orders.is_empty() || !self.raw_orders.is_empty() {
                 let mut ord_parts = Vec::with_capacity(self.orders.len() + self.raw_orders.len());
                 for (c, dir) in &self.orders {
-                    ord_parts.push(format!("{} {dir}", validate_ident(c)?));
+                    ord_parts.push(format!("{} {dir}", validate_ident_for_backend(c, backend)?));
                 }
                 for raw in &self.raw_orders {
                     ord_parts.push(raw.clone());
@@ -562,7 +597,7 @@ impl<'a> QueryBuilder<'a> {
                 {
                     let mut vcols = Vec::with_capacity(cols.len());
                     for c in cols {
-                        vcols.push(validate_ident(c)?);
+                        vcols.push(validate_ident_for_backend(c, backend)?);
                     }
                     let expr = vcols
                         .iter()
@@ -633,5 +668,4 @@ impl<'a> QueryBuilder<'a> {
         }
         Ok((sql, vals))
     }
-
 }

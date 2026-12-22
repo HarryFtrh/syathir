@@ -10,7 +10,6 @@ pub const REPORTS_JSON_MIME: &str = "application/reports+json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BrowserReport {
-
     #[serde(rename = "type")]
     pub r#type: String,
 

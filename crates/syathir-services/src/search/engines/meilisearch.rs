@@ -23,18 +23,23 @@ pub struct MeilisearchEngine {
 
 #[cfg(feature = "meilisearch")]
 impl MeilisearchEngine {
-
     pub fn new(host: impl Into<String>, api_key: Option<String>) -> Self {
         let pool_idle: usize = syathir_core::env_parse("SEARCH_HTTP_POOL_IDLE", 16).unwrap_or(16);
+        let timeout_secs = syathir_core::env_parse("MEILISEARCH_TIMEOUT_SECS", 15u64)
+            .unwrap_or(15)
+            .max(1);
         let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(15))
+            .timeout(std::time::Duration::from_secs(timeout_secs))
             .pool_max_idle_per_host(pool_idle)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("Failed to build Meilisearch HTTP client: {e}"));
         Self {
             client,
             host: host.into().trim_end_matches('/').to_string(),
-            api_key: api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()),
+            api_key: api_key
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty()),
             scope_fields: vec!["tenant".to_string(), "tenant_id".to_string()],
         }
     }
@@ -44,7 +49,11 @@ impl MeilisearchEngine {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        let parsed: Vec<String> = fields.into_iter().map(Into::into).filter(|s| !s.is_empty()).collect();
+        let parsed: Vec<String> = fields
+            .into_iter()
+            .map(Into::into)
+            .filter(|s| !s.is_empty())
+            .collect();
         if !parsed.is_empty() {
             self.scope_fields = parsed;
         }
@@ -56,6 +65,7 @@ impl MeilisearchEngine {
         self.client = reqwest::Client::builder()
             .timeout(timeout)
             .pool_max_idle_per_host(pool_idle)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("Failed to build Meilisearch HTTP client: {e}"));
         self
@@ -66,7 +76,11 @@ impl MeilisearchEngine {
         self
     }
 
-    fn request_builder(&self, method: reqwest::Method, path: &str) -> Result<reqwest::RequestBuilder> {
+    fn request_builder(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+    ) -> Result<reqwest::RequestBuilder> {
         let client = self
             .client
             .as_ref()
@@ -93,12 +107,19 @@ impl MeilisearchEngine {
             .json(&settings)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Meilisearch update_settings failed: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!(
+                    "Meilisearch update_settings failed: {}",
+                    e.without_url()
+                ))
+            })?;
         let status = resp.status();
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Meilisearch update_settings decode: {e}")))?;
+        let body: serde_json::Value = resp.json().await.map_err(|e| {
+            SyathirError::Internal(format!(
+                "Meilisearch update_settings decode: {}",
+                e.without_url()
+            ))
+        })?;
         if !status.is_success() {
             return Err(SyathirError::Internal(format!(
                 "Meilisearch update_settings HTTP {}: {body}",
@@ -129,22 +150,30 @@ impl MeilisearchEngine {
                 }),
             )
             .await?;
-        self.wait_for_task(uid, std::time::Duration::from_secs(15)).await
+        self.wait_for_task(uid, std::time::Duration::from_secs(15))
+            .await
     }
 
     /// Poll `/tasks/{task_uid}` until the task succeeds, fails, or times out.
     pub async fn wait_for_task(&self, task_uid: u64, timeout: std::time::Duration) -> Result<()> {
-        let deadline = std::time::Instant::now() + timeout;
+        let now = std::time::Instant::now();
+        let deadline = now
+            .checked_add(timeout)
+            .unwrap_or_else(|| now + std::time::Duration::from_secs(315_360_000));
         loop {
             let resp = self
                 .request_builder(reqwest::Method::GET, &format!("/tasks/{task_uid}"))?
                 .send()
                 .await
-                .map_err(|e| SyathirError::Internal(format!("Meilisearch wait_for_task failed: {e}")))?;
-            let body: serde_json::Value = resp
-                .json()
-                .await
-                .map_err(|e| SyathirError::Internal(format!("Meilisearch task decode: {e}")))?;
+                .map_err(|e| {
+                    SyathirError::Internal(format!(
+                        "Meilisearch wait_for_task failed: {}",
+                        e.without_url()
+                    ))
+                })?;
+            let body: serde_json::Value = resp.json().await.map_err(|e| {
+                SyathirError::Internal(format!("Meilisearch task decode: {}", e.without_url()))
+            })?;
             match body.get("status").and_then(|v| v.as_str()) {
                 Some("succeeded") => return Ok(()),
                 Some("failed") | Some("canceled") => {
@@ -267,23 +296,24 @@ impl SearchEngine for MeilisearchEngine {
             .json(&body)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Meilisearch request failed: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!("Meilisearch request failed: {}", e.without_url()))
+            })?;
 
         if !resp.status().is_success() {
             let status = resp.status();
             let err_text = resp
                 .text()
                 .await
-                .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
+                .unwrap_or_else(|e| format!("<failed to read error body: {}>", e.without_url()));
             return Err(SyathirError::Internal(format!(
                 "Meilisearch error ({status}): {err_text}"
             )));
         }
 
-        let resp_json: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Invalid Meilisearch JSON: {e}")))?;
+        let resp_json: serde_json::Value = resp.json().await.map_err(|e| {
+            SyathirError::Internal(format!("Invalid Meilisearch JSON: {}", e.without_url()))
+        })?;
 
         let empty_hits = Vec::new();
         let hits_arr = resp_json["hits"].as_array().unwrap_or(&empty_hits);
@@ -335,14 +365,16 @@ impl SearchEngine for MeilisearchEngine {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Meilisearch indexing failed: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!("Meilisearch indexing failed: {}", e.without_url()))
+            })?;
 
         if !resp.status().is_success() {
             let status = resp.status();
             let err_text = resp
                 .text()
                 .await
-                .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
+                .unwrap_or_else(|e| format!("<failed to read error body: {}>", e.without_url()));
             return Err(SyathirError::Internal(format!(
                 "Meilisearch indexing error ({status}): {err_text}"
             )));
@@ -360,14 +392,16 @@ impl SearchEngine for MeilisearchEngine {
             .json(ids)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Meilisearch delete failed: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!("Meilisearch delete failed: {}", e.without_url()))
+            })?;
 
         if !resp.status().is_success() {
             let status = resp.status();
             let err_text = resp
                 .text()
                 .await
-                .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
+                .unwrap_or_else(|e| format!("<failed to read error body: {}>", e.without_url()));
             return Err(SyathirError::Internal(format!(
                 "Meilisearch delete error ({status}): {err_text}"
             )));
@@ -410,14 +444,19 @@ impl SearchEngine for MeilisearchEngine {
             .json(&body)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Meilisearch scoped delete failed: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!(
+                    "Meilisearch scoped delete failed: {}",
+                    e.without_url()
+                ))
+            })?;
 
         if !resp.status().is_success() {
             let status = resp.status();
             let err_text = resp
                 .text()
                 .await
-                .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
+                .unwrap_or_else(|e| format!("<failed to read error body: {}>", e.without_url()));
             return Err(SyathirError::Internal(format!(
                 "Meilisearch scoped delete error ({status}): {err_text}"
             )));
@@ -434,14 +473,16 @@ impl SearchEngine for MeilisearchEngine {
             .request_builder(reqwest::Method::DELETE, &path)?
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Meilisearch flush failed: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!("Meilisearch flush failed: {}", e.without_url()))
+            })?;
 
         if !resp.status().is_success() {
             let status = resp.status();
             let err_text = resp
                 .text()
                 .await
-                .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
+                .unwrap_or_else(|e| format!("<failed to read error body: {}>", e.without_url()));
             return Err(SyathirError::Internal(format!(
                 "Meilisearch flush error ({status}): {err_text}"
             )));
@@ -457,7 +498,6 @@ mod tests {
 
     #[test]
     fn test_meilisearch_request_builder_authorization_header() {
-
         let engine = MeilisearchEngine::new(
             "http://localhost:7700",
             Some("my-super-secret-api-key-999".into()),
@@ -467,7 +507,12 @@ mod tests {
             .unwrap()
             .build()
             .unwrap();
-        let auth = req.headers().get("Authorization").unwrap().to_str().unwrap();
+        let auth = req
+            .headers()
+            .get("Authorization")
+            .unwrap()
+            .to_str()
+            .unwrap();
         assert_eq!(auth, "Bearer my-super-secret-api-key-999");
         assert!(!auth.contains("******"));
 

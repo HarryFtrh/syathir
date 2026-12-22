@@ -88,8 +88,10 @@ pub fn decode_key_material(raw: &str) -> Vec<u8> {
 
 /// Derives a 32-byte domain-separated subkey using RFC 5869 HKDF-SHA256.
 pub fn derive_domain_key(master_secret: &str, domain: KeyDomain) -> [u8; 32] {
-    let ikm = decode_key_material(master_secret);
-    let prk = hkdf_sha256_extract(HKDF_SALT, &ikm);
+    use zeroize::Zeroize;
+    let mut ikm = decode_key_material(master_secret);
+    let mut prk = hkdf_sha256_extract(HKDF_SALT, &ikm);
+    ikm.zeroize();
     let mut okm = [0u8; 32];
     match domain {
         KeyDomain::Custom(label) => {
@@ -100,6 +102,7 @@ pub fn derive_domain_key(master_secret: &str, domain: KeyDomain) -> [u8; 32] {
             hkdf_sha256_expand(&prk, domain.info().as_bytes(), &mut okm);
         }
     }
+    prk.zeroize();
     okm
 }
 
@@ -120,6 +123,20 @@ pub struct DomainKeyRing {
     previous: Vec<[u8; 32]>,
     raw_primary: String,
     raw_previous: Vec<String>,
+}
+
+impl Drop for DomainKeyRing {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.primary.zeroize();
+        for key in &mut self.previous {
+            key.zeroize();
+        }
+        self.raw_primary.zeroize();
+        for raw in &mut self.raw_previous {
+            raw.zeroize();
+        }
+    }
 }
 
 impl std::fmt::Debug for DomainKeyRing {
@@ -291,7 +308,11 @@ fn parse_csv_secrets(raw: &str) -> Vec<String> {
 
 /// RFC 5869 HKDF-Extract using SHA-256.
 pub fn hkdf_sha256_extract(salt: &[u8], ikm: &[u8]) -> [u8; 32] {
-    let actual_salt = if salt.is_empty() { &[0u8; 32][..] } else { salt };
+    let actual_salt = if salt.is_empty() {
+        &[0u8; 32][..]
+    } else {
+        salt
+    };
     hmac_sha256(actual_salt, ikm)
 }
 
@@ -440,10 +461,7 @@ fn encode_hex(bytes: &[u8]) -> String {
 }
 
 fn decode_standard_base64(input: &str) -> Option<Vec<u8>> {
-    let clean: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if clean.is_empty() || clean.len() % 4 != 0 {
         return None;
     }
@@ -531,13 +549,19 @@ mod tests {
     fn base64_decoder_rejects_mid_string_padding() {
         assert!(decode_standard_base64("AA==AA==").is_none());
         assert!(decode_standard_base64("AAA=AAAA").is_none());
-        assert_eq!(decode_standard_base64("AAAA").as_deref(), Some(&[0, 0, 0][..]));
+        assert_eq!(
+            decode_standard_base64("AAAA").as_deref(),
+            Some(&[0, 0, 0][..])
+        );
     }
 
     #[test]
     fn base64_prefix_decodes_to_raw_ikm_bytes() {
         // "hello world" in base64 is "aGVsbG8gd29ybGQ="
-        assert_eq!(decode_key_material("base64:aGVsbG8gd29ybGQ="), b"hello world");
+        assert_eq!(
+            decode_key_material("base64:aGVsbG8gd29ybGQ="),
+            b"hello world"
+        );
         assert_eq!(decode_key_material("plain-secret"), b"plain-secret");
     }
 
@@ -550,7 +574,13 @@ mod tests {
         );
         let keys: Vec<[u8; 32]> = ring.all_keys().copied().collect();
         assert_eq!(keys.len(), 2);
-        assert_eq!(keys[0], derive_domain_key("new-master-key-1234567890123456", KeyDomain::Storage));
-        assert_eq!(keys[1], derive_domain_key("old-master-key-1234567890123456", KeyDomain::Storage));
+        assert_eq!(
+            keys[0],
+            derive_domain_key("new-master-key-1234567890123456", KeyDomain::Storage)
+        );
+        assert_eq!(
+            keys[1],
+            derive_domain_key("old-master-key-1234567890123456", KeyDomain::Storage)
+        );
     }
 }

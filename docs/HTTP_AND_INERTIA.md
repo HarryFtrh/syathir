@@ -12,7 +12,7 @@
 use syathir::prelude::*;
 
 pub fn routes() -> Router {
-    RouteGroup::new("/api/v1")
+    RouteGroup::prefix("/api/v1")
         .get("/ping", || async { ok(json!({ "pong": true })) })
         .post("/orders", create_order)
         .auto_crud::<Order>("/orders") // GET/POST /orders, GET/PUT/DELETE /orders/{id}
@@ -35,8 +35,8 @@ pub struct CreateProductReq {
     pub price: f64,
 }
 
-pub async fn store(ValidatedJson(req): ValidatedJson<CreateProductReq>) -> ApiResult<Json<Value>> {
-    Ok(created(json!({ "name": req.name, "price": req.price })))
+pub async fn store(ValidatedJson(req): ValidatedJson<CreateProductReq>) -> CreatedResult<Value> {
+    created(json!({ "name": req.name, "price": req.price }))
 }
 ```
 
@@ -164,7 +164,7 @@ Endpoints exposed under `/_ops`:
 use syathir::prelude::*;
 
 pub fn routes() -> Router {
-    RouteGroup::new("/api/v1")
+    RouteGroup::prefix("/api/v1")
         .get("/ping", || async { ok(json!({ "pong": true })) })
         .post("/orders", create_order)
         .auto_crud::<Order>("/orders") // otomatis GET/POST /orders & GET/PUT/DELETE /orders/{id}
@@ -187,8 +187,8 @@ pub struct CreateProductReq {
     pub price: f64,
 }
 
-pub async fn store(ValidatedJson(req): ValidatedJson<CreateProductReq>) -> ApiResult<Json<Value>> {
-    Ok(created(json!({ "name": req.name, "price": req.price })))
+pub async fn store(ValidatedJson(req): ValidatedJson<CreateProductReq>) -> CreatedResult<Value> {
+    created(json!({ "name": req.name, "price": req.price }))
 }
 ```
 

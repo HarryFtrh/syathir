@@ -109,17 +109,8 @@ pub(crate) fn validate_es_scope_key(key: &str) -> Result<&str> {
 }
 
 #[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
-pub(crate) fn redact_err(err: &reqwest::Error) -> String {
-    let msg = err.to_string();
-    if let Some(scheme_pos) = msg.find("://") {
-        let rest = &msg[scheme_pos + 3..];
-        if let Some(at_pos) = rest.find('@') {
-            if !rest[..at_pos].contains('/') && !rest[..at_pos].contains(' ') {
-                return format!("{}://[REDACTED]@{}", &msg[..scheme_pos], &rest[at_pos + 1..]);
-            }
-        }
-    }
-    msg
+pub(crate) fn redact_err(err: reqwest::Error) -> String {
+    err.without_url().to_string()
 }
 
 #[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
@@ -132,9 +123,13 @@ impl ElasticsearchEngine {
         let is_loopback = lower_host.contains("127.0.0.1")
             || lower_host.contains("localhost")
             || lower_host.contains("[::1]");
+        let timeout_secs = syathir_core::env_parse("ELASTICSEARCH_TIMEOUT_SECS", 15u64)
+            .unwrap_or(15)
+            .max(1);
         let mut builder = reqwest::Client::builder()
-            .timeout(Duration::from_secs(15))
-            .pool_max_idle_per_host(pool_idle);
+            .timeout(Duration::from_secs(timeout_secs))
+            .pool_max_idle_per_host(pool_idle)
+            .redirect(reqwest::redirect::Policy::none());
         if is_loopback {
             builder = builder.no_proxy();
         }
@@ -159,7 +154,11 @@ impl ElasticsearchEngine {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        let parsed: Vec<String> = fields.into_iter().map(Into::into).filter(|s| !s.is_empty()).collect();
+        let parsed: Vec<String> = fields
+            .into_iter()
+            .map(Into::into)
+            .filter(|s| !s.is_empty())
+            .collect();
         if !parsed.is_empty() {
             self.scope_fields = parsed;
         }
@@ -179,6 +178,7 @@ impl ElasticsearchEngine {
         self.client = reqwest::Client::builder()
             .timeout(timeout)
             .pool_max_idle_per_host(pool_idle)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("Failed to build Elasticsearch HTTP client: {e}"));
         self
@@ -240,7 +240,11 @@ impl ElasticsearchEngine {
             .map_err(|e| SyathirError::Config(e.clone()))
     }
 
-    pub(crate) fn request(&self, method: reqwest::Method, path: &str) -> Result<reqwest::RequestBuilder> {
+    pub(crate) fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+    ) -> Result<reqwest::RequestBuilder> {
         let url = format!("{}{}", self.host, path);
         let req = self.client()?.request(method, url);
         let req = match &self.auth {
@@ -253,7 +257,9 @@ impl ElasticsearchEngine {
                 };
                 req.header("Authorization", header)
             }
-            ElasticsearchAuth::Bearer(token) => req.header("Authorization", format!("Bearer {token}")),
+            ElasticsearchAuth::Bearer(token) => {
+                req.header("Authorization", format!("Bearer {token}"))
+            }
             ElasticsearchAuth::Basic { user, password } => req.basic_auth(user, Some(password)),
         };
         Ok(req)
@@ -265,7 +271,9 @@ impl ElasticsearchEngine {
             .request(reqwest::Method::GET, "/")?
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Elasticsearch ping failed: {}", redact_err(&e))))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!("Elasticsearch ping failed: {}", redact_err(e)))
+            })?;
         if resp.status().is_success() {
             Ok(())
         } else {
@@ -284,7 +292,12 @@ impl ElasticsearchEngine {
             .json(&body)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Elasticsearch create_index failed: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!(
+                    "Elasticsearch create_index failed: {}",
+                    e.without_url()
+                ))
+            })?;
         if resp.status().is_success() || resp.status().as_u16() == 400 {
             let text = resp.text().await.unwrap_or_default();
             if text.contains("resource_already_exists_exception") || !text.contains("\"error\"") {
@@ -308,7 +321,12 @@ impl ElasticsearchEngine {
             .request(reqwest::Method::DELETE, &format!("/{idx}"))?
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Elasticsearch delete_index failed: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!(
+                    "Elasticsearch delete_index failed: {}",
+                    e.without_url()
+                ))
+            })?;
         if resp.status().is_success() || resp.status().as_u16() == 404 {
             Ok(())
         } else {
@@ -328,12 +346,19 @@ impl ElasticsearchEngine {
             .json(&dsl)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Elasticsearch search_raw failed: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!(
+                    "Elasticsearch search_raw failed: {}",
+                    e.without_url()
+                ))
+            })?;
         let status = resp.status();
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Elasticsearch JSON decode error: {e}")))?;
+        let body: Value = resp.json().await.map_err(|e| {
+            SyathirError::Internal(format!(
+                "Elasticsearch JSON decode error: {}",
+                e.without_url()
+            ))
+        })?;
         if !status.is_success() {
             return Err(SyathirError::Internal(format!(
                 "Elasticsearch search_raw HTTP {}: {}",
@@ -416,10 +441,17 @@ impl SearchEngine for ElasticsearchEngine {
             .json(&Value::Object(body))
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Elasticsearch search failed: {}", redact_err(&e))))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!("Elasticsearch search failed: {}", redact_err(e)))
+            })?;
 
         if resp.status().as_u16() == 404 {
-            return Ok(RawSearchResult::new(Vec::new(), 0, query.page, query.per_page));
+            return Ok(RawSearchResult::new(
+                Vec::new(),
+                0,
+                query.page,
+                query.per_page,
+            ));
         }
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
@@ -429,10 +461,12 @@ impl SearchEngine for ElasticsearchEngine {
             )));
         }
 
-        let payload: Value = resp
-            .json()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Elasticsearch response parse error: {e}")))?;
+        let payload: Value = resp.json().await.map_err(|e| {
+            SyathirError::Internal(format!(
+                "Elasticsearch response parse error: {}",
+                e.without_url()
+            ))
+        })?;
 
         let total = payload
             .pointer("/hits/total/value")
@@ -474,7 +508,12 @@ impl SearchEngine for ElasticsearchEngine {
             duration_ms = started.elapsed().as_millis() as u64,
             "elasticsearch search"
         );
-        Ok(RawSearchResult::new(docs, total, query.page, query.per_page))
+        Ok(RawSearchResult::new(
+            docs,
+            total,
+            query.page,
+            query.per_page,
+        ))
     }
 
     async fn index_documents(&self, index: &str, docs: &[SearchDocument]) -> Result<()> {
@@ -517,13 +556,17 @@ impl SearchEngine for ElasticsearchEngine {
             .body(ndjson)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Elasticsearch _bulk failed: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!("Elasticsearch _bulk failed: {}", e.without_url()))
+            })?;
 
         let status = resp.status();
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Elasticsearch _bulk parse error: {e}")))?;
+        let body: Value = resp.json().await.map_err(|e| {
+            SyathirError::Internal(format!(
+                "Elasticsearch _bulk parse error: {}",
+                e.without_url()
+            ))
+        })?;
         if !status.is_success() {
             return Err(SyathirError::Internal(format!(
                 "Elasticsearch _bulk HTTP {}: {}",
@@ -574,7 +617,12 @@ impl SearchEngine for ElasticsearchEngine {
             .body(ndjson)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Elasticsearch bulk delete failed: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!(
+                    "Elasticsearch bulk delete failed: {}",
+                    e.without_url()
+                ))
+            })?;
 
         if !resp.status().is_success() && resp.status().as_u16() != 404 {
             let status = resp.status().as_u16();
@@ -631,7 +679,10 @@ impl SearchEngine for ElasticsearchEngine {
             .send()
             .await
             .map_err(|e| {
-                SyathirError::Internal(format!("Elasticsearch scoped delete failed: {e}"))
+                SyathirError::Internal(format!(
+                    "Elasticsearch scoped delete failed: {}",
+                    e.without_url()
+                ))
             })?;
 
         if !resp.status().is_success() && resp.status().as_u16() != 404 {
@@ -654,7 +705,12 @@ impl SearchEngine for ElasticsearchEngine {
             .json(&json!({ "query": { "match_all": {} } }))
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Elasticsearch flush_index failed: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!(
+                    "Elasticsearch flush_index failed: {}",
+                    e.without_url()
+                ))
+            })?;
 
         if resp.status().is_success() || resp.status().as_u16() == 404 {
             Ok(())
@@ -724,7 +780,10 @@ mod tests {
         let res = engine.search(&q).await.unwrap();
         assert_eq!(res.total, 1);
         assert_eq!(res.ids, vec!["42".to_string()]);
-        assert_eq!(res.documents[0].scopes.get("tenant").map(String::as_str), Some("t1"));
+        assert_eq!(
+            res.documents[0].scopes.get("tenant").map(String::as_str),
+            Some("t1")
+        );
 
         let (req1, req2) = server.await.unwrap();
         assert!(req1.contains("POST /_bulk?refresh=wait_for"));

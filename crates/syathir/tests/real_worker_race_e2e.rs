@@ -80,14 +80,26 @@ async fn suite_a_multi_worker_concurrent_race_pg_and_redis() {
 
     let seen_vec = pg_seen.lock().await.clone();
     let seen_set: HashSet<u64> = seen_vec.iter().copied().collect();
-    assert_eq!(seen_vec.len(), 20, "PG SKIP LOCKED must execute every job strictly once (got {} runs)", seen_vec.len());
-    assert_eq!(seen_set.len(), 20, "PG SKIP LOCKED had duplicate executions!");
+    assert_eq!(
+        seen_vec.len(),
+        20,
+        "PG SKIP LOCKED must execute every job strictly once (got {} runs)",
+        seen_vec.len()
+    );
+    assert_eq!(
+        seen_set.len(),
+        20,
+        "PG SKIP LOCKED had duplicate executions!"
+    );
     let stats = dq.stats().await.unwrap();
     assert_eq!((stats.pending, stats.in_flight, stats.failed), (0, 0, 0));
 
     let _ = db
         .conn
-        .execute(Statement::from_string(backend, format!("DROP TABLE IF EXISTS {q_table}")))
+        .execute(Statement::from_string(
+            backend,
+            format!("DROP TABLE IF EXISTS {q_table}"),
+        ))
         .await;
 
     // 2. Redis 8: 20 jobs raced by 4 concurrent workers -> zero duplicates!
@@ -131,7 +143,12 @@ async fn suite_a_multi_worker_concurrent_race_pg_and_redis() {
 
     let r_vec = r_seen.lock().await.clone();
     let r_set: HashSet<u64> = r_vec.iter().copied().collect();
-    assert_eq!(r_vec.len(), 20, "RedisQueue must execute every job strictly once (got {} runs)", r_vec.len());
+    assert_eq!(
+        r_vec.len(),
+        20,
+        "RedisQueue must execute every job strictly once (got {} runs)",
+        r_vec.len()
+    );
     assert_eq!(r_set.len(), 20, "RedisQueue had duplicate executions!");
 }
 
@@ -207,7 +224,9 @@ async fn suite_a_worker_backoff_timeout_and_crash_visibility_recovery() {
     assert_eq!(flaky_runs.load(Ordering::SeqCst), 2);
 
     // Push hanging job (10s) -> worker timeout (200ms) must abort it fast!
-    dq.push_payload("job.hang", "{}", 1).await.expect("push hang");
+    dq.push_payload("job.hang", "{}", 1)
+        .await
+        .expect("push hang");
     let t0 = Instant::now();
     let _ = worker.process_next().await;
     assert!(
@@ -251,7 +270,10 @@ async fn suite_a_worker_backoff_timeout_and_crash_visibility_recovery() {
 
     let _ = db
         .conn
-        .execute(Statement::from_string(backend, format!("DROP TABLE IF EXISTS {q_table}")))
+        .execute(Statement::from_string(
+            backend,
+            format!("DROP TABLE IF EXISTS {q_table}"),
+        ))
         .await;
 }
 
@@ -309,7 +331,11 @@ async fn suite_a_real_http_graceful_shutdown_drains_in_flight() {
     // New connections MUST now be refused
     let client2 = HttpClient::new().allow_private_ips(true);
     assert!(
-        client2.get(format!("http://{addr}/slow")).send().await.is_err(),
+        client2
+            .get(format!("http://{addr}/slow"))
+            .send()
+            .await
+            .is_err(),
         "new connections must be refused after shutdown"
     );
 }
@@ -407,7 +433,11 @@ async fn suite_a_w3c_traceparent_propagation_and_prometheus_metrics() {
         return;
     };
 
-    use axum::{http::HeaderMap, routing::{get, post}, Json, Router};
+    use axum::{
+        http::HeaderMap,
+        routing::{get, post},
+        Json, Router,
+    };
     use serde_json::json;
     use std::sync::Arc;
     use syathir::core::W3cTraceContext;
@@ -449,8 +479,8 @@ async fn suite_a_w3c_traceparent_propagation_and_prometheus_metrics() {
                         .get("traceparent")
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("");
-                    let ctx = W3cTraceContext::parse(tp, None)
-                        .expect("valid incoming W3C traceparent");
+                    let ctx =
+                        W3cTraceContext::parse(tp, None).expect("valid incoming W3C traceparent");
                     let job_id = dq
                         .push_payload(
                             "audit.trace",
@@ -470,7 +500,10 @@ async fn suite_a_w3c_traceparent_propagation_and_prometheus_metrics() {
                 async move { m.render_prometheus().await }
             }),
         )
-        .layer(axum::middleware::from_fn_with_state(metrics, metrics_middleware));
+        .layer(axum::middleware::from_fn_with_state(
+            metrics,
+            metrics_middleware,
+        ));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -514,11 +547,19 @@ async fn suite_a_w3c_traceparent_propagation_and_prometheus_metrics() {
     srv.abort();
     let _ = db
         .conn
-        .execute(Statement::from_string(backend, format!("DROP TABLE IF EXISTS {q_table}")))
+        .execute(Statement::from_string(
+            backend,
+            format!("DROP TABLE IF EXISTS {q_table}"),
+        ))
         .await;
 }
 
-#[cfg(all(unix, feature = "orm", feature = "postgres", feature = "database-queue"))]
+#[cfg(all(
+    unix,
+    feature = "orm",
+    feature = "postgres",
+    feature = "database-queue"
+))]
 #[tokio::test]
 async fn suite_a_multi_process_os_worker_race_and_sigterm_graceful_shutdown() {
     let Ok(pg_url) = std::env::var("TEST_POSTGRES_URL") else {
@@ -684,7 +725,10 @@ async fn suite_a_multi_process_os_worker_race_and_sigterm_graceful_shutdown() {
         .await
         .unwrap();
     assert_eq!(total_rows, TOTAL_JOBS, "every job must execute once");
-    assert_eq!(distinct_rows, TOTAL_JOBS, "zero duplicate jobs across 3 OS worker processes");
+    assert_eq!(
+        distinct_rows, TOTAL_JOBS,
+        "zero duplicate jobs across 3 OS worker processes"
+    );
 
     let _ = db
         .conn

@@ -300,11 +300,7 @@ impl EagerSchema {
                     Some(p) => format!("{p}.{valid_col}"),
                     None => valid_col.to_string(),
                 };
-                let val = if let Ok(n) = raw_val.trim().parse::<i64>() {
-                    Value::BigInt(Some(n))
-                } else {
-                    Value::String(Some(Box::new(raw_val.clone())))
-                };
+                let val = crate::scoped::parse_scope_value(raw_val);
                 qb = qb.where_eq(&expr, val);
             }
         }
@@ -367,7 +363,8 @@ fn row_to_json_map(row: &QueryResult) -> JsonValue {
             }
         } else if let Ok(Some(b)) = row.try_get::<Option<bool>>("", &col) {
             JsonValue::from(b)
-        } else if let Ok(Some(dt)) = row.try_get::<Option<chrono::DateTime<chrono::Utc>>>("", &col) {
+        } else if let Ok(Some(dt)) = row.try_get::<Option<chrono::DateTime<chrono::Utc>>>("", &col)
+        {
             JsonValue::from(dt.to_rfc3339())
         } else if let Ok(Some(dt)) = row.try_get::<Option<chrono::NaiveDateTime>>("", &col) {
             JsonValue::from(dt.to_string())
@@ -465,8 +462,7 @@ fn resolve_level<'a, E: DbExec>(
                             .await?;
                         child_rows.append(&mut batch);
                     }
-                    let child_json =
-                        resolve_level(exec, schema, tt, &child_rows, sub_tree).await?;
+                    let child_json = resolve_level(exec, schema, tt, &child_rows, sub_tree).await?;
                     let mut grouped: HashMap<String, Vec<JsonValue>> = HashMap::new();
                     for (cr, cj) in child_rows.iter().zip(child_json) {
                         if let Some((_, key)) = col_to_param_and_key(cr, fk) {
@@ -513,8 +509,7 @@ fn resolve_level<'a, E: DbExec>(
                             .await?;
                         child_rows.append(&mut batch);
                     }
-                    let child_json =
-                        resolve_level(exec, schema, tt, &child_rows, sub_tree).await?;
+                    let child_json = resolve_level(exec, schema, tt, &child_rows, sub_tree).await?;
                     let mut by_owner: HashMap<String, JsonValue> = HashMap::new();
                     for (cr, cj) in child_rows.iter().zip(child_json) {
                         if let Some((_, key)) = col_to_param_and_key(cr, fk) {
@@ -630,11 +625,11 @@ fn resolve_level<'a, E: DbExec>(
                             child_rows.append(&mut batch);
                         }
                     }
-                    let child_json =
-                        resolve_level(exec, schema, tt, &child_rows, sub_tree).await?;
+                    let child_json = resolve_level(exec, schema, tt, &child_rows, sub_tree).await?;
                     let mut grouped: HashMap<String, Vec<JsonValue>> = HashMap::new();
                     for (cr, cj) in child_rows.iter().zip(child_json) {
-                        if let Some((_, key)) = col_to_param_and_key(cr, "__syathir_pivot_owner_id") {
+                        if let Some((_, key)) = col_to_param_and_key(cr, "__syathir_pivot_owner_id")
+                        {
                             grouped.entry(key).or_default().push(cj);
                         }
                     }
@@ -682,8 +677,7 @@ fn resolve_level<'a, E: DbExec>(
                             .await?;
                         child_rows.append(&mut batch);
                     }
-                    let child_json =
-                        resolve_level(exec, schema, tt, &child_rows, sub_tree).await?;
+                    let child_json = resolve_level(exec, schema, tt, &child_rows, sub_tree).await?;
                     let mut grouped: HashMap<String, Vec<JsonValue>> = HashMap::new();
                     for (cr, cj) in child_rows.iter().zip(child_json) {
                         if let Some((_, key)) = col_to_param_and_key(cr, &id_col) {

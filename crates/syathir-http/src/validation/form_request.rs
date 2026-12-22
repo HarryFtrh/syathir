@@ -11,7 +11,6 @@ use super::{field_errors, ValidationRejection};
 
 #[async_trait]
 pub trait FormRequest: DeserializeOwned + Validate + Send + Sync {
-
     async fn authorize(&self) -> bool {
         true
     }
@@ -48,7 +47,7 @@ impl IntoResponse for FormRequestRejection {
         match self {
             Self::Forbidden => {
                 let body = json!({
-                    "type": crate::problem_type_uri("forbidden"),
+                    "type": syathir_core::problem_type_uri("forbidden"),
                     "title": "Forbidden",
                     "status": 403,
                     "detail": "This action is unauthorized.",
@@ -65,7 +64,7 @@ impl IntoResponse for FormRequestRejection {
             Self::Validation(v) => v.into_response(),
             Self::Other(message) => {
                 let body = json!({
-                    "type": crate::problem_type_uri("validation"),
+                    "type": syathir_core::problem_type_uri("validation"),
                     "title": "Unprocessable Content",
                     "status": 422,
                     "detail": message,

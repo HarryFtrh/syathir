@@ -1,19 +1,41 @@
+pub mod circuit_breaker;
+pub use circuit_breaker::{CircuitBreaker, CircuitState};
+
+use serde::{de::DeserializeOwned, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
-use serde::{de::DeserializeOwned, Serialize};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum HttpClientError {
     #[error("Network error: {0}")]
     Network(String),
+    #[error("Blocked outbound URL: {0}")]
+    BlockedUrl(String),
+    #[error("Response body too large: {0}")]
+    ResponseTooLarge(String),
     #[error("Serialization / Deserialization error: {0}")]
     Serialization(String),
     #[error("Request timed out after {0:?}")]
     Timeout(Duration),
     #[error("Mock stub not found for request to [{method}] {url}")]
     StubNotFound { method: String, url: String },
+    #[error("HTTP client configuration error: {0}")]
+    ClientBuild(String),
+}
+
+impl HttpClientError {
+    pub fn is_retryable(&self) -> bool {
+        !matches!(
+            self,
+            Self::BlockedUrl(_)
+                | Self::ResponseTooLarge(_)
+                | Self::StubNotFound { .. }
+                | Self::Serialization(_)
+                | Self::ClientBuild(_)
+        )
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -25,10 +47,11 @@ pub struct RecordedRequest {
 }
 
 impl RecordedRequest {
-
     pub fn has_header(&self, name: &str) -> bool {
         let needle = name.to_ascii_lowercase();
-        self.headers.keys().any(|k| k.to_ascii_lowercase() == needle)
+        self.headers
+            .keys()
+            .any(|k| k.to_ascii_lowercase() == needle)
     }
 
     pub fn header(&self, name: &str) -> Option<&str> {
@@ -57,7 +80,6 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
-
     pub fn new(status: u16, body: Vec<u8>) -> Self {
         Self {
             status,
@@ -93,7 +115,8 @@ impl HttpResponse {
     }
 
     pub fn with_header(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.headers.insert(key.into().to_ascii_lowercase(), value.into());
+        self.headers
+            .insert(key.into().to_ascii_lowercase(), value.into());
         self
     }
 
@@ -114,7 +137,9 @@ impl HttpResponse {
     }
 
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.get(&name.to_ascii_lowercase()).map(|s| s.as_str())
+        self.headers
+            .get(&name.to_ascii_lowercase())
+            .map(|s| s.as_str())
     }
 
     pub fn json_body<T: DeserializeOwned>(&self) -> Result<T, HttpClientError> {
@@ -192,7 +217,10 @@ impl HttpFake {
     }
 
     pub fn recorded(&self) -> Vec<RecordedRequest> {
-        self.recorded.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.recorded
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn assert_sent<F>(&self, predicate: F)
@@ -236,7 +264,8 @@ impl HttpFake {
 
 #[derive(Clone)]
 pub struct HttpClient {
-    inner: reqwest::Client,
+    inner: Result<reqwest::Client, String>,
+    inner_no_cross_origin_redirect: Result<reqwest::Client, String>,
     fake: Option<Arc<HttpFake>>,
     allow_private_ips: bool,
     circuit_breaker: Option<Arc<CircuitBreaker>>,
@@ -262,43 +291,99 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
     }
 }
 
+fn is_sensitive_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "authorization"
+            | "cookie"
+            | "proxy-authorization"
+            | "x-api-key"
+            | "api-key"
+            | "webhook-signature"
+            | "x-webhook-signature"
+    )
+}
+
+fn has_sensitive_headers(headers: &HashMap<String, String>) -> bool {
+    headers.keys().any(|k| is_sensitive_header(k))
+}
+
+fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
+    a.scheme().eq_ignore_ascii_case(b.scheme())
+        && a.host_str()
+            .zip(b.host_str())
+            .is_some_and(|(ha, hb)| ha.eq_ignore_ascii_case(hb))
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
 impl HttpClient {
-    fn build_reqwest(allow_private_ips: bool) -> reqwest::Client {
+    fn build_reqwest(
+        allow_private_ips: bool,
+        block_cross_origin_redirects: bool,
+    ) -> Result<reqwest::Client, HttpClientError> {
         let timeout_secs = syathir_core::env_parse("HTTP_CLIENT_TIMEOUT_SECS", 30u64)
             .unwrap_or(30)
             .max(1);
-        let max_redirects = syathir_core::env_parse("HTTP_CLIENT_MAX_REDIRECTS", 10usize)
-            .unwrap_or(10);
+        let max_redirects =
+            syathir_core::env_parse("HTTP_CLIENT_MAX_REDIRECTS", 10usize).unwrap_or(10);
         let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs));
         if !allow_private_ips {
-            builder = builder
-                .dns_resolver(Arc::new(SafeDnsResolver))
-                .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-                    if attempt.previous().len() >= max_redirects {
-                        return attempt.error("Too many redirects");
+            builder = builder.dns_resolver(Arc::new(SafeDnsResolver));
+        }
+        if !allow_private_ips || block_cross_origin_redirects {
+            builder = builder.redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                if attempt.previous().len() >= max_redirects {
+                    return attempt.error("Too many redirects");
+                }
+                if block_cross_origin_redirects {
+                    if let Some(prev) = attempt.previous().last() {
+                        if !same_origin(prev, attempt.url()) {
+                            return attempt.error(
+                                "Cross-origin redirect blocked when sensitive auth headers are present",
+                            );
+                        }
                     }
-                    if let Err(e) = syathir_core::proxy::validate_outbound_url(attempt.url().as_str()) {
+                }
+                if !allow_private_ips {
+                    if let Err(e) =
+                        syathir_core::proxy::validate_outbound_url(attempt.url().as_str())
+                    {
                         return attempt.error(e);
                     }
-                    attempt.follow()
-                }));
+                }
+                attempt.follow()
+            }));
         }
-        match builder.build() {
-            Ok(client) => client,
-            Err(err) => {
-                tracing::error!(error = %err, "Failed to build configured HttpClient; falling back to hardened no-redirect client");
-                reqwest::Client::builder()
-                    .timeout(Duration::from_secs(timeout_secs))
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
-                    .unwrap_or_default()
-            }
-        }
+        builder.build().map_err(|err| {
+            HttpClientError::ClientBuild(format!("Failed to build configured HttpClient: {err}"))
+        })
+    }
+
+    pub fn try_new() -> Result<Self, HttpClientError> {
+        let inner = Self::build_reqwest(false, false)?;
+        let inner_no_cross_origin_redirect = Self::build_reqwest(false, true)?;
+        Ok(Self {
+            inner: Ok(inner),
+            inner_no_cross_origin_redirect: Ok(inner_no_cross_origin_redirect),
+            fake: None,
+            allow_private_ips: false,
+            circuit_breaker: None,
+        })
     }
 
     pub fn new() -> Self {
         Self {
-            inner: Self::build_reqwest(false),
+            inner: Self::build_reqwest(false, false).map_err(|err| {
+                tracing::error!(error = %err, "Failed to build configured HttpClient");
+                err.to_string()
+            }),
+            inner_no_cross_origin_redirect: Self::build_reqwest(false, true).map_err(|err| {
+                tracing::error!(
+                    error = %err,
+                    "Failed to build configured HttpClient (no cross-origin redirect)"
+                );
+                err.to_string()
+            }),
             fake: None,
             allow_private_ips: false,
             circuit_breaker: None,
@@ -310,16 +395,38 @@ impl HttpClient {
         self
     }
 
+    pub fn try_allow_private_ips(mut self, allow: bool) -> Result<Self, HttpClientError> {
+        let inner = Self::build_reqwest(allow, false)?;
+        let inner_no_cross_origin_redirect = Self::build_reqwest(allow, true)?;
+        self.allow_private_ips = allow;
+        self.inner = Ok(inner);
+        self.inner_no_cross_origin_redirect = Ok(inner_no_cross_origin_redirect);
+        Ok(self)
+    }
+
     pub fn allow_private_ips(mut self, allow: bool) -> Self {
         self.allow_private_ips = allow;
-        self.inner = Self::build_reqwest(allow);
+        self.inner = Self::build_reqwest(allow, false).map_err(|err| {
+            tracing::error!(error = %err, "Failed to build configured HttpClient");
+            err.to_string()
+        });
+        self.inner_no_cross_origin_redirect = Self::build_reqwest(allow, true).map_err(|err| {
+            tracing::error!(
+                error = %err,
+                "Failed to build configured HttpClient (no cross-origin redirect)"
+            );
+            err.to_string()
+        });
         self
     }
 
     pub fn fake() -> (Self, Arc<HttpFake>) {
         let fake = Arc::new(HttpFake::new());
         let client = Self {
-            inner: reqwest::Client::new(),
+            inner: Err("Fake HttpClient has no network transport".to_string()),
+            inner_no_cross_origin_redirect: Err(
+                "Fake HttpClient has no network transport".to_string()
+            ),
             fake: Some(fake.clone()),
             allow_private_ips: true,
             circuit_breaker: None,
@@ -354,6 +461,7 @@ pub struct RequestBuilder {
     url: String,
     headers: HashMap<String, String>,
     body: Vec<u8>,
+    json_error: Option<String>,
     timeout: Option<Duration>,
     retries: usize,
     retry_delay: Duration,
@@ -364,14 +472,15 @@ impl RequestBuilder {
         let timeout_secs = syathir_core::env_parse("HTTP_CLIENT_TIMEOUT_SECS", 30u64)
             .unwrap_or(30)
             .max(1);
-        let retry_delay_ms = syathir_core::env_parse("HTTP_CLIENT_RETRY_DELAY_MS", 100u64)
-            .unwrap_or(100);
+        let retry_delay_ms =
+            syathir_core::env_parse("HTTP_CLIENT_RETRY_DELAY_MS", 100u64).unwrap_or(100);
         Self {
             client,
             method: method.into(),
             url: url.into(),
             headers: HashMap::new(),
             body: Vec::new(),
+            json_error: None,
             timeout: Some(Duration::from_secs(timeout_secs)),
             retries: 0,
             retry_delay: Duration::from_millis(retry_delay_ms),
@@ -393,17 +502,20 @@ impl RequestBuilder {
 
     pub fn with_w3c_trace(mut self, ctx: &syathir_core::W3cTraceContext) -> Self {
         let child = ctx.child();
-        self.headers.insert("traceparent".to_string(), child.to_traceparent());
+        self.headers
+            .insert("traceparent".to_string(), child.to_traceparent());
         if let Some(ref ts) = child.tracestate {
             self.headers.insert("tracestate".to_string(), ts.clone());
         }
-        self.headers.insert(syathir_core::HEADER_REQUEST_ID.to_string(), child.trace_id);
+        self.headers
+            .insert(syathir_core::HEADER_REQUEST_ID.to_string(), child.trace_id);
         self
     }
 
     pub fn with_baggage(mut self, baggage: &syathir_core::W3cBaggage) -> Self {
         if !baggage.is_empty() {
-            self.headers.insert("baggage".to_string(), baggage.to_header_value());
+            self.headers
+                .insert("baggage".to_string(), baggage.to_header_value());
         }
         self
     }
@@ -440,14 +552,27 @@ impl RequestBuilder {
 
     pub fn query(mut self, key: &str, val: &str) -> Self {
         let sep = if self.url.contains('?') { '&' } else { '?' };
-        self.url = format!("{}{sep}{}={}", self.url, urlencoding::encode(key), urlencoding::encode(val));
+        self.url = format!(
+            "{}{sep}{}={}",
+            self.url,
+            urlencoding::encode(key),
+            urlencoding::encode(val)
+        );
         self
     }
 
     pub fn json<T: Serialize>(mut self, value: &T) -> Self {
-        self.headers.insert("Content-Type".to_string(), "application/json".to_string());
-        if let Ok(bytes) = serde_json::to_vec(value) {
-            self.body = bytes;
+        self.headers
+            .insert("Content-Type".to_string(), "application/json".to_string());
+        match serde_json::to_vec(value) {
+            Ok(bytes) => {
+                self.body = bytes;
+                self.json_error = None;
+            }
+            Err(e) => {
+                self.body.clear();
+                self.json_error = Some(e.to_string());
+            }
         }
         self
     }
@@ -471,6 +596,10 @@ impl RequestBuilder {
     }
 
     pub async fn send(self) -> Result<HttpResponse, HttpClientError> {
+        if let Some(err) = self.json_error {
+            return Err(HttpClientError::Serialization(err));
+        }
+
         struct CircuitBreakerGuard<'a> {
             cb: &'a CircuitBreaker,
             armed: bool,
@@ -516,6 +645,18 @@ impl RequestBuilder {
                     let backoff = self.retry_delay.saturating_mul(1u32 << shift);
                     tokio::time::sleep(backoff).await;
                 }
+                Err(err) if !err.is_retryable() => {
+                    if let Some(ref mut g) = cb_guard {
+                        g.armed = false;
+                        if !matches!(
+                            err,
+                            HttpClientError::BlockedUrl(_) | HttpClientError::ClientBuild(_)
+                        ) {
+                            g.cb.record_failure();
+                        }
+                    }
+                    return Err(err);
+                }
                 Err(err) if attempts >= max_attempts => {
                     if let Some(ref mut g) = cb_guard {
                         g.armed = false;
@@ -533,7 +674,6 @@ impl RequestBuilder {
     }
 
     async fn execute_once(&self) -> Result<HttpResponse, HttpClientError> {
-
         if let Some(fake) = &self.client.fake {
             let req = RecordedRequest {
                 method: self.method.clone(),
@@ -546,7 +686,7 @@ impl RequestBuilder {
 
         if !self.client.allow_private_ips {
             if let Err(e) = syathir_core::proxy::validate_outbound_url(&self.url) {
-                return Err(HttpClientError::Network(e.to_string()));
+                return Err(HttpClientError::BlockedUrl(e.to_string()));
             }
         }
 
@@ -559,7 +699,18 @@ impl RequestBuilder {
             _ => reqwest::Method::GET,
         };
 
-        let mut req_builder = self.client.inner.request(method, &self.url);
+        let http_client = if has_sensitive_headers(&self.headers) {
+            self.client
+                .inner_no_cross_origin_redirect
+                .as_ref()
+                .map_err(|e| HttpClientError::ClientBuild(e.clone()))?
+        } else {
+            self.client
+                .inner
+                .as_ref()
+                .map_err(|e| HttpClientError::ClientBuild(e.clone()))?
+        };
+        let mut req_builder = http_client.request(method, &self.url);
 
         for (k, v) in &self.headers {
             req_builder = req_builder.header(k, v);
@@ -573,10 +724,15 @@ impl RequestBuilder {
             req_builder = req_builder.body(self.body.clone());
         }
 
-        let resp = req_builder
-            .send()
-            .await
-            .map_err(|e| HttpClientError::Network(e.to_string()))?;
+        let resp = req_builder.send().await.map_err(|e| {
+            let is_redirect = e.is_redirect();
+            let msg = e.without_url().to_string();
+            if is_redirect {
+                HttpClientError::BlockedUrl(msg)
+            } else {
+                HttpClientError::Network(msg)
+            }
+        })?;
 
         let status = resp.status().as_u16();
         let mut headers = HashMap::new();
@@ -586,12 +742,13 @@ impl RequestBuilder {
             }
         }
 
-        let max_body_bytes = syathir_core::env_parse("HTTP_CLIENT_MAX_BODY_BYTES", 32usize * 1024 * 1024)
-            .unwrap_or(32 * 1024 * 1024)
-            .max(1024);
+        let max_body_bytes =
+            syathir_core::env_parse("HTTP_CLIENT_MAX_BODY_BYTES", 32usize * 1024 * 1024)
+                .unwrap_or(32 * 1024 * 1024)
+                .max(1024);
         if let Some(cl) = resp.content_length() {
             if cl as usize > max_body_bytes {
-                return Err(HttpClientError::Network(format!(
+                return Err(HttpClientError::ResponseTooLarge(format!(
                     "Response body ({cl} bytes) exceeds HTTP_CLIENT_MAX_BODY_BYTES ({max_body_bytes})"
                 )));
             }
@@ -601,10 +758,10 @@ impl RequestBuilder {
         while let Some(chunk) = resp
             .chunk()
             .await
-            .map_err(|e| HttpClientError::Network(e.to_string()))?
+            .map_err(|e| HttpClientError::Network(e.without_url().to_string()))?
         {
             if body.len().saturating_add(chunk.len()) > max_body_bytes {
-                return Err(HttpClientError::Network(format!(
+                return Err(HttpClientError::ResponseTooLarge(format!(
                     "Response body exceeded HTTP_CLIENT_MAX_BODY_BYTES ({max_body_bytes})"
                 )));
             }
@@ -622,150 +779,29 @@ impl RequestBuilder {
 pub struct Http;
 
 impl Http {
+    fn shared_client() -> HttpClient {
+        static SHARED: std::sync::OnceLock<HttpClient> = std::sync::OnceLock::new();
+        SHARED.get_or_init(HttpClient::new).clone()
+    }
 
     pub fn get(url: impl Into<String>) -> RequestBuilder {
-        HttpClient::new().get(url)
+        Self::shared_client().get(url)
     }
 
     pub fn post(url: impl Into<String>) -> RequestBuilder {
-        HttpClient::new().post(url)
+        Self::shared_client().post(url)
     }
 
     pub fn put(url: impl Into<String>) -> RequestBuilder {
-        HttpClient::new().put(url)
+        Self::shared_client().put(url)
     }
 
     pub fn delete(url: impl Into<String>) -> RequestBuilder {
-        HttpClient::new().delete(url)
+        Self::shared_client().delete(url)
     }
 
     pub fn fake() -> (HttpClient, Arc<HttpFake>) {
         HttpClient::fake()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CircuitState {
-    Closed,
-    Open,
-    HalfOpen,
-}
-
-struct CircuitInner {
-    state: CircuitState,
-    consecutive_failures: usize,
-    opened_at: Option<std::time::Instant>,
-    half_open_in_flight: bool,
-}
-
-#[derive(Clone)]
-pub struct CircuitBreaker {
-    failure_threshold: usize,
-    recovery_timeout: Duration,
-    inner: Arc<std::sync::Mutex<CircuitInner>>,
-}
-
-impl CircuitBreaker {
-    pub fn new(failure_threshold: usize, recovery_timeout: Duration) -> Self {
-        Self {
-            failure_threshold: failure_threshold.max(1),
-            recovery_timeout,
-            inner: Arc::new(std::sync::Mutex::new(CircuitInner {
-                state: CircuitState::Closed,
-                consecutive_failures: 0,
-                opened_at: None,
-                half_open_in_flight: false,
-            })),
-        }
-    }
-
-    pub fn state(&self) -> CircuitState {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if g.state == CircuitState::Open {
-            if let Some(opened_at) = g.opened_at {
-                if opened_at.elapsed() >= self.recovery_timeout {
-                    g.state = CircuitState::HalfOpen;
-                    g.half_open_in_flight = false;
-                }
-            }
-        }
-        g.state
-    }
-
-    pub fn allow(&self) -> bool {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if g.state == CircuitState::Open {
-            if let Some(opened_at) = g.opened_at {
-                if opened_at.elapsed() >= self.recovery_timeout {
-                    g.state = CircuitState::HalfOpen;
-                    g.half_open_in_flight = false;
-                }
-            }
-        }
-        match g.state {
-            CircuitState::Closed => true,
-            CircuitState::Open => false,
-            CircuitState::HalfOpen => {
-                if g.half_open_in_flight {
-                    false
-                } else {
-                    g.half_open_in_flight = true;
-                    true
-                }
-            }
-        }
-    }
-
-    pub fn record_success(&self) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.state = CircuitState::Closed;
-        g.consecutive_failures = 0;
-        g.opened_at = None;
-        g.half_open_in_flight = false;
-    }
-
-    pub fn record_failure(&self) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.half_open_in_flight = false;
-        g.consecutive_failures += 1;
-        if g.consecutive_failures >= self.failure_threshold || g.state == CircuitState::HalfOpen {
-            g.state = CircuitState::Open;
-            g.opened_at = Some(std::time::Instant::now());
-        }
-    }
-
-    pub async fn call<T, E, F>(&self, fut: F) -> std::result::Result<T, String>
-    where
-        F: std::future::Future<Output = std::result::Result<T, E>>,
-        E: std::fmt::Display,
-    {
-        struct CallGuard<'a> {
-            cb: &'a CircuitBreaker,
-            armed: bool,
-        }
-        impl Drop for CallGuard<'_> {
-            fn drop(&mut self) {
-                if self.armed {
-                    self.cb.record_failure();
-                }
-            }
-        }
-        if !self.allow() {
-            return Err("Circuit breaker is open".to_string());
-        }
-        let mut guard = CallGuard { cb: self, armed: true };
-        match fut.await {
-            Ok(val) => {
-                guard.armed = false;
-                self.record_success();
-                Ok(val)
-            }
-            Err(err) => {
-                guard.armed = false;
-                self.record_failure();
-                Err(err.to_string())
-            }
-        }
     }
 }
 
@@ -805,6 +841,26 @@ mod tests {
         let (client, _fake) = HttpClient::fake();
         let res = client.get("https://unregistered-endpoint.org").send().await;
         assert!(matches!(res, Err(HttpClientError::StubNotFound { .. })));
+    }
+
+    #[tokio::test]
+    async fn test_http_client_propagates_json_serialization_error() {
+        struct FailingSerialize;
+        impl Serialize for FailingSerialize {
+            fn serialize<S: serde::Serializer>(&self, _s: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("cannot serialize"))
+            }
+        }
+
+        let (client, fake) = HttpClient::fake();
+        let err = client
+            .post("https://api.example.com/fail")
+            .json(&FailingSerialize)
+            .send()
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HttpClientError::Serialization(_)));
+        fake.assert_nothing_sent();
     }
 
     #[tokio::test]
@@ -860,6 +916,47 @@ mod tests {
         assert_eq!(cb.state(), CircuitState::HalfOpen);
         let ok = cb.call(async { Ok::<_, &str>(42) }).await.unwrap();
         assert_eq!(ok, 42);
+        assert_eq!(cb.state(), CircuitState::Closed);
+    }
+
+    #[test]
+    fn test_http_client_non_retryable_errors_and_sensitive_headers() {
+        assert!(!HttpClientError::BlockedUrl("ssrf".into()).is_retryable());
+        assert!(!HttpClientError::ResponseTooLarge("too big".into()).is_retryable());
+        assert!(HttpClientError::Network("conn reset".into()).is_retryable());
+
+        assert!(is_sensitive_header("Authorization"));
+        assert!(is_sensitive_header("Cookie"));
+        assert!(is_sensitive_header("Proxy-Authorization"));
+        assert!(is_sensitive_header("X-Api-Key"));
+        assert!(is_sensitive_header("Api-Key"));
+        assert!(is_sensitive_header("Webhook-Signature"));
+        assert!(is_sensitive_header("X-Webhook-Signature"));
+        assert!(!is_sensitive_header("Accept"));
+
+        let a = reqwest::Url::parse("https://api.example.com/v1").unwrap();
+        let b = reqwest::Url::parse("https://api.example.com:443/v2").unwrap();
+        let c = reqwest::Url::parse("https://evil.example.net/steal").unwrap();
+        assert!(same_origin(&a, &b));
+        assert!(!same_origin(&a, &c));
+    }
+
+    #[tokio::test]
+    async fn test_http_client_try_new_and_build_error_fails_closed() {
+        assert!(HttpClient::try_new().is_ok());
+        assert!(!HttpClientError::ClientBuild("bad tls".into()).is_retryable());
+
+        let cb = Arc::new(CircuitBreaker::new(1, Duration::from_secs(60)));
+        let broken = HttpClient {
+            inner: Err("simulated build error".into()),
+            inner_no_cross_origin_redirect: Err("simulated build error".into()),
+            fake: None,
+            allow_private_ips: false,
+            circuit_breaker: Some(cb.clone()),
+        };
+
+        let err = broken.get("https://example.com").send().await.unwrap_err();
+        assert!(matches!(err, HttpClientError::ClientBuild(_)));
         assert_eq!(cb.state(), CircuitState::Closed);
     }
 }

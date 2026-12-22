@@ -1,8 +1,8 @@
-use std::time::Duration;
-use async_trait::async_trait;
-use syathir_orm::{ConnectionTrait, Statement};
-use syathir_core::{current_timestamp_ms, Result, SyathirError};
 use crate::limiter::driver::{LimiterDriver, RateLimitStatus};
+use async_trait::async_trait;
+use std::time::Duration;
+use syathir_core::{current_timestamp_ms, Result, SyathirError};
+use syathir_orm::{ConnectionTrait, Statement};
 
 pub const DEFAULT_LIMITER_TABLE: &str = "rate_limits";
 
@@ -78,11 +78,15 @@ impl LimiterDriver for DatabaseLimiter {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
         let now = current_timestamp_ms();
-        let window_ms = window.as_millis() as i64;
+        let window_ms = i64::try_from(window.as_millis()).unwrap_or(i64::MAX);
         let window_start = now.saturating_sub(window_ms);
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
-        let key_col = if matches!(backend, syathir_orm::DatabaseBackend::MySql) { "`key`" } else { "\"key\"" };
+        let key_col = if matches!(backend, syathir_orm::DatabaseBackend::MySql) {
+            "`key`"
+        } else {
+            "\"key\""
+        };
 
         let del_sql = if pg {
             format!("DELETE FROM {table} WHERE {key_col} = $1 AND timestamp_ms < $2")
@@ -106,9 +110,11 @@ impl LimiterDriver for DatabaseLimiter {
             format!("SELECT COUNT(*) AS cnt, MIN(timestamp_ms) AS oldest_ts FROM {table} WHERE {key_col} = ? AND timestamp_ms >= ?")
         };
 
-        // Serialize check+insert per key to prevent Read-Committed TOCTOU bypasses:
+        // Serialize check+insert+commit per key to prevent Read-Committed TOCTOU bypasses:
         // - PostgreSQL: transaction-scoped advisory lock across all nodes
-        // - MySQL: session-scoped named lock (`GET_LOCK`/`RELEASE_LOCK`) on the tx connection
+        // - MySQL: session-scoped named lock (`GET_LOCK`/`RELEASE_LOCK`) on a dedicated
+        //   pooled connection wrapped in a cancel-safe `MySqlNamedLockGuard`, released
+        //   strictly AFTER `txn.commit().await` so committed rows are visible to the next waiter.
         // - SQLite: in-process mutex guard
         let is_mysql = backend == syathir_orm::DatabaseBackend::MySql;
         let _local_guard = if !pg && !is_mysql {
@@ -117,14 +123,7 @@ impl LimiterDriver for DatabaseLimiter {
             None
         };
 
-        use syathir_orm::TransactionTrait;
-        let txn = self
-            .db
-            .begin()
-            .await
-            .map_err(|e| SyathirError::Database(format!("Database limiter tx begin error: {e}")))?;
-
-        let mysql_lock_name = if is_mysql {
+        let mysql_lock = if is_mysql {
             use sha2::{Digest, Sha256};
             let digest = Sha256::digest(format!("syathir_rl:{table}:{key}").as_bytes());
             let mut hex = String::with_capacity(43);
@@ -132,17 +131,23 @@ impl LimiterDriver for DatabaseLimiter {
             for b in &digest[..16] {
                 hex.push_str(&format!("{b:02x}"));
             }
-            txn.query_one(Statement::from_sql_and_values(
-                backend,
-                "SELECT GET_LOCK(?, 5) AS got",
-                [hex.clone().into()],
-            ))
-            .await
-            .map_err(|e| SyathirError::Database(format!("Database limiter MySQL lock error: {e}")))?;
-            Some(hex)
+            Some(
+                self.db
+                    .acquire_mysql_named_lock(&hex, 5)
+                    .await
+                    .map_err(|e| {
+                        SyathirError::Database(format!("Database limiter MySQL lock error: {e}"))
+                    })?,
+            )
         } else {
             None
         };
+
+        use syathir_orm::TransactionTrait;
+        let txn =
+            self.db.begin().await.map_err(|e| {
+                SyathirError::Database(format!("Database limiter tx begin error: {e}"))
+            })?;
 
         if pg {
             txn.execute(Statement::from_sql_and_values(
@@ -166,26 +171,22 @@ impl LimiterDriver for DatabaseLimiter {
         let (current_count, oldest_ts) = match opt_row {
             Some(row) => {
                 let cnt: i64 = row.try_get::<i64>("", "cnt").unwrap_or(0);
-                let oldest: Option<i64> = row.try_get::<Option<i64>>("", "oldest_ts").ok().flatten();
-                (cnt.max(0) as u64, oldest.unwrap_or(now))
+                let oldest: Option<i64> =
+                    row.try_get::<Option<i64>>("", "oldest_ts").ok().flatten();
+                (u64::try_from(cnt).unwrap_or(0), oldest.unwrap_or(now))
             }
             None => (0, now),
         };
 
-        let time_until_oldest_expires_ms = oldest_ts.saturating_add(window_ms).saturating_sub(now).max(0) as u64;
+        let time_until_oldest_expires_ms =
+            u64::try_from(oldest_ts.saturating_add(window_ms).saturating_sub(now)).unwrap_or(0);
         let reset_after_secs = time_until_oldest_expires_ms.div_ceil(1000).max(1);
 
         if current_count >= limit {
-            if let Some(ref lock_name) = mysql_lock_name {
-                let _ = txn
-                    .query_one(Statement::from_sql_and_values(
-                        backend,
-                        "SELECT RELEASE_LOCK(?)",
-                        [lock_name.clone().into()],
-                    ))
-                    .await;
-            }
             let _ = txn.commit().await;
+            if let Some(lock) = mysql_lock {
+                lock.release().await;
+            }
             Ok(RateLimitStatus {
                 allowed: false,
                 limit,
@@ -199,27 +200,21 @@ impl LimiterDriver for DatabaseLimiter {
                 format!("INSERT INTO {table} ({key_col}, timestamp_ms) VALUES (?, ?)")
             };
 
-            let ins_res = txn
-                .execute(Statement::from_sql_and_values(
-                    backend,
-                    &ins_sql,
-                    [key.to_string().into(), now.into()],
-                ))
-                .await
-                .map_err(|e| SyathirError::Database(format!("Database limiter insert error: {e}")));
-            if let Some(ref lock_name) = mysql_lock_name {
-                let _ = txn
-                    .query_one(Statement::from_sql_and_values(
-                        backend,
-                        "SELECT RELEASE_LOCK(?)",
-                        [lock_name.clone().into()],
-                    ))
-                    .await;
+            txn.execute(Statement::from_sql_and_values(
+                backend,
+                &ins_sql,
+                [key.to_string().into(), now.into()],
+            ))
+            .await
+            .map_err(|e| SyathirError::Database(format!("Database limiter insert error: {e}")))?;
+
+            txn.commit().await.map_err(|e| {
+                SyathirError::Database(format!("Database limiter tx commit error: {e}"))
+            })?;
+
+            if let Some(lock) = mysql_lock {
+                lock.release().await;
             }
-            ins_res?;
-            txn.commit()
-                .await
-                .map_err(|e| SyathirError::Database(format!("Database limiter tx commit error: {e}")))?;
 
             let remaining = limit.saturating_sub(current_count + 1);
 
@@ -237,7 +232,11 @@ impl LimiterDriver for DatabaseLimiter {
         let backend = self.db.get_database_backend();
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
-        let key_col = if matches!(backend, syathir_orm::DatabaseBackend::MySql) { "`key`" } else { "\"key\"" };
+        let key_col = if matches!(backend, syathir_orm::DatabaseBackend::MySql) {
+            "`key`"
+        } else {
+            "\"key\""
+        };
         let sql = if pg {
             format!("DELETE FROM {table} WHERE {key_col} = $1")
         } else {

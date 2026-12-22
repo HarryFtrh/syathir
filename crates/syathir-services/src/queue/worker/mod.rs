@@ -12,7 +12,8 @@ use crate::queue::job::calculate_backoff_ms;
 use crate::queue::traits::Queue;
 use crate::retry::{format_panic_payload, CatchUnwindFuture};
 
-pub const DEFAULT_WORKER_SLEEP_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+pub const DEFAULT_WORKER_SLEEP_INTERVAL: std::time::Duration =
+    std::time::Duration::from_millis(250);
 
 pub const DEFAULT_WORKER_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
@@ -47,6 +48,15 @@ pub fn restart_requested_since(marker_path: &std::path::Path, started_at_ms: u12
         .unwrap_or(false)
 }
 
+async fn restart_requested_since_async(marker_path: &std::path::Path, started_at_ms: u128) -> bool {
+    tokio::fs::read_to_string(marker_path)
+        .await
+        .ok()
+        .and_then(|s| s.trim().parse::<u128>().ok())
+        .map(|ts| ts > started_at_ms)
+        .unwrap_or(false)
+}
+
 pub fn signal_queue_pause(marker_path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
     let path = marker_path.as_ref();
     if let Some(parent) = path.parent() {
@@ -71,10 +81,55 @@ pub fn is_queue_paused(marker_path: &std::path::Path) -> bool {
     marker_path.exists()
 }
 
+async fn is_queue_paused_async(marker_path: &std::path::Path) -> bool {
+    tokio::fs::try_exists(marker_path).await.unwrap_or(false)
+}
+
 pub fn current_process_memory_bytes() -> Option<usize> {
     #[cfg(target_os = "linux")]
     {
+        // Prefer VmRSS from /proc/self/status (reported in KiB regardless of 4K/16K/64K page size).
+        if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+            for line in status.lines() {
+                if let Some(rest) = line.strip_prefix("VmRSS:") {
+                    if let Some(kb) = rest
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse::<usize>().ok())
+                    {
+                        return Some(kb.saturating_mul(1024));
+                    }
+                }
+            }
+        }
         if let Ok(content) = std::fs::read_to_string("/proc/self/statm") {
+            let mut parts = content.split_whitespace();
+            let _total = parts.next();
+            if let Some(rss_pages) = parts.next().and_then(|s| s.parse::<usize>().ok()) {
+                return Some(rss_pages.saturating_mul(4096));
+            }
+        }
+    }
+    None
+}
+
+async fn current_process_memory_bytes_async() -> Option<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(status) = tokio::fs::read_to_string("/proc/self/status").await {
+            for line in status.lines() {
+                if let Some(rest) = line.strip_prefix("VmRSS:") {
+                    if let Some(kb) = rest
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse::<usize>().ok())
+                    {
+                        return Some(kb.saturating_mul(1024));
+                    }
+                }
+            }
+        }
+        if let Ok(content) = tokio::fs::read_to_string("/proc/self/statm").await {
             let mut parts = content.split_whitespace();
             let _total = parts.next();
             if let Some(rss_pages) = parts.next().and_then(|s| s.parse::<usize>().ok()) {
@@ -110,7 +165,7 @@ async fn wait_for_stop(
         match restart_file {
             Some(path) => loop {
                 tokio::time::sleep(RESTART_POLL_INTERVAL).await;
-                if restart_requested_since(&path, started_at_ms) {
+                if restart_requested_since_async(&path, started_at_ms).await {
                     break;
                 }
             },
@@ -129,7 +184,6 @@ async fn wait_for_stop(
                         return;
                     }
                 }
-
             }
             None => std::future::pending::<()>().await,
         }
@@ -244,6 +298,13 @@ impl Worker {
             .unwrap_or(false)
     }
 
+    async fn is_paused_async(&self) -> bool {
+        match self.pause_file.as_deref() {
+            Some(path) => is_queue_paused_async(path).await,
+            None => false,
+        }
+    }
+
     pub fn with_sleep_interval(mut self, interval: std::time::Duration) -> Self {
         self.sleep_interval = interval;
         self
@@ -278,10 +339,7 @@ impl Worker {
                     .traceparent()
                     .and_then(|tp| W3cTraceContext::parse(tp, None))
                     .unwrap_or_else(W3cTraceContext::new_root);
-                let mut baggage = job
-                    .baggage()
-                    .map(W3cBaggage::parse)
-                    .unwrap_or_default();
+                let mut baggage = job.baggage().map(W3cBaggage::parse).unwrap_or_default();
                 baggage.insert("queue.job", &name);
                 if let Some(ref id) = job_id {
                     baggage.insert("queue.job_id", id);
@@ -434,7 +492,7 @@ impl Worker {
     pub async fn run(&self) -> Result<()> {
         tracing::info!("Queue worker daemon started");
         loop {
-            if self.is_paused() {
+            if self.is_paused_async().await {
                 tokio::time::sleep(self.sleep_interval).await;
                 continue;
             }
@@ -483,16 +541,21 @@ impl Worker {
                 }
             }
             if let Some(mem_limit) = max_memory_bytes {
-                if let Some(mem) = current_process_memory_bytes() {
+                if let Some(mem) = current_process_memory_bytes_async().await {
                     if mem >= mem_limit {
-                        tracing::warn!(?worker_id, current_mb = mem / 1024 / 1024, max_mb = mem_limit / 1024 / 1024, "Worker exceeded memory limit. Exiting...");
+                        tracing::warn!(
+                            ?worker_id,
+                            current_mb = mem / 1024 / 1024,
+                            max_mb = mem_limit / 1024 / 1024,
+                            "Worker exceeded memory limit. Exiting..."
+                        );
                         shutdown.store(true, Ordering::Release);
                         shutdown_notify.notify_waiters();
                         break;
                     }
                 }
             }
-            if self.is_paused() {
+            if self.is_paused_async().await {
                 tokio::select! {
                     _ = tokio::time::sleep(self.sleep_interval) => {}
                     _ = shutdown_notify.notified() => break,
@@ -506,7 +569,12 @@ impl Worker {
                     let count = jobs_processed.fetch_add(1, Ordering::SeqCst) + 1;
                     if let Some(limit) = max_jobs {
                         if count >= limit {
-                            tracing::info!(?worker_id, jobs = count, limit, "Worker reached max_jobs limit. Exiting...");
+                            tracing::info!(
+                                ?worker_id,
+                                jobs = count,
+                                limit,
+                                "Worker reached max_jobs limit. Exiting..."
+                            );
                             shutdown.store(true, Ordering::Release);
                             shutdown_notify.notify_waiters();
                             break;
@@ -525,15 +593,6 @@ impl Worker {
                 }
                 Err(err) => {
                     tracing::warn!(?worker_id, error = %err, "Worker encountered error, backing off");
-                    let count = jobs_processed.fetch_add(1, Ordering::SeqCst) + 1;
-                    if let Some(limit) = max_jobs {
-                        if count >= limit {
-                            tracing::info!(?worker_id, jobs = count, limit, "Worker reached max_jobs limit after error. Exiting...");
-                            shutdown.store(true, Ordering::Release);
-                            shutdown_notify.notify_waiters();
-                            break;
-                        }
-                    }
                     tokio::select! {
                         _ = tokio::time::sleep(self.sleep_interval) => {}
                         _ = shutdown_notify.notified() => break,
@@ -560,7 +619,10 @@ impl Worker {
             let notify_clone = shutdown_notify.clone();
             let stop_listener = tokio::spawn(async move {
                 let reason = wait_for_stop(restart_file, started_at_ms, external_stop).await;
-                tracing::info!(reason, "Stop signal received. Finishing current job, then shutting down...");
+                tracing::info!(
+                    reason,
+                    "Stop signal received. Finishing current job, then shutting down..."
+                );
                 shutdown_clone.store(true, Ordering::Release);
                 notify_clone.notify_waiters();
             });
@@ -586,7 +648,10 @@ impl Worker {
             return Ok(());
         }
 
-        tracing::info!(concurrency, "Queue worker pool starting (Ctrl+C / SIGTERM / `syathir queue restart` to stop)...");
+        tracing::info!(
+            concurrency,
+            "Queue worker pool starting (Ctrl+C / SIGTERM / `syathir queue restart` to stop)..."
+        );
         let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let shutdown_notify = Arc::new(tokio::sync::Notify::new());
         let jobs_processed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -649,15 +714,16 @@ impl Worker {
 
         if let Some(reason) = stop_reason {
             let drain_timeout = self.drain_timeout;
-            tracing::info!(reason, ?drain_timeout, "Stop signal received. Draining in-flight jobs in worker pool...");
+            tracing::info!(
+                reason,
+                ?drain_timeout,
+                "Stop signal received. Draining in-flight jobs in worker pool..."
+            );
             shutdown.store(true, Ordering::Release);
             shutdown_notify.notify_waiters();
-            let _ = tokio::time::timeout(
-                drain_timeout,
-                async {
-                    while set.join_next().await.is_some() {}
-                },
-            )
+            let _ = tokio::time::timeout(drain_timeout, async {
+                while set.join_next().await.is_some() {}
+            })
             .await;
             set.abort_all();
         }
@@ -665,7 +731,6 @@ impl Worker {
         Ok(())
     }
 }
-
 
 mod supervisor;
 pub use supervisor::*;

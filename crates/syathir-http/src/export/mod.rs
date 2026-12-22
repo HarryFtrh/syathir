@@ -4,4 +4,4 @@ pub mod ndjson;
 
 pub use csv::{csv_response, CsvBuilder};
 pub use document::{xlsx_response, PageSize, PrintDocument, XlsxBuilder, XlsxCell};
-pub use ndjson::{ndjson, JSONLINES_MIME, NDJSON_MIME, Ndjson, NdjsonStream};
+pub use ndjson::{ndjson, Ndjson, NdjsonStream, JSONLINES_MIME, NDJSON_MIME};

@@ -14,7 +14,8 @@ description = "Pluggable application services for Syathir — storage, cache, qu
 workspace = true
 
 [features]
-default = [
+default = ["http", "cache", "limiter"]
+full = [
     "http",
     "audit-sink",
     "storage",
@@ -41,17 +42,17 @@ default = [
 ]
 http = ["dep:axum"]
 audit-sink = []
-storage = ["dep:aes-gcm", "dep:getrandom"]
+storage = ["dep:aes-gcm", "dep:getrandom", "dep:zeroize"]
 s3 = ["storage", "dep:reqwest", "dep:chrono", "dep:bytes", "dep:futures-util"]
 cache = []
 database-cache = ["cache", "dep:syathir-orm"]
-redis-cache = ["cache", "dep:redis"]
+redis-cache = ["cache", "dep:redis", "dep:syathir-redis"]
 queue = ["dep:aes-gcm", "dep:getrandom", "dep:zeroize"]
 database-queue = ["queue", "dep:syathir-orm"]
-redis-queue = ["queue", "dep:redis"]
+redis-queue = ["queue", "dep:redis", "dep:syathir-redis"]
 schedule = ["dep:cron", "dep:chrono"]
 database-schedule = ["schedule", "dep:syathir-orm"]
-redis-schedule = ["schedule", "dep:redis"]
+redis-schedule = ["schedule", "dep:redis", "dep:syathir-redis"]
 mail = []
 http-mail = ["mail", "dep:reqwest"]
 smtp = ["mail", "dep:lettre"]
@@ -67,7 +68,7 @@ opensearch = ["search", "dep:reqwest"]
 search-queue = ["search", "queue"]
 feature = []
 database-feature = ["feature", "dep:syathir-orm"]
-redis-feature = ["feature", "dep:redis"]
+redis-feature = ["feature", "dep:redis", "dep:syathir-redis"]
 limiter = ["dep:syathir-http", "http"]
 database-limiter = ["limiter", "dep:syathir-orm"]
 redis-limiter = ["limiter", "dep:redis", "syathir-http/redis"]
@@ -75,6 +76,7 @@ event = ["queue"]
 
 [dependencies]
 syathir-core = { workspace = true }
+syathir-redis = { workspace = true, optional = true }
 syathir-orm = { workspace = true, default-features = false, optional = true }
 syathir-http = { workspace = true, default-features = false, optional = true }
 

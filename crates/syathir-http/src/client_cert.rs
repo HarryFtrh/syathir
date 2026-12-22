@@ -10,24 +10,21 @@ pub const HEADER_CLIENT_CERT_CHAIN: &str = "client-cert-chain";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientCert {
-
     pub der_bytes: Vec<u8>,
 }
 
 impl ClientCert {
-
     pub fn from_header_value(header: &str) -> Result<Self> {
         let trimmed = header.trim();
         let b64_str = if trimmed.starts_with(':') && trimmed.ends_with(':') && trimmed.len() >= 2 {
             &trimmed[1..trimmed.len() - 1]
         } else {
-
             trimmed
         };
 
-        let der_bytes = STANDARD
-            .decode(b64_str)
-            .map_err(|e| SyathirError::Validation(format!("Invalid RFC 9440 Client-Cert base64: {e}")))?;
+        let der_bytes = STANDARD.decode(b64_str).map_err(|e| {
+            SyathirError::Validation(format!("Invalid RFC 9440 Client-Cert base64: {e}"))
+        })?;
 
         if der_bytes.len() < 4 || der_bytes[0] != 0x30 {
             return Err(SyathirError::Validation(
@@ -91,7 +88,10 @@ where
 {
     type Rejection = (StatusCode, &'static str);
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> std::result::Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
         if !is_peer_trusted_for_client_cert(parts) {
             return Err((
                 StatusCode::FORBIDDEN,
@@ -100,16 +100,25 @@ where
         }
 
         let Some(val) = parts.headers.get(HEADER_CLIENT_CERT) else {
-            return Err((StatusCode::UNAUTHORIZED, "Missing RFC 9440 Client-Cert header"));
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                "Missing RFC 9440 Client-Cert header",
+            ));
         };
 
         let Ok(s) = val.to_str() else {
-            return Err((StatusCode::BAD_REQUEST, "Malformed Client-Cert header string"));
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Malformed Client-Cert header string",
+            ));
         };
 
         match ClientCert::from_header_value(s) {
             Ok(cert) => Ok(RequireClientCert(cert)),
-            Err(_) => Err((StatusCode::BAD_REQUEST, "Invalid RFC 9440 Client-Cert byte sequence")),
+            Err(_) => Err((
+                StatusCode::BAD_REQUEST,
+                "Invalid RFC 9440 Client-Cert byte sequence",
+            )),
         }
     }
 }
@@ -122,7 +131,10 @@ where
 {
     type Rejection = std::convert::Infallible;
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> std::result::Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
         if !is_peer_trusted_for_client_cert(parts) {
             return Ok(MaybeClientCert(None));
         }

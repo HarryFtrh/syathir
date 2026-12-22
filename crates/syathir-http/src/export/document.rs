@@ -141,7 +141,9 @@ impl XlsxBuilder {
                         xml.push_str(&format!(r#"<c r="{col_ref}"><v>{n}</v></c>"#));
                     }
                     XlsxCell::Number(_) => {
-                        xml.push_str(&format!(r#"<c r="{col_ref}" t="inlineStr"><is><t></t></is></c>"#));
+                        xml.push_str(&format!(
+                            r#"<c r="{col_ref}" t="inlineStr"><is><t></t></is></c>"#
+                        ));
                     }
                     XlsxCell::Text(s) => {
                         let safe = neutralize_formula(s);
@@ -263,8 +265,12 @@ impl PrintDocument {
         let page_css = match self.page_size {
             PageSize::A4 => "@page { size: A4; margin: 14mm; } body { max-width: 210mm; }",
             PageSize::A5 => "@page { size: A5; margin: 10mm; } body { max-width: 148mm; }",
-            PageSize::Thermal80mm => "@page { size: 80mm auto; margin: 3mm; } body { max-width: 80mm; font-size: 11px; }",
-            PageSize::Thermal58mm => "@page { size: 58mm auto; margin: 2mm; } body { max-width: 58mm; font-size: 10px; }",
+            PageSize::Thermal80mm => {
+                "@page { size: 80mm auto; margin: 3mm; } body { max-width: 80mm; font-size: 11px; }"
+            }
+            PageSize::Thermal58mm => {
+                "@page { size: 58mm auto; margin: 2mm; } body { max-width: 58mm; font-size: 10px; }"
+            }
         };
 
         let mut html = format!(
@@ -273,7 +279,10 @@ impl PrintDocument {
             xml_escape(&self.title),
         );
         if let Some(ref sub) = self.subtitle {
-            html.push_str(&format!("<p style=\"margin:0 0 10px;color:#555\">{}</p>", xml_escape(sub)));
+            html.push_str(&format!(
+                "<p style=\"margin:0 0 10px;color:#555\">{}</p>",
+                xml_escape(sub)
+            ));
         }
         if !self.meta.is_empty() {
             html.push_str("<div class=\"meta\">");
@@ -328,8 +337,10 @@ fn neutralize_formula(s: &str) -> String {
     let first_raw = s.as_bytes().first();
     let trimmed = s.trim_start_matches([' ', '\t', '\r', '\n']);
     let first_trimmed = trimmed.as_bytes().first();
-    if matches!(first_raw, Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r' | b'\n'))
-        || matches!(first_trimmed, Some(b'=' | b'+' | b'-' | b'@'))
+    if matches!(
+        first_raw,
+        Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r' | b'\n')
+    ) || matches!(first_trimmed, Some(b'=' | b'+' | b'-' | b'@'))
     {
         format!("'{s}")
     } else {

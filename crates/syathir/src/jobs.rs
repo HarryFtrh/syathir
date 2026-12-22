@@ -191,7 +191,15 @@ mod tests {
         assert_eq!(captured[0].0, sched_ctx.trace_id);
         assert_eq!(
             captured[0].1.as_deref(),
-            Some(runs[0].traceparent.as_deref().unwrap().split('-').nth(2).unwrap())
+            Some(
+                runs[0]
+                    .traceparent
+                    .as_deref()
+                    .unwrap()
+                    .split('-')
+                    .nth(2)
+                    .unwrap()
+            )
         );
         assert_eq!(captured[0].2.as_deref(), Some("sync_orders"));
         assert!(alerts.events().is_empty());
@@ -204,7 +212,8 @@ mod tests {
         registry.register("SyncBillingJob", move |_payload| {
             let db_observed_ref = db_observed_ref.clone();
             async move {
-                let active = current_trace_context().expect("worker should bind trace from DB queue");
+                let active =
+                    current_trace_context().expect("worker should bind trace from DB queue");
                 db_observed_ref.lock().unwrap().push((
                     active.context.trace_id,
                     active.baggage.get("schedule.task").map(str::to_string),

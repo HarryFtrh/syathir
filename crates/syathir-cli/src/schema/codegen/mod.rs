@@ -24,12 +24,38 @@ pub(crate) fn to_title(s: &str) -> String {
     words.join(" ")
 }
 
+pub(crate) fn is_sensitive_secret_field(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "password"
+            | "password_hash"
+            | "secret"
+            | "token"
+            | "api_key"
+            | "refresh_token"
+            | "remember_token"
+    )
+}
+
+pub(crate) fn is_sensitive_mass_assign_field(name: &str) -> bool {
+    if is_sensitive_secret_field(name) {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "role" | "roles" | "is_admin" | "is_superuser" | "permissions"
+    )
+}
+
 pub(crate) fn is_editable_field(f: &Field) -> bool {
     !f.is_primary
         && f.name != "created_at"
         && f.name != "updated_at"
         && f.name != "deleted_at"
         && f.scope.is_none()
+        && !is_sensitive_mass_assign_field(&f.name)
 }
 
 pub(crate) fn resolve_pk_name(model: &Model) -> String {

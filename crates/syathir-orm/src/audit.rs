@@ -1,6 +1,6 @@
-use chrono::Utc;
 use crate::driver::{ConnectionTrait, DatabaseBackend, Statement};
 use crate::FromQueryResult;
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use syathir_core::{Result, SyathirError};
@@ -20,7 +20,6 @@ pub struct AuditLog {
 }
 
 pub trait Auditable {
-
     fn auditable_type() -> &'static str;
 
     fn auditable_id(&self) -> String;
@@ -43,8 +42,10 @@ impl Default for AuditLogger {
 impl AuditLogger {
     pub fn new() -> Self {
         Self {
-            table_name: "syathir_audit_logs".to_string(),
-            default_limit: 500,
+            table_name: syathir_core::env_or("AUDIT_LOG_TABLE", "syathir_audit_logs"),
+            default_limit: syathir_core::env_parse("AUDIT_LOG_DEFAULT_LIMIT", 500u64)
+                .unwrap_or(500)
+                .max(1),
             redacted_keys: vec![
                 "password".into(),
                 "secret".into(),
@@ -185,12 +186,12 @@ impl AuditLogger {
             DatabaseBackend::MySql => Utc::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
             _ => Utc::now().to_rfc3339(),
         };
-        let old_str = entry
-            .old_values
-            .map(|v| redact_sensitive_json_with(v, &self.redacted_keys, &self.redaction_mask).to_string());
-        let new_str = entry
-            .new_values
-            .map(|v| redact_sensitive_json_with(v, &self.redacted_keys, &self.redaction_mask).to_string());
+        let old_str = entry.old_values.map(|v| {
+            redact_sensitive_json_with(v, &self.redacted_keys, &self.redaction_mask).to_string()
+        });
+        let new_str = entry.new_values.map(|v| {
+            redact_sensitive_json_with(v, &self.redacted_keys, &self.redaction_mask).to_string()
+        });
 
         let sql = match backend {
             DatabaseBackend::Postgres => {
@@ -252,7 +253,10 @@ impl AuditLogger {
             }
         };
 
-        let values = vec![auditable_type.to_string().into(), auditable_id.to_string().into()];
+        let values = vec![
+            auditable_type.to_string().into(),
+            auditable_id.to_string().into(),
+        ];
         let stmt = Statement::from_sql_and_values(backend, &sql, values);
 
         let rows = conn
@@ -278,7 +282,10 @@ fn redact_sensitive_json_with(val: &Value, keys: &[String], mask: &str) -> Value
             for (k, v) in map {
                 let lower = k.to_ascii_lowercase();
                 let is_sensitive = keys.iter().any(|pat| {
-                    if matches!(pat.as_str(), "authorization" | "cookie" | "cvv" | "otp" | "pin") {
+                    if matches!(
+                        pat.as_str(),
+                        "authorization" | "cookie" | "cvv" | "otp" | "pin"
+                    ) {
                         lower == *pat
                     } else {
                         lower.contains(pat.as_str())
@@ -347,7 +354,10 @@ mod tests {
             .await
             .unwrap();
 
-        let history = logger.for_entity(&db.conn, "Product", "prod_42").await.unwrap();
+        let history = logger
+            .for_entity(&db.conn, "Product", "prod_42")
+            .await
+            .unwrap();
         assert_eq!(history.len(), 2);
         assert_eq!(history[0].action, "update");
         assert_eq!(history[1].action, "create");

@@ -10,16 +10,16 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
 
-pub const DOC_GETTING_STARTED: &str = include_str!("../../../docs/GETTING_STARTED.md");
-pub const DOC_HTTP_INERTIA: &str = include_str!("../../../docs/HTTP_AND_INERTIA.md");
-pub const DOC_DATABASE: &str = include_str!("../../../docs/DATABASE.md");
-pub const DOC_AUTH_RBAC: &str = include_str!("../../../docs/AUTH_AND_RBAC.md");
-pub const DOC_SERVICES: &str = include_str!("../../../docs/SERVICES.md");
-pub const DOC_CLI_CODEGEN: &str = include_str!("../../../docs/CLI_AND_CODEGEN.md");
-pub const DOC_TESTING: &str = include_str!("../../../docs/TESTING.md");
-pub const DOC_ARCH: &str = include_str!("../../../docs/ARCHITECTURE.md");
-pub const DOC_CONVENTIONS: &str = include_str!("../../../docs/CONVENTIONS.md");
-pub const DOC_SCHEMA: &str = include_str!("../../../docs/SCHEMA_SPEC.md");
+pub const DOC_GETTING_STARTED: &str = include_str!(concat!(env!("OUT_DIR"), "/GETTING_STARTED.md"));
+pub const DOC_HTTP_INERTIA: &str = include_str!(concat!(env!("OUT_DIR"), "/HTTP_AND_INERTIA.md"));
+pub const DOC_DATABASE: &str = include_str!(concat!(env!("OUT_DIR"), "/DATABASE.md"));
+pub const DOC_AUTH_RBAC: &str = include_str!(concat!(env!("OUT_DIR"), "/AUTH_AND_RBAC.md"));
+pub const DOC_SERVICES: &str = include_str!(concat!(env!("OUT_DIR"), "/SERVICES.md"));
+pub const DOC_CLI_CODEGEN: &str = include_str!(concat!(env!("OUT_DIR"), "/CLI_AND_CODEGEN.md"));
+pub const DOC_TESTING: &str = include_str!(concat!(env!("OUT_DIR"), "/TESTING.md"));
+pub const DOC_ARCH: &str = include_str!(concat!(env!("OUT_DIR"), "/ARCHITECTURE.md"));
+pub const DOC_CONVENTIONS: &str = include_str!(concat!(env!("OUT_DIR"), "/CONVENTIONS.md"));
+pub const DOC_SCHEMA: &str = include_str!(concat!(env!("OUT_DIR"), "/SCHEMA_SPEC.md"));
 
 #[derive(Clone, Serialize)]
 pub struct DocItem {
@@ -103,7 +103,11 @@ pub fn collect_all_docs(project_root: &Path) -> Vec<DocItem> {
             for entry in entries.flatten() {
                 let p = entry.path();
                 if p.is_file() && p.extension().map(|e| e == "md").unwrap_or(false) {
-                    let file_stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+                    let file_stem = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_lowercase();
 
                     if !docs.iter().any(|d| d.slug == file_stem) {
                         if let Ok(content) = std::fs::read_to_string(&p) {
@@ -132,7 +136,10 @@ pub fn render_docs_shell(docs: &[DocItem], active_slug: &str) -> String {
     let Some(first_doc) = docs.first() else {
         return "<!DOCTYPE html><html><body><h1>Syathir Documentation</h1><p>No documentation files found.</p></body></html>".to_string();
     };
-    let active_doc = docs.iter().find(|d| d.slug == active_slug).unwrap_or(first_doc);
+    let active_doc = docs
+        .iter()
+        .find(|d| d.slug == active_slug)
+        .unwrap_or(first_doc);
 
     let mut categorized: BTreeMap<&str, Vec<&DocItem>> = BTreeMap::new();
     for doc in docs {
@@ -326,9 +333,7 @@ pub async fn start_docs_server(host: &str, port: u16, project_root: &Path) -> Re
     let app = Router::new()
         .route(
             "/",
-            get(|| async {
-                Redirect::temporary("/docs/getting-started")
-            }),
+            get(|| async { Redirect::temporary("/docs/getting-started") }),
         )
         .route(
             "/docs/{slug}",
@@ -347,9 +352,7 @@ pub async fn start_docs_server(host: &str, port: u16, project_root: &Path) -> Re
             "/api/docs",
             get(move || {
                 let state = state_api_list.clone();
-                async move {
-                    Json(state.as_ref().clone())
-                }
+                async move { Json(state.as_ref().clone()) }
             }),
         )
         .route(
@@ -372,7 +375,10 @@ pub async fn start_docs_server(host: &str, port: u16, project_root: &Path) -> Re
         );
 
     let addr: SocketAddr = format!("{host}:{port}").parse()?;
-    println!("\x1b[1;32mSyathir Documentation Server listening on http://{}\x1b[0m", addr);
+    println!(
+        "\x1b[1;32mSyathir Documentation Server listening on http://{}\x1b[0m",
+        addr
+    );
     println!("\x1b[90mPress Ctrl+C to stop the server\x1b[0m\n");
 
     let listener = tokio::net::TcpListener::bind(addr).await?;

@@ -14,7 +14,6 @@ pub const ACCEPT_RANGES_BYTES: &str = "bytes";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispositionType {
-
     Inline,
 
     Attachment,
@@ -27,7 +26,6 @@ pub struct ContentDisposition {
 }
 
 impl ContentDisposition {
-
     pub fn inline() -> Self {
         Self {
             disposition: DispositionType::Inline,
@@ -49,7 +47,6 @@ impl ContentDisposition {
         };
 
         if let Some(ref filename) = self.filename {
-
             let clean_name = std::path::Path::new(filename)
                 .file_name()
                 .and_then(|f| f.to_str())
@@ -78,9 +75,7 @@ impl ContentDisposition {
                 }
             }
 
-            format!(
-                r#"{disp_str}; filename="{fallback}"; filename*=UTF-8''{encoded}"#
-            )
+            format!(r#"{disp_str}; filename="{fallback}"; filename*=UTF-8''{encoded}"#)
         } else {
             disp_str.to_string()
         }
@@ -89,7 +84,6 @@ impl ContentDisposition {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ByteRange {
-
     FromTo(u64, u64),
 
     From(u64),
@@ -98,7 +92,6 @@ pub enum ByteRange {
 }
 
 impl ByteRange {
-
     pub fn parse(header_val: &str) -> Option<Self> {
         let trimmed = header_val.trim();
         let bytes_part = trimmed.strip_prefix("bytes=")?;
@@ -169,7 +162,6 @@ pub struct FileResponse {
 }
 
 impl FileResponse {
-
     pub fn new(data: impl Into<Vec<u8>>) -> Self {
         let bytes = data.into();
         let etag = compute_etag(&bytes);
@@ -228,9 +220,7 @@ impl FileResponse {
         ) {
             // RFC 9110 §13.1.5: If-Range requires strong ETag comparison (weak ETags W/ must not match).
             let req_tag = if_range.trim();
-            !req_tag.starts_with("W/")
-                && !etag.trim().starts_with("W/")
-                && req_tag == etag.trim()
+            !req_tag.starts_with("W/") && !etag.trim().starts_with("W/") && req_tag == etag.trim()
         } else {
             true
         };
@@ -238,7 +228,6 @@ impl FileResponse {
         if let (Some(range_str), true) = (range_header, range_applicable) {
             if let Some(parsed_range) = ByteRange::parse(range_str) {
                 if let Some((start, end)) = parsed_range.resolve(total_len) {
-
                     let slice_len = end - start + 1;
                     let slice = self.data[start as usize..=end as usize].to_vec();
 
@@ -246,8 +235,9 @@ impl FileResponse {
                         .status(StatusCode::PARTIAL_CONTENT)
                         .header(
                             CONTENT_TYPE,
-                            HeaderValue::from_str(&self.content_type)
-                                .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+                            HeaderValue::from_str(&self.content_type).unwrap_or_else(|_| {
+                                HeaderValue::from_static("application/octet-stream")
+                            }),
                         )
                         .header(ACCEPT_RANGES, HeaderValue::from_static(ACCEPT_RANGES_BYTES))
                         .header(
@@ -266,7 +256,6 @@ impl FileResponse {
                     self.attach_common_headers(&mut res);
                     return res;
                 } else {
-
                     let mut res = Response::builder()
                         .status(StatusCode::RANGE_NOT_SATISFIABLE)
                         .header(
@@ -319,7 +308,6 @@ impl FileResponse {
 }
 
 impl IntoResponse for FileResponse {
-
     fn into_response(self) -> Response {
         let headers = HeaderMap::new();
         self.for_headers(&headers)
@@ -361,10 +349,8 @@ pub async fn serve_file_with_range(
                         )
                         .body(Body::empty())
                         .unwrap_or_default();
-                    res.headers_mut().insert(
-                        ACCEPT_RANGES,
-                        HeaderValue::from_static(ACCEPT_RANGES_BYTES),
-                    );
+                    res.headers_mut()
+                        .insert(ACCEPT_RANGES, HeaderValue::from_static(ACCEPT_RANGES_BYTES));
                     return Ok(res);
                 }
             } else {
@@ -433,7 +419,10 @@ mod tests {
 
     #[test]
     fn test_byte_range_parsing() {
-        assert_eq!(ByteRange::parse("bytes=0-499"), Some(ByteRange::FromTo(0, 499)));
+        assert_eq!(
+            ByteRange::parse("bytes=0-499"),
+            Some(ByteRange::FromTo(0, 499))
+        );
         assert_eq!(ByteRange::parse("bytes=500-"), Some(ByteRange::From(500)));
         assert_eq!(ByteRange::parse("bytes=-500"), Some(ByteRange::Suffix(500)));
         assert_eq!(ByteRange::parse("bytes=invalid"), None);
@@ -461,7 +450,9 @@ mod tests {
         let res200 = file_res.for_headers(&headers);
         assert_eq!(res200.status(), StatusCode::OK);
         assert_eq!(res200.headers().get(ACCEPT_RANGES).unwrap(), "bytes");
-        let body200 = axum::body::to_bytes(res200.into_body(), 1024).await.unwrap();
+        let body200 = axum::body::to_bytes(res200.into_body(), 1024)
+            .await
+            .unwrap();
         assert_eq!(body200, data.as_slice());
 
         headers.insert(RANGE, HeaderValue::from_static("bytes=0-4"));
@@ -471,7 +462,9 @@ mod tests {
             res206.headers().get(CONTENT_RANGE).unwrap(),
             format!("bytes 0-4/{}", data.len()).as_str()
         );
-        let body206 = axum::body::to_bytes(res206.into_body(), 1024).await.unwrap();
+        let body206 = axum::body::to_bytes(res206.into_body(), 1024)
+            .await
+            .unwrap();
         assert_eq!(body206, b"Hello".as_slice());
 
         headers.insert(RANGE, HeaderValue::from_static("bytes=9999-"));
@@ -523,11 +516,14 @@ mod tests {
         assert_eq!(b206, b"ABCDEF".as_slice());
 
         headers.insert(RANGE, HeaderValue::from_static("bytes=-4"));
-        let r_suffix = serve_file_with_range(&headers, &file_path, "application/octet-stream", None)
+        let r_suffix =
+            serve_file_with_range(&headers, &file_path, "application/octet-stream", None)
+                .await
+                .unwrap();
+        assert_eq!(r_suffix.status(), StatusCode::PARTIAL_CONTENT);
+        let b_suffix = axum::body::to_bytes(r_suffix.into_body(), 1024)
             .await
             .unwrap();
-        assert_eq!(r_suffix.status(), StatusCode::PARTIAL_CONTENT);
-        let b_suffix = axum::body::to_bytes(r_suffix.into_body(), 1024).await.unwrap();
         assert_eq!(b_suffix, b"WXYZ".as_slice());
 
         headers.insert(RANGE, HeaderValue::from_static("bytes=9999-"));

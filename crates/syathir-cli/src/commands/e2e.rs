@@ -175,9 +175,16 @@ pub(crate) fn make_e2e_cmd(project_root: &Path, output: &Path, force: bool) -> R
     let root = project_root
         .canonicalize()
         .unwrap_or_else(|_| project_root.to_path_buf());
-    let out_file = if output.is_relative() { root.join(output) } else { output.to_path_buf() };
+    let out_file = if output.is_relative() {
+        root.join(output)
+    } else {
+        output.to_path_buf()
+    };
     if out_file.exists() && !force {
-        bail!("{} already exists (use --force to overwrite)", out_file.display());
+        bail!(
+            "{} already exists (use --force to overwrite)",
+            out_file.display()
+        );
     }
     let routes = scan_routes(&root)?;
     let dir = out_file.parent().unwrap_or(&root).to_path_buf();
@@ -195,7 +202,11 @@ pub(crate) fn make_e2e_cmd(project_root: &Path, output: &Path, force: bool) -> R
         fs::write(&config, render_playwright_config())?;
         println!("  + {}", config.display());
     }
-    println!("\nRun: npx playwright test   (E2E_BASE_URL=http://{}:{})", syathir_core::DEFAULT_HOST, syathir_core::DEFAULT_PORT);
+    println!(
+        "\nRun: npx playwright test   (E2E_BASE_URL=http://{}:{})",
+        syathir_core::DEFAULT_HOST,
+        syathir_core::DEFAULT_PORT
+    );
     Ok(())
 }
 
@@ -221,10 +232,16 @@ mod tests {
             route("GET", "/api/products/{id}", "Public"),
             route("OPTIONS", "/api/x", "Public"),
         ]);
-        assert!(spec.contains(r#"{ method: "GET", path: "/healthz", source: "/healthz", protected: false },"#));
+        assert!(spec.contains(
+            r#"{ method: "GET", path: "/healthz", source: "/healthz", protected: false },"#
+        ));
         assert!(spec.contains(r#"{ method: "GET", path: "/api/products/1", source: "/api/products/:id", protected: true },"#));
         assert!(spec.contains(r#"{ method: "DELETE", path: "/api/products/1", source: "/api/products/{id}", protected: true },"#));
-        assert_eq!(spec.matches(r#"method: "GET", path: "/api/products/1""#).count(), 1);
+        assert_eq!(
+            spec.matches(r#"method: "GET", path: "/api/products/1""#)
+                .count(),
+            1
+        );
         assert!(!spec.contains("/api/x"));
         assert!(spec.contains("rbac.matrix.json"));
         assert!(spec.contains("http://127.0.0.1:8000"));

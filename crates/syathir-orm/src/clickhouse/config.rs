@@ -64,9 +64,11 @@ impl ClickHouseConfig {
             DEFAULT_CLICKHOUSE_FLUSH_INTERVAL.as_secs(),
         )
         .unwrap_or(DEFAULT_CLICKHOUSE_FLUSH_INTERVAL.as_secs());
-        let timeout_secs =
-            syathir_core::env_parse("CLICKHOUSE_TIMEOUT_SECS", DEFAULT_CLICKHOUSE_TIMEOUT.as_secs())
-                .unwrap_or(DEFAULT_CLICKHOUSE_TIMEOUT.as_secs());
+        let timeout_secs = syathir_core::env_parse(
+            "CLICKHOUSE_TIMEOUT_SECS",
+            DEFAULT_CLICKHOUSE_TIMEOUT.as_secs(),
+        )
+        .unwrap_or(DEFAULT_CLICKHOUSE_TIMEOUT.as_secs());
         let max_retries =
             syathir_core::env_parse("CLICKHOUSE_MAX_RETRIES", DEFAULT_CLICKHOUSE_MAX_RETRIES)
                 .unwrap_or(DEFAULT_CLICKHOUSE_MAX_RETRIES);

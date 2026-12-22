@@ -10,7 +10,6 @@ use syathir_core::scope::IsolationScopes;
 
 #[derive(Clone, Debug)]
 pub struct SubdomainTenancyConfig {
-
     pub base_domain: String,
 
     pub reserved_subdomains: Vec<String>,
@@ -19,7 +18,6 @@ pub struct SubdomainTenancyConfig {
 }
 
 impl SubdomainTenancyConfig {
-
     pub fn try_from_env() -> syathir_core::Result<Self> {
         let domain = syathir_core::env_required("APP_DOMAIN")?;
         Ok(Self::new(domain))
@@ -72,7 +70,6 @@ impl SubdomainTenancyConfig {
     pub fn extract_subdomain(&self, host: &str) -> Option<String> {
         let host_trimmed = host.trim();
         let host_no_port = if let Some(rest) = host_trimmed.strip_prefix('[') {
-
             let _ = rest.split(']').next()?;
             return None;
         } else {
@@ -143,16 +140,22 @@ pub async fn subdomain_scope_middleware_for<M: ScopeMarker>(
 
     match scope_val {
         Some(val) => {
-            req.extensions_mut()
-                .insert(ScopeContext::<M>::new(&val));
+            let already_scoped = req.extensions().get::<ScopeContext<M>>().is_some()
+                || req
+                    .extensions()
+                    .get::<IsolationScopes>()
+                    .is_some_and(|iso| iso.get(M::SCOPE_NAME).is_some());
+            if !already_scoped {
+                req.extensions_mut().insert(ScopeContext::<M>::new(&val));
 
-            let mut iso = req
-                .extensions()
-                .get::<IsolationScopes>()
-                .cloned()
-                .unwrap_or_default();
-            iso.push(M::SCOPE_NAME, &val);
-            req.extensions_mut().insert(iso);
+                let mut iso = req
+                    .extensions()
+                    .get::<IsolationScopes>()
+                    .cloned()
+                    .unwrap_or_default();
+                iso.push(M::SCOPE_NAME, &val);
+                req.extensions_mut().insert(iso);
+            }
 
             next.run(req).await
         }
@@ -169,7 +172,6 @@ pub async fn subdomain_scope_middleware_for<M: ScopeMarker>(
 pub struct SubdomainScope;
 
 impl SubdomainScope {
-
     pub async fn inject(req: Request, next: Next, config: SubdomainTenancyConfig) -> Response {
         subdomain_scope_middleware(req, next, config).await
     }
@@ -182,7 +184,10 @@ mod tests {
     #[test]
     fn test_extract_subdomain_edge_cases() {
         let cfg = SubdomainTenancyConfig::new("example.com");
-        assert_eq!(cfg.extract_subdomain("acme.example.com:443").as_deref(), Some("acme"));
+        assert_eq!(
+            cfg.extract_subdomain("acme.example.com:443").as_deref(),
+            Some("acme")
+        );
         assert_eq!(cfg.extract_subdomain("www.example.com"), None);
         assert_eq!(cfg.extract_subdomain("www.acme.example.com"), None);
         assert_eq!(cfg.extract_subdomain("..example.com"), None);

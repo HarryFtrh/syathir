@@ -18,9 +18,10 @@ default = []
 oauth = ["dep:reqwest"]
 passkey = ["dep:ring"]
 database = ["dep:syathir-orm"]
-redis = ["dep:redis"]
+redis = ["dep:redis", "dep:syathir-redis"]
 
 [dependencies]
+aes-gcm = { workspace = true }
 argon2 = { version = "0.6.0", features = ["password-hash", "rand_core"] }
 async-trait = { workspace = true }
 axum = { workspace = true }
@@ -39,6 +40,7 @@ sha1 = { workspace = true }
 sha2 = { workspace = true }
 subtle = { workspace = true }
 syathir-core = { workspace = true }
+syathir-redis = { workspace = true, optional = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 urlencoding = "2"

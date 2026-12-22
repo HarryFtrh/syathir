@@ -84,7 +84,11 @@ async fn suite_c_transactional_outbox_broker_outage_and_idempotent_recovery() {
         .await
         .unwrap();
     outbox
-        .record_in_tx(&tx_rb, "order.paid", &json!({ "order_no": "ORD-ROLLBACK-2" }))
+        .record_in_tx(
+            &tx_rb,
+            "order.paid",
+            &json!({ "order_no": "ORD-ROLLBACK-2" }),
+        )
         .await
         .unwrap();
     tx_rb.rollback().await.unwrap();
@@ -122,7 +126,11 @@ async fn suite_c_transactional_outbox_broker_outage_and_idempotent_recovery() {
         .expect("poll_and_dispatch during outage");
     assert_eq!(rep1.dispatched, 0);
     assert_eq!(rep1.retried, 1);
-    assert_eq!(outbox.pending_count().await.unwrap(), 1, "event must stay pending during outage");
+    assert_eq!(
+        outbox.pending_count().await.unwrap(),
+        1,
+        "event must stay pending during outage"
+    );
 
     // 4. Broker RECOVERS -> wait for 100ms (50 * 2^1) backoff -> relay publishes to real Redis 8 Queue!
     broker_down.store(false, Ordering::SeqCst);
@@ -147,14 +155,21 @@ async fn suite_c_transactional_outbox_broker_outage_and_idempotent_recovery() {
     assert_eq!(outbox.pending_count().await.unwrap(), 0);
 
     // Pop from real Redis 8 and verify idempotent consumer processing
-    let delivered = rq.pop_payload().await.unwrap().expect("message in Redis queue");
+    let delivered = rq
+        .pop_payload()
+        .await
+        .unwrap()
+        .expect("message in Redis queue");
     assert_eq!(delivered.name, "order.paid");
     assert!(delivered.payload.contains("ORD-COMMIT-1"));
     rq.ack(&delivered.id).await.unwrap();
 
     let mut processed_ids = HashSet::new();
     assert!(processed_ids.insert(msg_id.clone()));
-    assert!(!processed_ids.insert(msg_id), "duplicate delivery rejected by idempotent consumer");
+    assert!(
+        !processed_ids.insert(msg_id),
+        "duplicate delivery rejected by idempotent consumer"
+    );
 
     let _ = db
         .conn
@@ -201,7 +216,10 @@ async fn suite_c_migration_rollback_lifecycle_postgres_and_mariadb() {
             db.conn
                 .execute(Statement::from_string(
                     b,
-                    format!("CREATE TABLE {} (id {id_col}, note VARCHAR(128) NOT NULL)", self.0),
+                    format!(
+                        "CREATE TABLE {} (id {id_col}, note VARCHAR(128) NOT NULL)",
+                        self.0
+                    ),
                 ))
                 .await
                 .map_err(|e| syathir::SyathirError::Database(e.to_string()))?;
@@ -210,7 +228,10 @@ async fn suite_c_migration_rollback_lifecycle_postgres_and_mariadb() {
         async fn down(&self, db: &Db) -> syathir::Result<()> {
             let b = db.conn.get_database_backend();
             db.conn
-                .execute(Statement::from_string(b, format!("DROP TABLE IF EXISTS {}", self.0)))
+                .execute(Statement::from_string(
+                    b,
+                    format!("DROP TABLE IF EXISTS {}", self.0),
+                ))
                 .await
                 .map_err(|e| syathir::SyathirError::Database(e.to_string()))?;
             Ok(())
@@ -230,7 +251,10 @@ async fn suite_c_migration_rollback_lifecycle_postgres_and_mariadb() {
         // 1. migrate up
         let ran = migrator.up(&db).await.expect("migrate up");
         assert_eq!(ran.len(), 1, "{label}: migrate up");
-        assert!(Schema::has_table(&db, &ledger_tbl).await.unwrap(), "{label}: table exists after up");
+        assert!(
+            Schema::has_table(&db, &ledger_tbl).await.unwrap(),
+            "{label}: table exists after up"
+        );
 
         // 2. insert live data
         db.table(&ledger_tbl)
@@ -242,12 +266,19 @@ async fn suite_c_migration_rollback_lifecycle_postgres_and_mariadb() {
         // 3. migrate rollback (down)
         let rolled = migrator.down(&db, 1).await.expect("migrate down");
         assert_eq!(rolled.len(), 1, "{label}: migrate down");
-        assert!(!Schema::has_table(&db, &ledger_tbl).await.unwrap(), "{label}: table dropped after down");
+        assert!(
+            !Schema::has_table(&db, &ledger_tbl).await.unwrap(),
+            "{label}: table dropped after down"
+        );
 
         // 4. fresh re-migrate up
         let ran2 = migrator.up(&db).await.expect("fresh migrate up");
         assert_eq!(ran2.len(), 1, "{label}: fresh migrate up");
-        assert_eq!(db.table(&ledger_tbl).count().await.unwrap(), 0, "{label}: fresh table is empty");
+        assert_eq!(
+            db.table(&ledger_tbl).count().await.unwrap(),
+            0,
+            "{label}: fresh table is empty"
+        );
 
         // Cleanup
         let _ = migrator.down(&db, 1).await;
@@ -306,13 +337,19 @@ async fn suite_c_postgres_real_deadlock_40p01_structured_error_and_recovery() {
     let h1 = tokio::spawn(async move {
         let tx = db1.begin().await?;
         let bk = tx.get_database_backend();
-        tx.execute(Statement::from_string(bk, format!("UPDATE {t1} SET balance = balance - 10 WHERE id = 1")))
-            .await
-            .map_err(|e| syathir::SyathirError::Database(e.to_string()))?;
+        tx.execute(Statement::from_string(
+            bk,
+            format!("UPDATE {t1} SET balance = balance - 10 WHERE id = 1"),
+        ))
+        .await
+        .map_err(|e| syathir::SyathirError::Database(e.to_string()))?;
         b1.wait().await;
-        tx.execute(Statement::from_string(bk, format!("UPDATE {t1} SET balance = balance + 10 WHERE id = 2")))
-            .await
-            .map_err(|e| syathir::SyathirError::Database(e.to_string()))?;
+        tx.execute(Statement::from_string(
+            bk,
+            format!("UPDATE {t1} SET balance = balance + 10 WHERE id = 2"),
+        ))
+        .await
+        .map_err(|e| syathir::SyathirError::Database(e.to_string()))?;
         tx.commit().await
     });
 
@@ -322,13 +359,19 @@ async fn suite_c_postgres_real_deadlock_40p01_structured_error_and_recovery() {
     let h2 = tokio::spawn(async move {
         let tx = db2.begin().await?;
         let bk = tx.get_database_backend();
-        tx.execute(Statement::from_string(bk, format!("UPDATE {t2} SET balance = balance - 5 WHERE id = 2")))
-            .await
-            .map_err(|e| syathir::SyathirError::Database(e.to_string()))?;
+        tx.execute(Statement::from_string(
+            bk,
+            format!("UPDATE {t2} SET balance = balance - 5 WHERE id = 2"),
+        ))
+        .await
+        .map_err(|e| syathir::SyathirError::Database(e.to_string()))?;
         b2.wait().await;
-        tx.execute(Statement::from_string(bk, format!("UPDATE {t2} SET balance = balance + 5 WHERE id = 1")))
-            .await
-            .map_err(|e| syathir::SyathirError::Database(e.to_string()))?;
+        tx.execute(Statement::from_string(
+            bk,
+            format!("UPDATE {t2} SET balance = balance + 5 WHERE id = 1"),
+        ))
+        .await
+        .map_err(|e| syathir::SyathirError::Database(e.to_string()))?;
         tx.commit().await
     });
 
@@ -351,14 +394,20 @@ async fn suite_c_postgres_real_deadlock_40p01_structured_error_and_recovery() {
     let tx_retry = db.begin().await.unwrap();
     let bk = tx_retry.get_database_backend();
     tx_retry
-        .execute(Statement::from_string(bk, format!("UPDATE {tbl} SET balance = balance + 1 WHERE id = 1")))
+        .execute(Statement::from_string(
+            bk,
+            format!("UPDATE {tbl} SET balance = balance + 1 WHERE id = 1"),
+        ))
         .await
         .expect("retry after deadlock succeeds");
     tx_retry.commit().await.unwrap();
 
     let _ = db
         .conn
-        .execute(Statement::from_string(backend, format!("DROP TABLE IF EXISTS {tbl}")))
+        .execute(Statement::from_string(
+            backend,
+            format!("DROP TABLE IF EXISTS {tbl}"),
+        ))
         .await;
 }
 
@@ -422,12 +471,24 @@ async fn suite_c_health_readiness_probe_flips_503_on_dependency_failure() {
     let client = HttpClient::new().allow_private_ips(true);
 
     // 1. All healthy -> /health/ready returns 200 OK
-    let r_ok = client.get(format!("{base}/health/ready")).send().await.unwrap();
-    assert_eq!(r_ok.status(), 200, "healthy readiness probe must return 200");
+    let r_ok = client
+        .get(format!("{base}/health/ready"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        r_ok.status(),
+        200,
+        "healthy readiness probe must return 200"
+    );
 
     // 2. Dependency outage -> /health/ready IMMEDIATELY flips to 503 Service Unavailable!
     redis_healthy.store(false, Ordering::SeqCst);
-    let r_down = client.get(format!("{base}/health/ready")).send().await.unwrap();
+    let r_down = client
+        .get(format!("{base}/health/ready"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(
         r_down.status(),
         503,
@@ -435,15 +496,47 @@ async fn suite_c_health_readiness_probe_flips_503_on_dependency_failure() {
     );
 
     // Liveness (/health/live) must remain 200 so orchestrator doesn't crash-loop the pod
-    let r_live = client.get(format!("{base}/health/live")).send().await.unwrap();
+    let r_live = client
+        .get(format!("{base}/health/live"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r_live.status(), 200);
 
     // 3. Dependency recovers -> /health/ready returns 200 OK again!
     redis_healthy.store(true, Ordering::SeqCst);
-    let r_rec = client.get(format!("{base}/health/ready")).send().await.unwrap();
+    let r_rec = client
+        .get(format!("{base}/health/ready"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r_rec.status(), 200, "readiness probe must recover to 200");
 
     srv.abort();
+}
+
+#[cfg(all(unix, feature = "orm", feature = "postgres"))]
+async fn docker_post(path: &str) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let sock = std::env::var("TEST_DOCKER_SOCK")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            std::env::var("DOCKER_HOST")
+                .ok()
+                .and_then(|v| v.strip_prefix("unix://").map(str::to_owned))
+                .filter(|v| !v.is_empty())
+        })
+        .unwrap_or_else(|| "/var/run/docker.sock".to_string());
+
+    let mut s = tokio::net::UnixStream::connect(&sock)
+        .await
+        .unwrap_or_else(|e| panic!("connect Docker unix socket {sock}: {e}"));
+    let req = format!("POST {path} HTTP/1.0\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n");
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    let _ = s.read_to_end(&mut buf).await;
 }
 
 #[cfg(all(
@@ -462,7 +555,7 @@ async fn suite_c_real_container_stop_start_readiness_503_and_redis_recovery() {
     let Ok(redis_url) = std::env::var("TEST_REDIS_URL") else {
         return;
     };
-    let Ok(redis_container) = std::env::var("TEST_KIRI_REDIS_CONTAINER") else {
+    let Ok(redis_container) = std::env::var("TEST_DOCKER_REDIS_CONTAINER") else {
         return;
     };
 
@@ -471,17 +564,6 @@ async fn suite_c_real_container_stop_start_readiness_503_and_redis_recovery() {
     use syathir::cache::{CacheDriver, RedisDriver};
     use syathir::http::{health::HealthCheckRegistry, App, HttpClient};
     use syathir::orm::{ConnectionTrait, Db, Statement};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    async fn kiri_post(path: &str) {
-        let mut s = tokio::net::UnixStream::connect("/run/kiri/docker.sock")
-            .await
-            .expect("connect Kiri unix socket");
-        let req = format!("POST {path} HTTP/1.0\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n");
-        s.write_all(req.as_bytes()).await.unwrap();
-        let mut buf = Vec::new();
-        let _ = s.read_to_end(&mut buf).await;
-    }
 
     let db = Db::connect(&pg_url).await.expect("connect postgres");
     let redis = Arc::new(
@@ -537,41 +619,64 @@ async fn suite_c_real_container_stop_start_readiness_503_and_redis_recovery() {
     let client = HttpClient::new().allow_private_ips(true);
 
     // 1. Healthy container -> /health/ready returns 200 OK
-    let r1 = client.get(format!("{base}/health/ready")).send().await.unwrap();
+    let r1 = client
+        .get(format!("{base}/health/ready"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r1.status(), 200, "initial /health/ready must be 200");
 
-    // 2. REAL CONTAINER STOP via Kiri!
-    kiri_post(&format!("/containers/{redis_container}/stop?t=1")).await;
+    // 2. REAL CONTAINER STOP via Docker socket!
+    docker_post(&format!("/containers/{redis_container}/stop?t=1")).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     // 3. /health/ready MUST flip to 503 Service Unavailable while /health/live stays 200
-    let r2 = client.get(format!("{base}/health/ready")).send().await.unwrap();
+    let r2 = client
+        .get(format!("{base}/health/ready"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(
         r2.status(),
         503,
         "stopped Redis container must make /health/ready return 503"
     );
-    let r_live = client.get(format!("{base}/health/live")).send().await.unwrap();
+    let r_live = client
+        .get(format!("{base}/health/live"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r_live.status(), 200);
 
-    // 4. REAL CONTAINER START via Kiri!
-    kiri_post(&format!("/containers/{redis_container}/start")).await;
+    // 4. REAL CONTAINER START via Docker socket!
+    docker_post(&format!("/containers/{redis_container}/start")).await;
 
     // Wait for Redis container to accept connections again
     let mut recovered = false;
     for _ in 0..30 {
-        let r3 = client.get(format!("{base}/health/ready")).send().await.unwrap();
+        let r3 = client
+            .get(format!("{base}/health/ready"))
+            .send()
+            .await
+            .unwrap();
         if r3.status() == 200 {
             recovered = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    assert!(recovered, "/health/ready must recover to 200 after Redis container restarts");
+    assert!(
+        recovered,
+        "/health/ready must recover to 200 after Redis container restarts"
+    );
 
     // 5. Same RedisDriver instance transparently recovers & serves live writes/reads!
     redis
-        .set("after_restart", "survived-container-restart", Duration::from_secs(60))
+        .set(
+            "after_restart",
+            "survived-container-restart",
+            Duration::from_secs(60),
+        )
         .await
         .expect("RedisDriver::set after real container restart");
     assert_eq!(
@@ -582,7 +687,12 @@ async fn suite_c_real_container_stop_start_readiness_503_and_redis_recovery() {
     srv.abort();
 }
 
-#[cfg(all(unix, feature = "orm", feature = "postgres", feature = "database-queue"))]
+#[cfg(all(
+    unix,
+    feature = "orm",
+    feature = "postgres",
+    feature = "database-queue"
+))]
 #[tokio::test]
 async fn suite_c_real_os_sigkill_worker_crash_recovery() {
     let Ok(pg_url) = std::env::var("TEST_POSTGRES_URL") else {
@@ -657,12 +767,18 @@ async fn suite_c_real_os_sigkill_worker_crash_recovery() {
             }
         }
     }
-    assert!(claimed, "child OS process must have claimed the job from PostgreSQL");
+    assert!(
+        claimed,
+        "child OS process must have claimed the job from PostgreSQL"
+    );
 
     // REAL OS SIGKILL (`kill -9`) while child holds the job!
     child.kill().await.expect("SIGKILL child worker process");
     let status = child.wait().await.expect("reap killed child");
-    assert!(!status.success(), "killed child must exit non-zero via SIGKILL");
+    assert!(
+        !status.success(),
+        "killed child must exit non-zero via SIGKILL"
+    );
 
     // Wait for 1s visibility timeout to expire, then reclaim and ack on survivor worker!
     tokio::time::sleep(Duration::from_millis(1200)).await;
@@ -692,23 +808,12 @@ async fn suite_c_replicated_db_failover_and_connection_pool_timeout() {
     let Ok(replica_url) = std::env::var("TEST_POSTGRES_REPLICA_URL") else {
         return;
     };
-    let Ok(replica_container) = std::env::var("TEST_KIRI_PG_REPLICA_CONTAINER") else {
+    let Ok(replica_container) = std::env::var("TEST_DOCKER_PG_REPLICA_CONTAINER") else {
         return;
     };
 
     use std::time::{Duration, Instant};
     use syathir::orm::{ConnectionTrait, Db, DbOptions, ReplicatedDb, Statement};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    async fn kiri_post(path: &str) {
-        let mut s = tokio::net::UnixStream::connect("/run/kiri/docker.sock")
-            .await
-            .expect("connect Kiri unix socket");
-        let req = format!("POST {path} HTTP/1.0\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n");
-        s.write_all(req.as_bytes()).await.unwrap();
-        let mut buf = Vec::new();
-        let _ = s.read_to_end(&mut buf).await;
-    }
 
     // 1. ReplicatedDb with real Primary (15432) + real Replica (15433)
     let opts = DbOptions::default()
@@ -743,8 +848,8 @@ async fn suite_c_replicated_db_failover_and_connection_pool_timeout() {
         .await
         .unwrap();
 
-    // STOP the replica container via Kiri!
-    kiri_post(&format!("/containers/{replica_container}/stop?t=1")).await;
+    // STOP the replica container via Docker socket!
+    docker_post(&format!("/containers/{replica_container}/stop?t=1")).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     // query_with_fallback MUST transparently fail over from dead replica to Primary!
@@ -758,8 +863,8 @@ async fn suite_c_replicated_db_failover_and_connection_pool_timeout() {
         .expect("ReplicatedDb::query_with_fallback must fail over cleanly to primary");
     assert_eq!(count, 1);
 
-    // START the replica container again via Kiri and verify ping() recovers!
-    kiri_post(&format!("/containers/{replica_container}/start")).await;
+    // START the replica container again via Docker socket and verify ping() recovers!
+    docker_post(&format!("/containers/{replica_container}/start")).await;
     let mut rep_recovered = false;
     for _ in 0..30 {
         if rep.ping().await.is_ok() {
@@ -768,7 +873,10 @@ async fn suite_c_replicated_db_failover_and_connection_pool_timeout() {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    assert!(rep_recovered, "ReplicatedDb replica must recover after container start");
+    assert!(
+        rep_recovered,
+        "ReplicatedDb replica must recover after container start"
+    );
 
     let _ = rep
         .write()

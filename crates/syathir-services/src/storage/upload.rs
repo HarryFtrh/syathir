@@ -6,7 +6,6 @@ use crate::storage::{Disk, Storage};
 
 #[derive(Debug, Clone)]
 pub enum FileStorage {
-
     Memory(Vec<u8>),
 
     Spooled(PathBuf),
@@ -23,7 +22,6 @@ impl Drop for SpooledFileGuard {
 
 #[derive(Debug, Clone)]
 pub struct UploadedFile {
-
     pub field_name: String,
 
     pub client_filename: Option<String>,
@@ -37,7 +35,6 @@ pub struct UploadedFile {
 }
 
 impl UploadedFile {
-
     pub fn memory(
         field_name: String,
         client_filename: Option<String>,
@@ -141,8 +138,9 @@ impl UploadedFile {
     pub fn hash_filename(&self) -> String {
         let id = Uuid::new_v4();
         if let Some(ext) = self.extension() {
-            let safe_chars =
-                !ext.is_empty() && ext.len() <= 16 && ext.chars().all(|c| c.is_ascii_alphanumeric());
+            let safe_chars = !ext.is_empty()
+                && ext.len() <= 16
+                && ext.chars().all(|c| c.is_ascii_alphanumeric());
             let active_web_ext = matches!(
                 ext.as_str(),
                 "html"
@@ -328,7 +326,8 @@ impl UploadedFile {
         } else {
             format!("{clean_folder}/{clean_filename}")
         };
-        let target_path = crate::storage::LocalDisk::validate_relative_path(&target_path)?.to_string();
+        let target_path =
+            crate::storage::LocalDisk::validate_relative_path(&target_path)?.to_string();
 
         match &self.storage {
             FileStorage::Memory(bytes) => {

@@ -15,7 +15,6 @@ impl ApiVersion {
 
 #[derive(Debug, Clone)]
 pub enum ApiVersionStrategy {
-
     Header(String),
 
     Query(String),
@@ -154,8 +153,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_header_versioning_and_validation() {
-        let config = ApiVersionConfig::new("v1")
-            .with_supported(vec!["v1".to_string(), "v2".to_string()]);
+        let config =
+            ApiVersionConfig::new("v1").with_supported(vec!["v1".to_string(), "v2".to_string()]);
 
         let app = Router::new()
             .route(
@@ -164,7 +163,10 @@ mod tests {
             )
             .layer(from_fn_with_state(config.clone(), api_version_middleware));
 
-        let req = Request::builder().uri("/api/test").body(Body::empty()).unwrap();
+        let req = Request::builder()
+            .uri("/api/test")
+            .body(Body::empty())
+            .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(res.headers().get("API-Version").unwrap(), "v1");
@@ -204,12 +206,18 @@ mod tests {
             )
             .layer(from_fn_with_state(config, api_version_middleware));
 
-        let req = Request::builder().uri("/v/users").body(Body::empty()).unwrap();
+        let req = Request::builder()
+            .uri("/v/users")
+            .body(Body::empty())
+            .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(res.headers().get("API-Version").unwrap(), "v1");
 
-        let req2 = Request::builder().uri("/v2/users").body(Body::empty()).unwrap();
+        let req2 = Request::builder()
+            .uri("/v2/users")
+            .body(Body::empty())
+            .unwrap();
         let res2 = app.oneshot(req2).await.unwrap();
         assert_eq!(res2.status(), StatusCode::OK);
         assert_eq!(res2.headers().get("API-Version").unwrap(), "v2");

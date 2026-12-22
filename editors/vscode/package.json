@@ -1,7 +1,7 @@
 {
   "name": "syathir-vscode",
   "displayName": "Syathir Schema DSL Support",
-  "description": "Language support, syntax highlighting, and snippets for Syathir schema definition language (.syathir)",
+  "description": "Language configuration and syntax highlighting for Syathir schema definition language (.syathir)",
   "version": "0.1.0",
   "publisher": "syathir",
   "engines": {

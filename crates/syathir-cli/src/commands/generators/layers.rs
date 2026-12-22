@@ -103,8 +103,7 @@ impl {type_name} {{
 }
 
 pub(crate) fn add_model(name: &str, root: &Path) -> Result<()> {
-    let (dir, clean_name, layer_mod) =
-        resolve_layer_target(name, "models", "src/models", root)?;
+    let (dir, clean_name, layer_mod) = resolve_layer_target(name, "models", "src/models", root)?;
     let type_name = to_pascal(&clean_name);
     let file_stem = to_snake(&type_name);
     let table_name = if file_stem.ends_with('s') {
@@ -722,4 +721,3 @@ pub(crate) fn add_seeder(name: &str, root: &Path) -> Result<()> {
     println!("Added SQL seeder {}", path.display());
     Ok(())
 }
-

@@ -1,55 +1,107 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryIntent {
-
     Read,
 
     Write,
 }
 
-fn strip_sql_string_literals(sql: &str) -> String {
+fn strip_sql_string_literals(sql: &str) -> Option<String> {
     let mut out = String::with_capacity(sql.len());
     let mut chars = sql.chars().peekable();
-    let mut in_single_quote = false;
+    let mut prev_is_ident = false;
 
     while let Some(c) = chars.next() {
-        if in_single_quote {
-            if c == '\'' {
-                if chars.peek() == Some(&'\'') {
-                    let _ = chars.next();
-                } else {
-                    in_single_quote = false;
-                    out.push('\'');
-                }
-            }
-            continue;
-        }
-
-        if c == '"' {
-
-            out.push(' ');
+        if (c == 'e' || c == 'E') && !prev_is_ident && chars.peek() == Some(&'\'') {
+            // PostgreSQL escape string literal `E'...'` / `e'...'` where `\` escapes the next char.
+            let _ = chars.next();
+            let mut closed = false;
             while let Some(nc) = chars.next() {
-                if nc == '"' {
-                    if chars.peek() == Some(&'"') {
+                if nc == '\\' {
+                    chars.next()?;
+                } else if nc == '\'' {
+                    if chars.peek() == Some(&'\'') {
                         let _ = chars.next();
                     } else {
+                        closed = true;
                         break;
                     }
                 }
             }
+            if !closed {
+                return None;
+            }
+            out.push('\'');
+            prev_is_ident = false;
+        } else if c == '\'' {
+            let mut closed = false;
+            while let Some(nc) = chars.next() {
+                if nc == '\\' {
+                    match chars.peek().copied() {
+                        Some('\\') => {
+                            let _ = chars.next();
+                        }
+                        // Ambiguous between PostgreSQL (literal backslash closing the string)
+                        // and MySQL (backslash-escaped quote keeping the string open).
+                        Some('\'') | None => return None,
+                        Some(_) => {}
+                    }
+                } else if nc == '\'' {
+                    if chars.peek() == Some(&'\'') {
+                        let _ = chars.next();
+                    } else {
+                        closed = true;
+                        break;
+                    }
+                }
+            }
+            if !closed {
+                return None;
+            }
+            out.push('\'');
+            prev_is_ident = false;
+        } else if c == '"' {
+            let mut closed = false;
+            out.push(' ');
+            while let Some(nc) = chars.next() {
+                if nc == '\\' {
+                    match chars.peek().copied() {
+                        Some('\\') => {
+                            let _ = chars.next();
+                        }
+                        Some('"') | None => return None,
+                        Some(_) => {}
+                    }
+                } else if nc == '"' {
+                    if chars.peek() == Some(&'"') {
+                        let _ = chars.next();
+                    } else {
+                        closed = true;
+                        break;
+                    }
+                }
+            }
+            if !closed {
+                return None;
+            }
+            prev_is_ident = false;
         } else if c == '`' {
-
+            let mut closed = false;
             out.push(' ');
             while let Some(nc) = chars.next() {
                 if nc == '`' {
                     if chars.peek() == Some(&'`') {
                         let _ = chars.next();
                     } else {
+                        closed = true;
                         break;
                     }
                 }
             }
+            if !closed {
+                return None;
+            }
+            prev_is_ident = false;
         } else if c == '$' {
-
             let mut lookahead = chars.clone();
             let mut tag = String::new();
             let mut is_dollar_quote = false;
@@ -77,6 +129,7 @@ fn strip_sql_string_literals(sql: &str) -> String {
             if is_dollar_quote {
                 chars = lookahead;
                 out.push(' ');
+                let mut closed = false;
                 while let Some(nc) = chars.next() {
                     if nc == '$' {
                         let mut close = chars.clone();
@@ -89,25 +142,46 @@ fn strip_sql_string_literals(sql: &str) -> String {
                         }
                         if matched && close.next() == Some('$') {
                             chars = close;
+                            closed = true;
                             break;
                         }
                     }
                 }
+                if !closed {
+                    return None;
+                }
+                prev_is_ident = false;
             } else {
                 out.push('$');
+                prev_is_ident = true;
             }
-        } else if c == '\'' {
-            in_single_quote = true;
-            out.push('\'');
         } else if c == '/' && chars.peek() == Some(&'*') {
             let _ = chars.next();
+            if chars.peek() == Some(&'!') {
+                // MySQL conditional/executable comment — route conservatively to primary.
+                return None;
+            }
+            let mut depth = 1usize;
             while let Some(nc) = chars.next() {
-                if nc == '*' && chars.peek() == Some(&'/') {
+                if nc == '/' && chars.peek() == Some(&'*') {
                     let _ = chars.next();
-                    break;
+                    if chars.peek() == Some(&'!') {
+                        return None;
+                    }
+                    depth += 1;
+                } else if nc == '*' && chars.peek() == Some(&'/') {
+                    let _ = chars.next();
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
                 }
             }
+            if depth != 0 {
+                return None;
+            }
             out.push(' ');
+            prev_is_ident = false;
         } else if c == '-' && chars.peek() == Some(&'-') {
             let _ = chars.next();
             for nc in chars.by_ref() {
@@ -116,11 +190,54 @@ fn strip_sql_string_literals(sql: &str) -> String {
                 }
             }
             out.push(' ');
+            prev_is_ident = false;
         } else {
             out.push(c);
+            prev_is_ident = c.is_ascii_alphanumeric() || c == '_';
         }
     }
-    out
+    Some(out)
+}
+
+fn skip_leading_comments(sql: &str) -> Option<&str> {
+    let mut trimmed = sql.trim_start();
+    while trimmed.starts_with("/*") || trimmed.starts_with("--") {
+        if trimmed.starts_with("/*") {
+            let bytes = trimmed.as_bytes();
+            let mut i = 0;
+            let mut depth = 0usize;
+            let mut closed = false;
+            while i < bytes.len() {
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    if i + 2 < bytes.len() && bytes[i + 2] == b'!' {
+                        return None;
+                    }
+                    depth += 1;
+                    i += 2;
+                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        trimmed = trimmed[i..].trim_start();
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            if !closed {
+                return None;
+            }
+        } else if trimmed.starts_with("--") {
+            if let Some(end) = trimmed.find('\n') {
+                trimmed = trimmed[end + 1..].trim_start();
+            } else {
+                return Some("");
+            }
+        }
+    }
+    Some(trimmed)
 }
 
 fn collapse_ws(s: &str) -> String {
@@ -156,23 +273,9 @@ fn has_multiple_statements(stripped: &str) -> bool {
 }
 
 pub fn classify_statement(sql: &str) -> QueryIntent {
-    let mut trimmed = sql.trim_start();
-
-    while trimmed.starts_with("/*") || trimmed.starts_with("--") {
-        if trimmed.starts_with("/*") {
-            if let Some(end) = trimmed.find("*/") {
-                trimmed = trimmed[end + 2..].trim_start();
-            } else {
-                break;
-            }
-        } else if trimmed.starts_with("--") {
-            if let Some(end) = trimmed.find('\n') {
-                trimmed = trimmed[end + 1..].trim_start();
-            } else {
-                break;
-            }
-        }
-    }
+    let Some(trimmed) = skip_leading_comments(sql) else {
+        return QueryIntent::Write;
+    };
 
     let first_word = trimmed
         .split_whitespace()
@@ -182,8 +285,9 @@ pub fn classify_statement(sql: &str) -> QueryIntent {
 
     match first_word.as_str() {
         "SELECT" | "WITH" | "EXPLAIN" | "SHOW" | "DESCRIBE" => {
-
-            let stripped = strip_sql_string_literals(trimmed);
+            let Some(stripped) = strip_sql_string_literals(trimmed) else {
+                return QueryIntent::Write;
+            };
             if has_multiple_statements(&stripped) {
                 return QueryIntent::Write;
             }
@@ -218,19 +322,37 @@ pub fn classify_statement(sql: &str) -> QueryIntent {
                     }
                 }
                 "EXPLAIN" => {
-                    if has_mutating_select_function(&upper_collapsed)
-                        || upper_collapsed.contains("INSERT ")
-                        || upper_collapsed.contains("UPDATE ")
-                        || upper_collapsed.contains("DELETE ")
-                        || upper_collapsed.contains("CREATE ")
-                        || upper_collapsed.contains("DROP ")
-                        || upper_collapsed.contains("ALTER ")
-                        || upper_collapsed.contains("TRUNCATE ")
-                    {
-                        QueryIntent::Write
-                    } else {
-                        QueryIntent::Read
+                    if has_mutating_select_function(&upper_collapsed) {
+                        return QueryIntent::Write;
                     }
+                    for token in
+                        upper_collapsed.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    {
+                        if matches!(
+                            token,
+                            "INSERT"
+                                | "UPDATE"
+                                | "DELETE"
+                                | "MERGE"
+                                | "REPLACE"
+                                | "CREATE"
+                                | "ALTER"
+                                | "DROP"
+                                | "TRUNCATE"
+                                | "COPY"
+                                | "CALL"
+                                | "DO"
+                                | "GRANT"
+                                | "REVOKE"
+                                | "VACUUM"
+                                | "REINDEX"
+                                | "REFRESH"
+                                | "LOCK"
+                        ) {
+                            return QueryIntent::Write;
+                        }
+                    }
+                    QueryIntent::Read
                 }
                 "SHOW" | "DESCRIBE" => QueryIntent::Read,
                 _ => QueryIntent::Write,
@@ -320,10 +442,7 @@ mod tests {
             classify_statement("SELECT currval('users_id_seq')"),
             QueryIntent::Write
         );
-        assert_eq!(
-            classify_statement("SELECT lastval()"),
-            QueryIntent::Write
-        );
+        assert_eq!(classify_statement("SELECT lastval()"), QueryIntent::Write);
 
         assert_eq!(
             classify_statement("SELECT `a'b`, `FOR UPDATE` FROM `users`"),
@@ -382,5 +501,133 @@ mod tests {
         );
         assert_eq!(classify_statement("SHOW TABLES"), QueryIntent::Read);
         assert_eq!(classify_statement("DESCRIBE users"), QueryIntent::Read);
+    }
+
+    #[test]
+    fn test_router_bypass_regressions() {
+        // Nested block comments
+        assert_eq!(
+            classify_statement("/* outer /* inner */ */ SELECT * FROM users"),
+            QueryIntent::Read
+        );
+        assert_eq!(
+            classify_statement("/* outer /* inner */ SELECT * FROM users"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("SELECT /* outer /* inner */ */ 1"),
+            QueryIntent::Read
+        );
+        assert_eq!(
+            classify_statement("SELECT /* outer /* inner */ 1"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("/* outer /* inner */ */ DELETE FROM users"),
+            QueryIntent::Write
+        );
+        // MySQL executable conditional comments route to primary
+        assert_eq!(
+            classify_statement("/*!50000 SELECT 1 */"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("SELECT 1 /*!50000 FOR UPDATE */"),
+            QueryIntent::Write
+        );
+
+        // PostgreSQL E'...' escape strings
+        assert_eq!(
+            classify_statement(r"SELECT E'it\'s fine' FROM users"),
+            QueryIntent::Read
+        );
+        assert_eq!(
+            classify_statement(r"SELECT E'back\\' FROM users FOR UPDATE"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement(r"SELECT e'it\'s ok'; DELETE FROM users"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement(r"SELECT E'unterminated\' FROM users"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement(r"SELECT * FROM users WHERE name='alice'"),
+            QueryIntent::Read
+        );
+
+        // Plain strings with ambiguous `\'` (PG vs MySQL divergence) route to primary
+        assert_eq!(
+            classify_statement(r"SELECT 'x\'; DELETE FROM users; --'"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement(r"SELECT 'path\\', name FROM users"),
+            QueryIntent::Read
+        );
+        assert_eq!(
+            classify_statement(r"SELECT 'x\\\'; DELETE FROM users'"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement(r#"SELECT "a\" FROM users"#),
+            QueryIntent::Write
+        );
+
+        // Unterminated literals route to primary
+        assert_eq!(
+            classify_statement("SELECT 'unterminated"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("SELECT \"unterminated"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("SELECT `unterminated"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("SELECT $$unterminated"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("SELECT $tag$unterminated$other$"),
+            QueryIntent::Write
+        );
+
+        // EXPLAIN missing write verbs and parenthesized forms
+        assert_eq!(
+            classify_statement(
+                "EXPLAIN ANALYZE MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE"
+            ),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("EXPLAIN REPLACE INTO users (id) VALUES (1)"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("EXPLAIN (ANALYZE) DELETE FROM users WHERE id = 1"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("EXPLAIN CALL do_mutation()"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("EXPLAIN COPY users TO '/tmp/x'"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("EXPLAIN TRUNCATE users"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM users"),
+            QueryIntent::Read
+        );
     }
 }

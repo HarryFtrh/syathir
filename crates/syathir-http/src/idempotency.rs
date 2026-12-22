@@ -10,9 +10,13 @@ use tokio::sync::RwLock;
 
 use crate::scope::IsolationScopes;
 
+/// Request extension recording the application's configured body size limit
+/// (propagated by [`crate::App::with_body_limit`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppBodyLimit(pub usize);
+
 #[derive(Clone, Debug)]
 pub enum IdempotencyRecord {
-
     Processing,
 
     Completed {
@@ -36,6 +40,7 @@ pub enum IdempotencyLookup {
     Completed(IdempotencyRecord),
     PayloadMismatch,
     CapacityFull,
+    Unavailable,
 }
 
 fn fallback_store() -> IdempotencyStore {
@@ -43,8 +48,7 @@ fn fallback_store() -> IdempotencyStore {
     FALLBACK.get_or_init(IdempotencyStore::default).clone()
 }
 
-pub const DEFAULT_IDEMPOTENCY_TTL_SECS: u64 =
-    syathir_core::config::DEFAULT_IDEMPOTENCY_TTL_SECS;
+pub const DEFAULT_IDEMPOTENCY_TTL_SECS: u64 = syathir_core::config::DEFAULT_IDEMPOTENCY_TTL_SECS;
 
 pub const MAX_IDEMPOTENCY_ENTRIES: usize = 10_000;
 
@@ -54,6 +58,17 @@ pub const MAX_IDEMPOTENCY_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 struct IdempotencyInner {
     records: HashMap<String, StoredRecord>,
     total_bytes: usize,
+    last_prune: Option<std::time::Instant>,
+}
+
+const IDEMPOTENCY_PRUNE_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn default_body_limit_bytes() -> usize {
+    syathir_core::env_parse(
+        "APP_BODY_LIMIT_BYTES",
+        syathir_core::DEFAULT_BODY_LIMIT_BYTES,
+    )
+    .unwrap_or(syathir_core::DEFAULT_BODY_LIMIT_BYTES)
 }
 
 impl IdempotencyInner {
@@ -81,6 +96,23 @@ impl IdempotencyInner {
             }
         });
         self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
+        self.last_prune = Some(std::time::Instant::now());
+    }
+
+    fn maybe_prune_expired(
+        &mut self,
+        ttl: std::time::Duration,
+        now: std::time::Instant,
+        max_entries: usize,
+        max_total_bytes: usize,
+    ) {
+        let due = self
+            .last_prune
+            .is_none_or(|t| now.saturating_duration_since(t) >= IDEMPOTENCY_PRUNE_COOLDOWN);
+        let near_cap = self.records.len() >= max_entries || self.total_bytes >= max_total_bytes;
+        if due || near_cap {
+            self.prune_expired(ttl);
+        }
     }
 
     fn evict_oldest_completed(&mut self) -> bool {
@@ -99,19 +131,256 @@ impl IdempotencyInner {
     }
 }
 
+#[async_trait::async_trait]
+pub trait IdempotencyBackend: Send + Sync {
+    async fn get(&self, key: &str) -> Option<IdempotencyRecord>;
+    async fn get_or_acquire_with_hash(
+        &self,
+        key: &str,
+        request_hash: Option<&str>,
+    ) -> IdempotencyLookup;
+    async fn complete_with_hash(
+        &self,
+        key: &str,
+        request_hash: Option<String>,
+        status_code: u16,
+        headers: Vec<(String, String)>,
+        body: Bytes,
+    );
+    async fn clear(&self, key: &str);
+}
+
+#[cfg(feature = "redis")]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RedisIdempotencyPayload {
+    state: String,
+    request_hash: Option<String>,
+    status_code: Option<u16>,
+    headers: Option<Vec<(String, String)>>,
+    body_b64: Option<String>,
+}
+
+/// Distributed Redis-backed [`IdempotencyBackend`] for multi-pod deployments.
+#[cfg(feature = "redis")]
+#[derive(Clone)]
+pub struct RedisIdempotencyBackend {
+    conn: syathir_redis::SharedRedisConn,
+    prefix: String,
+    ttl_ms: u64,
+    processing_ttl_ms: u64,
+}
+
+#[cfg(feature = "redis")]
+impl RedisIdempotencyBackend {
+    pub fn new(
+        redis_url: impl Into<String>,
+        ttl: std::time::Duration,
+    ) -> syathir_core::Result<Self> {
+        let url = redis_url.into();
+        let client = redis::Client::open(url.as_str()).map_err(|e| {
+            syathir_core::SyathirError::Config(format!(
+                "Invalid Redis URL for idempotency store: {e}"
+            ))
+        })?;
+        let conn = syathir_redis::SharedRedisConn::new(client);
+        let prefix = syathir_core::env_or("IDEMPOTENCY_REDIS_PREFIX", "syathir:idem:");
+        let ttl_ms = u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX).max(1000);
+        let max_processing_secs = (ttl_ms / 1000).max(1);
+        let processing_ttl_secs =
+            syathir_core::env_parse("IDEMPOTENCY_PROCESSING_TTL_SECS", 120u64)
+                .unwrap_or(120)
+                .clamp(1, max_processing_secs);
+        let processing_ttl_ms = processing_ttl_secs.saturating_mul(1000).min(ttl_ms);
+        Ok(Self {
+            conn,
+            prefix,
+            ttl_ms,
+            processing_ttl_ms,
+        })
+    }
+
+    fn key(&self, raw: &str) -> String {
+        format!("{}{}", self.prefix, raw)
+    }
+}
+
+#[cfg(feature = "redis")]
+#[async_trait::async_trait]
+impl IdempotencyBackend for RedisIdempotencyBackend {
+    async fn get(&self, key: &str) -> Option<IdempotencyRecord> {
+        use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+        use redis::AsyncCommands;
+
+        let mut conn = self.conn.get().await.ok()?;
+        let raw: Option<String> = conn.get(self.key(key)).await.ok()?;
+        let parsed: RedisIdempotencyPayload = serde_json::from_str(&raw?).ok()?;
+        if parsed.state == "processing" {
+            Some(IdempotencyRecord::Processing)
+        } else {
+            let body = parsed
+                .body_b64
+                .as_deref()
+                .and_then(|b| BASE64.decode(b).ok())
+                .map(Bytes::from)
+                .unwrap_or_default();
+            Some(IdempotencyRecord::Completed {
+                status_code: parsed.status_code.unwrap_or(200),
+                headers: parsed.headers.unwrap_or_default(),
+                body,
+            })
+        }
+    }
+
+    async fn get_or_acquire_with_hash(
+        &self,
+        key: &str,
+        request_hash: Option<&str>,
+    ) -> IdempotencyLookup {
+        use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+
+        let Ok(mut conn) = self.conn.get().await else {
+            tracing::error!("RedisIdempotencyBackend failed to connect during acquire");
+            return IdempotencyLookup::Unavailable;
+        };
+        let payload = RedisIdempotencyPayload {
+            state: "processing".to_string(),
+            request_hash: request_hash.map(ToString::to_string),
+            status_code: None,
+            headers: None,
+            body_b64: None,
+        };
+        let Ok(encoded) = serde_json::to_string(&payload) else {
+            tracing::error!("RedisIdempotencyBackend failed to serialize processing payload");
+            return IdempotencyLookup::Unavailable;
+        };
+        // Atomic SET NX PX or return existing JSON.
+        let script = redis::Script::new(
+            "if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', tonumber(ARGV[2])) then \
+               return nil; \
+             end \
+             return redis.call('GET', KEYS[1]);",
+        );
+        let existing: std::result::Result<Option<String>, _> = script
+            .key(self.key(key))
+            .arg(encoded)
+            .arg(self.processing_ttl_ms)
+            .invoke_async(&mut conn)
+            .await;
+        match existing {
+            Ok(None) => IdempotencyLookup::Acquired,
+            Ok(Some(raw)) => {
+                let Ok(parsed) = serde_json::from_str::<RedisIdempotencyPayload>(&raw) else {
+                    return IdempotencyLookup::Processing;
+                };
+                if let (Some(req_h), Some(ref stored_h)) = (request_hash, &parsed.request_hash) {
+                    if req_h != stored_h {
+                        return IdempotencyLookup::PayloadMismatch;
+                    }
+                }
+                if parsed.state == "processing" {
+                    IdempotencyLookup::Processing
+                } else {
+                    let body = parsed
+                        .body_b64
+                        .as_deref()
+                        .and_then(|b| BASE64.decode(b).ok())
+                        .map(Bytes::from)
+                        .unwrap_or_default();
+                    IdempotencyLookup::Completed(IdempotencyRecord::Completed {
+                        status_code: parsed.status_code.unwrap_or(200),
+                        headers: parsed.headers.unwrap_or_default(),
+                        body,
+                    })
+                }
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "RedisIdempotencyBackend acquire Lua error");
+                IdempotencyLookup::Unavailable
+            }
+        }
+    }
+
+    async fn complete_with_hash(
+        &self,
+        key: &str,
+        request_hash: Option<String>,
+        status_code: u16,
+        headers: Vec<(String, String)>,
+        body: Bytes,
+    ) {
+        use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+
+        let mut conn = match self.conn.get().await {
+            Ok(c) => c,
+            Err(err) => {
+                tracing::error!(error = %err, key = %key, "RedisIdempotencyBackend failed to connect during complete");
+                return;
+            }
+        };
+        let payload = RedisIdempotencyPayload {
+            state: "completed".to_string(),
+            request_hash,
+            status_code: Some(status_code),
+            headers: Some(headers),
+            body_b64: Some(BASE64.encode(&body)),
+        };
+        let encoded = match serde_json::to_string(&payload) {
+            Ok(s) => s,
+            Err(err) => {
+                tracing::error!(error = %err, key = %key, "RedisIdempotencyBackend failed to serialize completed payload");
+                self.clear(key).await;
+                return;
+            }
+        };
+        let res: std::result::Result<(), _> = redis::cmd("SET")
+            .arg(self.key(key))
+            .arg(encoded)
+            .arg("PX")
+            .arg(self.ttl_ms)
+            .query_async(&mut conn)
+            .await;
+        if let Err(err) = res {
+            tracing::error!(error = %err, key = %key, "RedisIdempotencyBackend failed to persist completed record; clearing processing lock");
+            self.clear(key).await;
+        }
+    }
+
+    async fn clear(&self, key: &str) {
+        use redis::AsyncCommands;
+        if let Ok(mut conn) = self.conn.get().await {
+            let _: std::result::Result<i32, _> = conn.del(self.key(key)).await;
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct IdempotencyStore {
     inner: Arc<RwLock<IdempotencyInner>>,
+    backend: Option<Arc<dyn IdempotencyBackend>>,
     ttl: std::time::Duration,
+    max_entries: usize,
+    max_total_bytes: usize,
 }
 
 impl Default for IdempotencyStore {
     fn default() -> Self {
-        let ttl_secs = syathir_core::env_parse("IDEMPOTENCY_TTL_SECS", DEFAULT_IDEMPOTENCY_TTL_SECS)
-            .unwrap_or(DEFAULT_IDEMPOTENCY_TTL_SECS);
+        let ttl_secs =
+            syathir_core::env_parse("IDEMPOTENCY_TTL_SECS", DEFAULT_IDEMPOTENCY_TTL_SECS)
+                .unwrap_or(DEFAULT_IDEMPOTENCY_TTL_SECS);
+        let max_entries =
+            syathir_core::env_parse("IDEMPOTENCY_MAX_ENTRIES", MAX_IDEMPOTENCY_ENTRIES)
+                .unwrap_or(MAX_IDEMPOTENCY_ENTRIES)
+                .max(16);
+        let max_total_bytes =
+            syathir_core::env_parse("IDEMPOTENCY_MAX_TOTAL_BYTES", MAX_IDEMPOTENCY_TOTAL_BYTES)
+                .unwrap_or(MAX_IDEMPOTENCY_TOTAL_BYTES)
+                .max(1024);
         Self {
             inner: Arc::new(RwLock::new(IdempotencyInner::default())),
+            backend: None,
             ttl: std::time::Duration::from_secs(ttl_secs),
+            max_entries,
+            max_total_bytes,
         }
     }
 }
@@ -121,14 +390,47 @@ impl IdempotencyStore {
         Self::default()
     }
 
-    pub fn with_ttl(ttl: std::time::Duration) -> Self {
+    pub fn with_backend(backend: Arc<dyn IdempotencyBackend>) -> Self {
         Self {
-            inner: Arc::new(RwLock::new(IdempotencyInner::default())),
-            ttl,
+            backend: Some(backend),
+            ..Self::default()
         }
     }
 
+    #[cfg(feature = "redis")]
+    pub fn redis(
+        redis_url: impl Into<String>,
+        ttl: std::time::Duration,
+    ) -> syathir_core::Result<Self> {
+        let backend = RedisIdempotencyBackend::new(redis_url, ttl)?;
+        Ok(Self {
+            backend: Some(Arc::new(backend)),
+            ttl,
+            ..Self::default()
+        })
+    }
+
+    pub fn with_ttl(ttl: std::time::Duration) -> Self {
+        Self {
+            ttl,
+            ..Self::default()
+        }
+    }
+
+    pub fn with_max_entries(mut self, max_entries: usize) -> Self {
+        self.max_entries = max_entries.max(16);
+        self
+    }
+
+    pub fn with_max_total_bytes(mut self, max_total_bytes: usize) -> Self {
+        self.max_total_bytes = max_total_bytes.max(1024);
+        self
+    }
+
     pub async fn get(&self, key: &str) -> Option<IdempotencyRecord> {
+        if let Some(ref backend) = self.backend {
+            return backend.get(key).await;
+        }
         let read = self.inner.read().await;
         if let Some(stored) = read.records.get(key) {
             if stored.created_at.elapsed() <= self.ttl {
@@ -144,7 +446,9 @@ impl IdempotencyStore {
             IdempotencyLookup::Acquired => Ok(None),
             IdempotencyLookup::Processing => Ok(Some(IdempotencyRecord::Processing)),
             IdempotencyLookup::Completed(rec) => Ok(Some(rec)),
-            IdempotencyLookup::PayloadMismatch | IdempotencyLookup::CapacityFull => Err(()),
+            IdempotencyLookup::PayloadMismatch
+            | IdempotencyLookup::CapacityFull
+            | IdempotencyLookup::Unavailable => Err(()),
         }
     }
 
@@ -153,25 +457,32 @@ impl IdempotencyStore {
         key: &str,
         request_hash: Option<&str>,
     ) -> IdempotencyLookup {
+        if let Some(ref backend) = self.backend {
+            return backend.get_or_acquire_with_hash(key, request_hash).await;
+        }
         let mut state = self.inner.write().await;
         let now = std::time::Instant::now();
-        state.prune_expired(self.ttl);
+        state.maybe_prune_expired(self.ttl, now, self.max_entries, self.max_total_bytes);
 
         if let Some(existing) = state.records.get(key) {
-            if let (Some(req_h), Some(ref stored_h)) = (request_hash, &existing.request_hash) {
-                if req_h != stored_h {
-                    return IdempotencyLookup::PayloadMismatch;
+            if existing.created_at.elapsed() > self.ttl {
+                state.remove_key(key);
+            } else {
+                if let (Some(req_h), Some(ref stored_h)) = (request_hash, &existing.request_hash) {
+                    if req_h != stored_h {
+                        return IdempotencyLookup::PayloadMismatch;
+                    }
                 }
+                return match &existing.record {
+                    IdempotencyRecord::Processing => IdempotencyLookup::Processing,
+                    rec @ IdempotencyRecord::Completed { .. } => {
+                        IdempotencyLookup::Completed(rec.clone())
+                    }
+                };
             }
-            return match &existing.record {
-                IdempotencyRecord::Processing => IdempotencyLookup::Processing,
-                rec @ IdempotencyRecord::Completed { .. } => {
-                    IdempotencyLookup::Completed(rec.clone())
-                }
-            };
         }
 
-        while state.records.len() >= MAX_IDEMPOTENCY_ENTRIES {
+        while state.records.len() >= self.max_entries {
             if !state.evict_oldest_completed() {
                 return IdempotencyLookup::CapacityFull;
             }
@@ -211,31 +522,47 @@ impl IdempotencyStore {
         headers: Vec<(String, String)>,
         body: Bytes,
     ) {
+        if let Some(ref backend) = self.backend {
+            let (stored_headers, stored_body) = if body.len() > self.max_total_bytes {
+                let mut marker_headers = headers;
+                marker_headers.push(("idempotency-body-omitted".to_string(), "true".to_string()));
+                (marker_headers, Bytes::new())
+            } else {
+                (headers, body)
+            };
+            backend
+                .complete_with_hash(key, request_hash, status_code, stored_headers, stored_body)
+                .await;
+            return;
+        }
         let mut state = self.inner.write().await;
-        let prev_hash = state
-            .records
-            .get(key)
-            .and_then(|r| r.request_hash.clone());
+        let prev_hash = state.records.get(key).and_then(|r| r.request_hash.clone());
         state.remove_key(key);
 
         let body_len = body.len();
-        if body_len > MAX_IDEMPOTENCY_TOTAL_BYTES {
-            return;
-        }
-        while state.total_bytes.saturating_add(body_len) > MAX_IDEMPOTENCY_TOTAL_BYTES {
-            if !state.evict_oldest_completed() {
-                break;
+        let (stored_headers, stored_body) = if body_len > self.max_total_bytes {
+            // Mutation already succeeded downstream: record a lightweight Completed marker
+            // so retries never re-execute the side effect even when the response exceeds cache budget.
+            let mut marker_headers = headers;
+            marker_headers.push(("idempotency-body-omitted".to_string(), "true".to_string()));
+            (marker_headers, Bytes::new())
+        } else {
+            while state.total_bytes.saturating_add(body_len) > self.max_total_bytes {
+                if !state.evict_oldest_completed() {
+                    break;
+                }
             }
-        }
+            (headers, body)
+        };
 
-        state.total_bytes = state.total_bytes.saturating_add(body_len);
+        state.total_bytes = state.total_bytes.saturating_add(stored_body.len());
         state.records.insert(
             key.to_string(),
             StoredRecord {
                 record: IdempotencyRecord::Completed {
                     status_code,
-                    headers,
-                    body,
+                    headers: stored_headers,
+                    body: stored_body,
                 },
                 request_hash: request_hash.or(prev_hash),
                 created_at: std::time::Instant::now(),
@@ -244,6 +571,10 @@ impl IdempotencyStore {
     }
 
     pub async fn clear(&self, key: &str) {
+        if let Some(ref backend) = self.backend {
+            backend.clear(key).await;
+            return;
+        }
         let mut state = self.inner.write().await;
         state.remove_key(key);
     }
@@ -273,7 +604,6 @@ where
 }
 
 pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
-
     if matches!(
         *req.method(),
         axum::http::Method::GET
@@ -302,7 +632,6 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         .filter(|s| !s.is_empty());
 
     let Some(idempotency_key) = key else {
-
         return next.run(req).await;
     };
 
@@ -364,9 +693,13 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
     };
 
     let (req_parts, req_body) = req.into_parts();
-    let default_limit = syathir_core::SecurityConfig::default().body_limit_bytes;
-    let max_req_bytes = syathir_core::env_parse("IDEMPOTENCY_MAX_REQUEST_BYTES", default_limit)
+    let default_limit = default_body_limit_bytes();
+    let env_max_req_bytes = syathir_core::env_parse("IDEMPOTENCY_MAX_REQUEST_BYTES", default_limit)
         .unwrap_or(default_limit);
+    let max_req_bytes = match req_parts.extensions.get::<AppBodyLimit>() {
+        Some(app_limit) => env_max_req_bytes.min(app_limit.0),
+        None => env_max_req_bytes,
+    };
     let req_body_bytes = match axum::body::to_bytes(req_body, max_req_bytes).await {
         Ok(b) => b,
         Err(_) => {
@@ -410,20 +743,34 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
             .detail("Idempotency-Key was already used with a different request payload.")
             .with_api_envelope()
             .into_response();
-            resp.headers_mut().insert(
-                "idempotency-status",
-                HeaderValue::from_static("mismatch"),
-            );
+            resp.headers_mut()
+                .insert("idempotency-status", HeaderValue::from_static("mismatch"));
             return resp;
         }
-        IdempotencyLookup::Processing | IdempotencyLookup::CapacityFull => {
+        IdempotencyLookup::Processing => {
             let mut resp = crate::problem::ProblemDetails::new(StatusCode::CONFLICT, "Conflict")
                 .detail("A request with this Idempotency-Key is currently being processed.")
                 .with_api_envelope()
                 .into_response();
+            resp.headers_mut()
+                .insert("idempotency-status", HeaderValue::from_static("processing"));
+            return resp;
+        }
+        IdempotencyLookup::CapacityFull | IdempotencyLookup::Unavailable => {
+            let mut resp = crate::problem::ProblemDetails::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Service Unavailable",
+            )
+            .detail("Idempotency store is temporarily unavailable or at capacity. Please retry.")
+            .with_api_envelope()
+            .into_response();
             resp.headers_mut().insert(
                 "idempotency-status",
-                HeaderValue::from_static("processing"),
+                HeaderValue::from_static("unavailable"),
+            );
+            resp.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                HeaderValue::from_static("1"),
             );
             return resp;
         }
@@ -452,10 +799,8 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
                 .detail("A request with this Idempotency-Key is currently being processed.")
                 .with_api_envelope()
                 .into_response();
-            resp.headers_mut().insert(
-                "idempotency-status",
-                HeaderValue::from_static("processing"),
-            );
+            resp.headers_mut()
+                .insert("idempotency-status", HeaderValue::from_static("processing"));
             return resp;
         }
     }
@@ -487,7 +832,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
     }
 
     let (parts, body) = response.into_parts();
-    let default_resp_limit = syathir_core::SecurityConfig::default().body_limit_bytes;
+    let default_resp_limit = default_body_limit_bytes();
     let max_body_bytes = syathir_core::env_parse("IDEMPOTENCY_MAX_BODY_BYTES", default_resp_limit)
         .unwrap_or(default_resp_limit);
     let body_bytes = match axum::body::to_bytes(body, max_body_bytes).await {
@@ -646,10 +991,7 @@ mod tests {
             .unwrap();
         let resp1 = app1.oneshot(req1).await.unwrap();
         assert_eq!(resp1.status(), StatusCode::OK);
-        assert_eq!(
-            resp1.headers().get("Idempotency-Status").unwrap(),
-            "saved"
-        );
+        assert_eq!(resp1.headers().get("Idempotency-Status").unwrap(), "saved");
 
         let req2 = Request::builder()
             .uri("/pay")
@@ -659,10 +1001,7 @@ mod tests {
             .unwrap();
         let resp2 = app2.oneshot(req2).await.unwrap();
         assert_eq!(resp2.status(), StatusCode::OK);
-        assert_eq!(
-            resp2.headers().get("Idempotency-Status").unwrap(),
-            "saved"
-        );
+        assert_eq!(resp2.headers().get("Idempotency-Status").unwrap(), "saved");
         assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
@@ -725,10 +1064,7 @@ mod tests {
             .unwrap();
         let resp2 = app_branch_b.oneshot(req2).await.unwrap();
         assert_eq!(resp2.status(), StatusCode::OK);
-        assert_eq!(
-            resp2.headers().get("Idempotency-Status").unwrap(),
-            "saved"
-        );
+        assert_eq!(resp2.headers().get("Idempotency-Status").unwrap(), "saved");
         assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
@@ -800,5 +1136,84 @@ mod tests {
         assert_eq!(r2.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(r2.headers().get("Idempotency-Status").unwrap(), "mismatch");
         assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn test_idempotency_capacity_full_returns_503_with_retry_after() {
+        use axum::body::Body;
+        use axum::routing::post;
+        use axum::Router;
+        use tower::ServiceExt;
+
+        let store = IdempotencyStore::new().with_max_entries(16);
+        for i in 0..16 {
+            assert!(store.acquire(&format!("inflight-{i}")).await);
+        }
+
+        let app = Router::new()
+            .route("/charge", post(|| async { "ok" }))
+            .layer(axum::middleware::from_fn(idempotency_middleware))
+            .layer(axum::Extension(store));
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/charge")
+                    .header("Idempotency-Key", "overflow-key")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            resp.headers().get("idempotency-status").unwrap(),
+            "unavailable"
+        );
+        assert_eq!(resp.headers().get("retry-after").unwrap(), "1");
+    }
+
+    #[tokio::test]
+    async fn test_idempotency_respects_app_body_limit_extension() {
+        use axum::body::Body;
+        use axum::routing::post;
+        use axum::Router;
+        use tower::ServiceExt;
+
+        let store = IdempotencyStore::new();
+        let app = Router::new()
+            .route("/upload", post(|| async { "ok" }))
+            .layer(axum::middleware::from_fn(idempotency_middleware))
+            .layer(axum::Extension(store))
+            .layer(axum::Extension(AppBodyLimit(16)));
+
+        let oversized = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/upload")
+                    .header("Idempotency-Key", "limit-test-1")
+                    .body(Body::from("x".repeat(32)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        let within_limit = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/upload")
+                    .header("Idempotency-Key", "limit-test-2")
+                    .body(Body::from("x".repeat(16)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(within_limit.status(), StatusCode::OK);
     }
 }

@@ -49,7 +49,15 @@ pub(crate) fn add_migration_with_opts(
             .join("modules")
             .join(to_snake(m))
             .join("migrations"),
-        _ => root.join("database").join("migrations"),
+        _ => {
+            let db_mig = root.join("db").join("migrations");
+            let legacy_mig = root.join("database").join("migrations");
+            if !db_mig.exists() && legacy_mig.exists() {
+                legacy_mig
+            } else {
+                db_mig
+            }
+        }
     };
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{stamp}_{slug}.sql"));
@@ -57,11 +65,14 @@ pub(crate) fn add_migration_with_opts(
 
     let table_name = slug
         .strip_prefix("create_")
-        .and_then(|s| s.strip_suffix("_tables").or_else(|| s.strip_suffix("_table")))
+        .and_then(|s| {
+            s.strip_suffix("_tables")
+                .or_else(|| s.strip_suffix("_table"))
+        })
         .unwrap_or(&slug);
 
-    let is_create = slug.starts_with("create_")
-        && (slug.ends_with("_table") || slug.ends_with("_tables"));
+    let is_create =
+        slug.starts_with("create_") && (slug.ends_with("_table") || slug.ends_with("_tables"));
 
     let template = if is_create && sql_dialect == "postgres" {
         format!(
@@ -267,21 +278,25 @@ pub(crate) fn generate_cmd(
                 let slug = to_snake(&model.name);
                 let type_name = format!("{}Module", model.name);
                 if wire_module_into_main(&root, &slug, &type_name)? {
-                    println!("  ✓ Wired module into src/main.rs (.module(&modules::{slug}::{type_name}))");
+                    println!(
+                        "  ✓ Wired module into src/main.rs (.modules(&[&modules::{slug}::{type_name}]))"
+                    );
                 }
             }
         }
-        println!(
-            "  ✓ Modular monolith mode: generated bounded contexts in src/modules/<domain>/"
-        );
+        println!("  ✓ Modular monolith mode: generated bounded contexts in src/modules/<domain>/");
     }
     if opts.inertia {
-        println!("  ✓ Generated Inertia frontend pages in web/pages/ and TypeScript types in web/types/");
+        println!(
+            "  ✓ Generated Inertia frontend pages in web/pages/ and TypeScript types in web/types/"
+        );
     } else if opts.api_only {
         println!("  ✓ Headless API mode: generated backend models, migrations, DTOs, resources, and controllers.");
     }
     if opts.flutter || schema::is_flutter_project(&root) {
-        println!("  ✓ Generated Flutter / Dart models, services, and screens in lib/ or mobile/lib/");
+        println!(
+            "  ✓ Generated Flutter / Dart models, services, and screens in lib/ or mobile/lib/"
+        );
     }
     Ok(())
 }
@@ -377,11 +392,16 @@ pub(crate) async fn schema_drift_cmd(
         bail!("schema drift needs a PostgreSQL DATABASE_URL");
     }
     println!("Database: {}", redact_database_url(&url));
-    let db = Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db = Db::connect(&url)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     let live = schema::drift::introspect_postgres_columns(&db).await?;
     let report = schema::drift::detect_schema_drift(&schema, &live);
     if report.is_clean() {
-        println!("✓ No drift: {} model(s) match the live database", schema.models.len());
+        println!(
+            "✓ No drift: {} model(s) match the live database",
+            schema.models.len()
+        );
         if !report.extra_tables.is_empty() {
             println!("{}", report.render());
         }
@@ -428,13 +448,20 @@ pub(crate) fn schema_ts_cmd(
             }
         };
     let ts = schema::codegen::openapi_ts::generate_ts_from_openapi(&spec);
-    let target = if output.is_relative() { root.join(output) } else { output.to_path_buf() };
+    let target = if output.is_relative() {
+        root.join(output)
+    } else {
+        output.to_path_buf()
+    };
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
     fs::write(&target, ts)?;
     let display = target.strip_prefix(&root).unwrap_or(&target);
-    println!("✓ Generated TypeScript types & client at {}", display.display());
+    println!(
+        "✓ Generated TypeScript types & client at {}",
+        display.display()
+    );
     Ok(())
 }
 
@@ -518,7 +545,25 @@ pub(crate) fn migrate_diff_cmd(
 
 #[cfg(test)]
 mod tests {
-    use super::redact_database_url;
+    use super::{add_migration, redact_database_url};
+
+    #[test]
+    fn test_add_migration_dir_resolution() {
+        let dir1 = tempfile::tempdir().unwrap();
+        add_migration("create_orders_table", dir1.path()).unwrap();
+        assert!(dir1.path().join("db/migrations").is_dir());
+        assert!(!dir1.path().join("database/migrations").exists());
+
+        let dir2 = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir2.path().join("database/migrations")).unwrap();
+        add_migration("create_legacy_table", dir2.path()).unwrap();
+        let legacy_entries: Vec<_> = std::fs::read_dir(dir2.path().join("database/migrations"))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(legacy_entries.len(), 1);
+        assert!(!dir2.path().join("db/migrations").exists());
+    }
 
     #[test]
     fn test_redact_database_url() {
@@ -540,4 +585,3 @@ mod tests {
         );
     }
 }
-

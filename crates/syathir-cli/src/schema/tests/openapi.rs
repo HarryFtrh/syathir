@@ -58,3 +58,47 @@ model Task {
     assert_eq!(create_props["score"]["minimum"], 3);
     assert_eq!(create_props["user_email"]["format"], "email");
 }
+
+#[test]
+fn test_openapi_excludes_sensitive_fields_from_update_schema() {
+    let input = r#"
+model Account {
+    id
+    email string @email
+    password_hash string
+    api_key string
+    remember_token string?
+    role string
+    is_admin bool @default(false)
+    permissions text?
+}
+"#;
+    let ast = parse_str(input).unwrap();
+    let schema = validate_schema(&ast).unwrap();
+    let spec = generate_openapi_spec(&schema, "Auth API", "1.0.0");
+    let schemas = spec["components"]["schemas"].as_object().unwrap();
+
+    let model_props = schemas["Account"]["properties"].as_object().unwrap();
+    assert!(!model_props.contains_key("password_hash"));
+    assert!(!model_props.contains_key("api_key"));
+    assert!(!model_props.contains_key("remember_token"));
+    assert!(model_props.contains_key("email"));
+
+    for req_name in ["CreateAccountRequest", "UpdateAccountRequest"] {
+        let props = schemas[req_name]["properties"].as_object().unwrap();
+        assert!(props.contains_key("email"), "{req_name} should keep email");
+        for blocked in [
+            "password_hash",
+            "api_key",
+            "remember_token",
+            "role",
+            "is_admin",
+            "permissions",
+        ] {
+            assert!(
+                !props.contains_key(blocked),
+                "{req_name} must exclude sensitive field `{blocked}`"
+            );
+        }
+    }
+}

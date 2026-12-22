@@ -192,7 +192,6 @@ impl<'a> Lexer<'a> {
                 }
                 Some('/') => {
                     if let Some(&(_, '/')) = self.chars.get(self.cursor + 1) {
-
                         self.bump();
                         self.bump();
                         while let Some(c) = self.peek() {
@@ -291,7 +290,6 @@ impl<'a> Lexer<'a> {
                 s.push(c);
                 self.bump();
             } else if c == '.' && !has_dot {
-
                 if self.peek_next_digit() {
                     has_dot = true;
                     s.push('.');

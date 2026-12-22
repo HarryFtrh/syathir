@@ -1,13 +1,13 @@
-use std::sync::Arc;
+use crate::queue::{FailedJob, PoolSnapshot, Queue, QueueStats, SupervisorRegistry};
+#[cfg(feature = "schedule")]
+use crate::schedule::ScheduleStore;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use serde_json::json;
-use crate::queue::{FailedJob, PoolSnapshot, Queue, QueueStats, SupervisorRegistry};
-#[cfg(feature = "schedule")]
-use crate::schedule::ScheduleStore;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ThroughputPoint {
@@ -78,7 +78,10 @@ pub fn queue_dashboard_routes(state: QueueDashboardState) -> Router {
         .route("/dashboard", get(dashboard_html_handler))
         .route("/api/stats", get(api_stats_handler))
         .route("/api/pools", get(api_pools_handler))
-        .route("/api/failed", get(api_failed_list_handler).delete(api_failed_flush_handler))
+        .route(
+            "/api/failed",
+            get(api_failed_list_handler).delete(api_failed_flush_handler),
+        )
         .route("/api/retry/{id}", post(api_retry_handler));
 
     #[cfg(feature = "schedule")]
@@ -102,7 +105,9 @@ fn queue_ui_prod_guard(headers: &axum::http::HeaderMap) -> Option<Response> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let Some(expected_token) = expected else {
-        return Some((StatusCode::NOT_FOUND, Json(json!({ "error": "Not Found" }))).into_response());
+        return Some(
+            (StatusCode::NOT_FOUND, Json(json!({ "error": "Not Found" }))).into_response(),
+        );
     };
     let provided = headers
         .get(axum::http::header::AUTHORIZATION)
@@ -113,7 +118,11 @@ fn queue_ui_prod_guard(headers: &axum::http::HeaderMap) -> Option<Response> {
         None
     } else {
         Some(
-            (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response(),
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "Unauthorized" })),
+            )
+                .into_response(),
         )
     }
 }
@@ -288,8 +297,10 @@ async fn api_failed_flush_handler(
         return resp;
     }
     match state.queue.clear_failed().await {
-        Ok(_) => Json(json!({ "status": "ok", "message": "Dead-letter queue flushed successfully" }))
-            .into_response(),
+        Ok(_) => {
+            Json(json!({ "status": "ok", "message": "Dead-letter queue flushed successfully" }))
+                .into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": safe_queue_err(e) })),
@@ -592,9 +603,9 @@ fn html_escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::queue::MemoryQueue;
     use axum::body::to_bytes;
     use axum::http::Request;
-    use crate::queue::MemoryQueue;
     use tower::ServiceExt;
 
     #[tokio::test]

@@ -55,7 +55,9 @@ fn warn_if_missing_feature(root: &Path, feature: &str, kind: &str) {
     else {
         return;
     };
-    if !dep_line.contains("default-features = false") && !dep_line.contains("default-features=false") {
+    if !dep_line.contains("default-features = false")
+        && !dep_line.contains("default-features=false")
+    {
         return;
     }
     let has_preset_with_feature = matches!(feature, "queue" | "event" | "seeder")
@@ -74,11 +76,18 @@ fn warn_if_missing_feature(root: &Path, feature: &str, kind: &str) {
     }
 }
 
-pub(crate) fn resolve_target_dir(name: &str, default_subpath: &str, root: &Path) -> (PathBuf, String) {
+pub(crate) fn resolve_target_dir(
+    name: &str,
+    default_subpath: &str,
+    root: &Path,
+) -> (PathBuf, String) {
     if let Some((module, item_name)) = name.split_once(['/', ':', '\\']) {
         let mod_slug = to_snake(module.trim());
         let item_slug = item_name.trim();
-        (root.join("src/modules").join(mod_slug), item_slug.to_string())
+        (
+            root.join("src/modules").join(mod_slug),
+            item_slug.to_string(),
+        )
     } else {
         (root.join(default_subpath), name.to_string())
     }
@@ -103,7 +112,11 @@ fn resolve_layer_target(
         if flat_layer_file.exists() && !layer_mod_file.exists() {
             fs::rename(&flat_layer_file, &layer_mod_file)?;
         }
-        Ok((layer_dir, item_name.trim().to_string(), Some(layer_mod_file)))
+        Ok((
+            layer_dir,
+            item_name.trim().to_string(),
+            Some(layer_mod_file),
+        ))
     } else {
         Ok((root.join(flat_subpath), name.to_string(), None))
     }
@@ -129,7 +142,6 @@ fn ensure_submod_export(mod_file: Option<&Path>, file_stem: &str) -> Result<()> 
     }
     Ok(())
 }
-
 
 mod layers;
 mod module;

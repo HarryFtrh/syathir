@@ -17,7 +17,8 @@ mod rbac_tests {
             }]
         );
 
-        let sales_rules = policy.export_casl_rules("SALES", &["menu:sales", "sales:write", "!sales:delete"]);
+        let sales_rules =
+            policy.export_casl_rules("SALES", &["menu:sales", "sales:write", "!sales:delete"]);
         assert!(sales_rules.contains(&CaslRule {
             action: "read".into(),
             subject: "sales".into(),
@@ -35,12 +36,40 @@ mod rbac_tests {
         }));
 
         let registry = RbacRegistry::new()
-            .route("/api/v1/sales/orders/approve", &["menu:sales"], &["roles:write"])
+            .route(
+                "/api/v1/sales/orders/approve",
+                &["menu:sales"],
+                &["roles:write"],
+            )
             .route("/api/v1/sales/", &["menu:sales"], &["sales:write"]);
-        assert!(registry.is_allowed(&policy, true, "/api/v1/sales/orders", "SALES", &["menu:sales"]));
-        assert!(registry.is_allowed(&policy, false, "/api/v1/sales/orders", "SALES", &["sales:write"]));
-        assert!(!registry.is_allowed(&policy, false, "/api/v1/sales/orders/approve", "SALES", &["sales:write"]));
-        assert!(registry.is_allowed(&policy, false, "/api/v1/sales/orders/approve", "DIRECTOR", &[] as &[&str]));
+        assert!(registry.is_allowed(
+            &policy,
+            true,
+            "/api/v1/sales/orders",
+            "SALES",
+            &["menu:sales"]
+        ));
+        assert!(registry.is_allowed(
+            &policy,
+            false,
+            "/api/v1/sales/orders",
+            "SALES",
+            &["sales:write"]
+        ));
+        assert!(!registry.is_allowed(
+            &policy,
+            false,
+            "/api/v1/sales/orders/approve",
+            "SALES",
+            &["sales:write"]
+        ));
+        assert!(registry.is_allowed(
+            &policy,
+            false,
+            "/api/v1/sales/orders/approve",
+            "DIRECTOR",
+            &[] as &[&str]
+        ));
     }
 
     #[test]
@@ -66,15 +95,24 @@ mod rbac_tests {
     #[test]
     fn test_privilege_escalation_blocked() {
         let policy = RbacPolicy::new(["ROOT_ADMIN"]);
-        assert!(policy.check_role_assignment("MANAGER", "ROOT_ADMIN").is_err());
+        assert!(policy
+            .check_role_assignment("MANAGER", "ROOT_ADMIN")
+            .is_err());
         assert!(policy.check_role_assignment("MANAGER", "STAFF").is_ok());
-        assert!(policy.check_role_assignment("ROOT_ADMIN", "ROOT_ADMIN").is_ok());
+        assert!(policy
+            .check_role_assignment("ROOT_ADMIN", "ROOT_ADMIN")
+            .is_ok());
     }
 
     #[test]
     fn test_permission_grant_anti_escalation() {
         let policy = RbacPolicy::new(["DIRECTOR"]);
-        let hr_perms = ["menu:users", "users:write", "menu:customers", "customers:write"];
+        let hr_perms = [
+            "menu:users",
+            "users:write",
+            "menu:customers",
+            "customers:write",
+        ];
 
         assert!(policy
             .check_permission_grant("DIRECTOR", &[] as &[&str], "SALES", &["accounting:write"])
@@ -93,7 +131,12 @@ mod rbac_tests {
             .is_err());
 
         assert!(policy
-            .check_permission_grant("HR_GA", &hr_perms, "SALES", &["menu:customers", "customers:write"])
+            .check_permission_grant(
+                "HR_GA",
+                &hr_perms,
+                "SALES",
+                &["menu:customers", "customers:write"]
+            )
             .is_ok());
     }
 
@@ -114,8 +157,20 @@ mod rbac_tests {
             .with_str_attr("group", "ops")
             .with_num_attr("threshold", 10_000_000.0);
         let too_high_ctx = ok_ctx.clone().with_num_attr("threshold", 90_000_000.0);
-        assert!(policy.allows_abac(&["MANAGER"], &["orders:approve"], "orders:approve", std::slice::from_ref(&rule), &ok_ctx));
-        assert!(!policy.allows_abac(&["MANAGER"], &["orders:approve"], "orders:approve", &[rule], &too_high_ctx));
+        assert!(policy.allows_abac(
+            &["MANAGER"],
+            &["orders:approve"],
+            "orders:approve",
+            std::slice::from_ref(&rule),
+            &ok_ctx
+        ));
+        assert!(!policy.allows_abac(
+            &["MANAGER"],
+            &["orders:approve"],
+            "orders:approve",
+            &[rule],
+            &too_high_ctx
+        ));
     }
 
     #[test]
@@ -130,9 +185,21 @@ mod rbac_tests {
             super_subject: "everything".to_string(),
         };
         let rules = policy.export_casl_rules_with("USER", &["nav:reports", "reports:manage"], &cfg);
-        assert!(rules.contains(&CaslRule { action: "view".into(), subject: "reports".into(), inverted: false }));
-        assert!(rules.contains(&CaslRule { action: "add".into(), subject: "reports".into(), inverted: false }));
-        assert!(rules.contains(&CaslRule { action: "modify".into(), subject: "reports".into(), inverted: false }));
+        assert!(rules.contains(&CaslRule {
+            action: "view".into(),
+            subject: "reports".into(),
+            inverted: false
+        }));
+        assert!(rules.contains(&CaslRule {
+            action: "add".into(),
+            subject: "reports".into(),
+            inverted: false
+        }));
+        assert!(rules.contains(&CaslRule {
+            action: "modify".into(),
+            subject: "reports".into(),
+            inverted: false
+        }));
     }
 
     #[cfg(feature = "database")]
@@ -163,15 +230,24 @@ mod rbac_tests {
             .unwrap();
 
         store.assign_role(42, "SALES").await.unwrap();
-        store.assign_scoped_role(42, "AUDITOR", "branch", "JKT").await.unwrap();
-        store.deny_permission_for_user(42, "sales:write", "branch", "JKT").await.unwrap();
+        store
+            .assign_scoped_role(42, "AUDITOR", "branch", "JKT")
+            .await
+            .unwrap();
+        store
+            .deny_permission_for_user(42, "sales:write", "branch", "JKT")
+            .await
+            .unwrap();
 
         let global = store.effective_user_permissions(42, None).await.unwrap();
         assert_eq!(global.roles, vec!["SALES".to_string()]);
         assert!(global.permissions.contains(&"sales:write".to_string()));
         assert!(!global.permissions.contains(&"audit:read".to_string()));
 
-        let jkt = store.effective_user_permissions(42, Some(("branch", "JKT"))).await.unwrap();
+        let jkt = store
+            .effective_user_permissions(42, Some(("branch", "JKT")))
+            .await
+            .unwrap();
         assert!(jkt.roles.contains(&"AUDITOR".to_string()));
         assert!(jkt.permissions.contains(&"audit:read".to_string()));
         assert!(jkt.permissions.contains(&"!sales:write".to_string()));
@@ -197,12 +273,58 @@ mod rbac_tests {
         };
         let store = DatabaseRbacStore::from_db(&db).with_tables(tables);
         store.ensure_tables().await.unwrap();
-        let rid = store.upsert_role("EDITOR", "Editor", None, false).await.unwrap();
-        store.seed_permissions(&[("posts:read", "posts", "Read posts")]).await.unwrap();
-        store.set_role_permissions(rid, &["posts:read".into()]).await.unwrap();
+        let rid = store
+            .upsert_role("EDITOR", "Editor", None, false)
+            .await
+            .unwrap();
+        store
+            .seed_permissions(&[("posts:read", "posts", "Read posts")])
+            .await
+            .unwrap();
+        store
+            .set_role_permissions(rid, &["posts:read".into()])
+            .await
+            .unwrap();
         store.assign_role(7, "EDITOR").await.unwrap();
         let eff = store.effective_user_permissions(7, None).await.unwrap();
         assert!(eff.roles.contains(&"EDITOR".to_string()));
         assert!(eff.permissions.contains(&"posts:read".to_string()));
+    }
+
+    #[test]
+    fn test_rbac_registry_normalizes_encoded_and_traversal_paths() {
+        let policy = RbacPolicy::default();
+        let registry = RbacRegistry::new()
+            .route("/api/v1/admin/users", &["admin:read"], &["admin:write"])
+            .route("/api/v1/public/", &["public:read"], &["public:write"]);
+
+        assert!(!registry.is_allowed(
+            &policy,
+            true,
+            "/api/v1/public/../admin/users",
+            "USER",
+            &["public:read"]
+        ));
+        assert!(!registry.is_allowed(
+            &policy,
+            true,
+            "/api/v1/public/%2e%2e/admin/users",
+            "USER",
+            &["public:read"]
+        ));
+        assert!(!registry.is_allowed(
+            &policy,
+            true,
+            "/api/v1//admin%2fusers",
+            "USER",
+            &["public:read"]
+        ));
+        assert!(registry.is_allowed(
+            &policy,
+            true,
+            "/api/v1/public/%2e%2e/admin/users",
+            "USER",
+            &["admin:read"]
+        ));
     }
 }

@@ -2,22 +2,36 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
+use zeroize::{Zeroize, Zeroizing};
 
-const BACKUP_MAGIC: &[u8; 5] = b"SYBK1";
+const BACKUP_LEGACY_MAGIC: &[u8; 5] = b"SYBK1";
+const BACKUP_V2_MAGIC: &[u8; 5] = b"SYBK2";
+const BACKUP_V2_HEADER_LEN: usize = 5 + 16 + 12;
 
-fn derive_key(secret: &str) -> [u8; 32] {
-    syathir_core::derive_domain_key(secret, syathir_core::KeyDomain::Storage)
+fn derive_v2_key(secret: &str, salt: &[u8; 16]) -> Result<Zeroizing<[u8; 32]>> {
+    let mut out = Zeroizing::new([0u8; 32]);
+    argon2::Argon2::default()
+        .hash_password_into(secret.trim().as_bytes(), salt, &mut *out)
+        .map_err(|e| anyhow::anyhow!("Argon2id backup key derivation failed: {e}"))?;
+    Ok(out)
 }
 
-fn derive_legacy_sha256_key(secret: &str) -> [u8; 32] {
+fn derive_key(secret: &str) -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(syathir_core::derive_domain_key(
+        secret,
+        syathir_core::KeyDomain::Storage,
+    ))
+}
+
+fn derive_legacy_sha256_key(secret: &str) -> Zeroizing<[u8; 32]> {
     let mut hasher = Sha256::new();
     hasher.update(secret.as_bytes());
     let digest = hasher.finalize();
-    let mut key = [0u8; 32];
+    let mut key = Zeroizing::new([0u8; 32]);
     key.copy_from_slice(&digest);
     key
 }
@@ -26,8 +40,11 @@ pub fn encrypt_backup_bytes(plaintext: &[u8], secret: &str) -> Result<Vec<u8>> {
     if secret.trim().len() < 16 {
         bail!("Backup encryption key must be at least 16 characters");
     }
-    let key = derive_key(secret);
-    let cipher = Aes256Gcm::new_from_slice(&key)
+    let mut salt = [0u8; 16];
+    getrandom::fill(&mut salt)
+        .map_err(|e| anyhow::anyhow!("OS CSPRNG failure generating backup salt: {e}"))?;
+    let key = derive_v2_key(secret, &salt)?;
+    let cipher = Aes256Gcm::new_from_slice(&*key)
         .map_err(|_| anyhow::anyhow!("Failed to initialize AES-256-GCM cipher"))?;
 
     let mut nonce_bytes = [0u8; 12];
@@ -35,31 +52,60 @@ pub fn encrypt_backup_bytes(plaintext: &[u8], secret: &str) -> Result<Vec<u8>> {
         .map_err(|e| anyhow::anyhow!("OS CSPRNG failure generating backup nonce: {e}"))?;
     let nonce = Nonce::from(nonce_bytes);
 
+    let mut header = [0u8; BACKUP_V2_HEADER_LEN];
+    header[..5].copy_from_slice(BACKUP_V2_MAGIC);
+    header[5..21].copy_from_slice(&salt);
+    header[21..33].copy_from_slice(&nonce_bytes);
+
     let ciphertext = cipher
-        .encrypt(&nonce, plaintext)
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: plaintext,
+                aad: &header,
+            },
+        )
         .map_err(|_| anyhow::anyhow!("AES-256-GCM encryption failed"))?;
 
-    let mut out = Vec::with_capacity(BACKUP_MAGIC.len() + 12 + ciphertext.len());
-    out.extend_from_slice(BACKUP_MAGIC);
-    out.extend_from_slice(&nonce_bytes);
+    let mut out = Vec::with_capacity(BACKUP_V2_HEADER_LEN + ciphertext.len());
+    out.extend_from_slice(&header);
     out.extend_from_slice(&ciphertext);
     Ok(out)
 }
 
 pub fn decrypt_backup_bytes(payload: &[u8], secret: &str) -> Result<Vec<u8>> {
-    if payload.len() < BACKUP_MAGIC.len() + 12 + 16 || &payload[..5] != BACKUP_MAGIC {
+    if payload.len() >= BACKUP_V2_HEADER_LEN + 16 && &payload[..5] == BACKUP_V2_MAGIC {
+        let mut salt = [0u8; 16];
+        salt.copy_from_slice(&payload[5..21]);
+        let key = derive_v2_key(secret, &salt)?;
+        let cipher = Aes256Gcm::new_from_slice(&*key)
+            .map_err(|_| anyhow::anyhow!("Failed to initialize AES-256-GCM cipher"))?;
+        let nonce = Nonce::try_from(&payload[21..33])
+            .map_err(|_| anyhow::anyhow!("Invalid backup nonce"))?;
+        return cipher
+            .decrypt(
+                &nonce,
+                Payload {
+                    msg: &payload[BACKUP_V2_HEADER_LEN..],
+                    aad: &payload[..BACKUP_V2_HEADER_LEN],
+                },
+            )
+            .map_err(|_| anyhow::anyhow!("Backup decryption failed (wrong key or tampered file)"));
+    }
+
+    if payload.len() < BACKUP_LEGACY_MAGIC.len() + 12 + 16 || &payload[..5] != BACKUP_LEGACY_MAGIC {
         bail!("Invalid or corrupted Syathir backup file (bad header)");
     }
     let key = derive_key(secret);
-    let cipher = Aes256Gcm::new_from_slice(&key)
+    let cipher = Aes256Gcm::new_from_slice(&*key)
         .map_err(|_| anyhow::anyhow!("Failed to initialize AES-256-GCM cipher"))?;
-    let nonce = Nonce::try_from(&payload[5..17])
-        .map_err(|_| anyhow::anyhow!("Invalid backup nonce"))?;
+    let nonce =
+        Nonce::try_from(&payload[5..17]).map_err(|_| anyhow::anyhow!("Invalid backup nonce"))?;
     if let Ok(plain) = cipher.decrypt(&nonce, &payload[17..]) {
         return Ok(plain);
     }
     let legacy_key = derive_legacy_sha256_key(secret);
-    let legacy_cipher = Aes256Gcm::new_from_slice(&legacy_key)
+    let legacy_cipher = Aes256Gcm::new_from_slice(&*legacy_key)
         .map_err(|_| anyhow::anyhow!("Failed to initialize legacy AES-256-GCM cipher"))?;
     legacy_cipher
         .decrypt(&nonce, &payload[17..])
@@ -114,9 +160,16 @@ fn resolve_database_url(project_root: &Path, explicit: Option<&str>) -> Result<S
     bail!("No DATABASE_URL found. Pass --database-url or set DATABASE_URL in .env")
 }
 
-fn capture_database_dump(project_root: &Path, database_url: &str) -> Result<(Vec<u8>, &'static str)> {
+fn capture_database_dump(
+    project_root: &Path,
+    database_url: &str,
+) -> Result<(Vec<u8>, &'static str)> {
     if let Some(rest) = database_url.strip_prefix("sqlite:") {
-        let raw_path = rest.split('?').next().unwrap_or(rest).trim_start_matches("//");
+        let raw_path = rest
+            .split('?')
+            .next()
+            .unwrap_or(rest)
+            .trim_start_matches("//");
         if raw_path == ":memory:" || raw_path.is_empty() {
             bail!("Cannot back up an in-memory SQLite database");
         }
@@ -127,7 +180,9 @@ fn capture_database_dump(project_root: &Path, database_url: &str) -> Result<(Vec
         };
         let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
         let has_wal = wal_path.exists()
-            && fs::metadata(&wal_path).map(|m| m.len() > 0).unwrap_or(false);
+            && fs::metadata(&wal_path)
+                .map(|m| m.len() > 0)
+                .unwrap_or(false);
 
         let mut rand_bytes = [0u8; 16];
         getrandom::fill(&mut rand_bytes)
@@ -148,7 +203,10 @@ fn capture_database_dump(project_root: &Path, database_url: &str) -> Result<(Vec
         let cmd_res = Command::new("sqlite3")
             .arg("--")
             .arg(&db_path)
-            .arg(format!(".backup '{}'", snapshot.display().to_string().replace('\'', "''")))
+            .arg(format!(
+                ".backup '{}'",
+                snapshot.display().to_string().replace('\'', "''")
+            ))
             .output();
         if let Ok(out) = cmd_res {
             if out.status.success() && snapshot.exists() {
@@ -173,8 +231,9 @@ fn capture_database_dump(project_root: &Path, database_url: &str) -> Result<(Vec
         let (sanitized_url, extracted_pw) = strip_pg_url_password(database_url);
         let mut cmd = Command::new("pg_dump");
         cmd.arg("--no-owner").arg("--no-acl").arg(&sanitized_url);
-        if let Some(pw) = extracted_pw {
-            cmd.env("PGPASSWORD", pw);
+        if let Some(mut pw) = extracted_pw {
+            cmd.env("PGPASSWORD", &pw);
+            pw.zeroize();
         }
         let output = cmd
             .output()
@@ -201,8 +260,9 @@ fn capture_database_dump(project_root: &Path, database_url: &str) -> Result<(Vec
         if let Some(u) = parsed.user {
             cmd.arg("-u").arg(u);
         }
-        if let Some(p) = parsed.password {
-            cmd.env("MYSQL_PWD", p);
+        if let Some(mut p) = parsed.password {
+            cmd.env("MYSQL_PWD", &p);
+            p.zeroize();
         }
         if parsed.database.starts_with('-') {
             bail!("Invalid MySQL database name starting with '-'");
@@ -233,7 +293,11 @@ fn parse_mysql_url(rest: &str) -> Result<MysqlConnectionParams> {
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     let tail = &rest[authority_end..];
-    let db_path = tail.split(['?', '#']).next().unwrap_or("").trim_start_matches('/');
+    let db_path = tail
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('/');
     if db_path.is_empty() {
         bail!("Missing database name in MySQL DATABASE_URL");
     }
@@ -249,11 +313,35 @@ fn parse_mysql_url(rest: &str) -> Result<MysqlConnectionParams> {
         },
         None => (None, None),
     };
-    let (host, port) = if let Some((h, p)) = hostport.rsplit_once(':') {
-        (h.to_string(), p.parse::<u16>().unwrap_or(3306))
+    let (host, port) = if let Some(after_open) = hostport.strip_prefix('[') {
+        let Some(close_idx) = after_open.find(']') else {
+            bail!("Invalid IPv6 host in MySQL DATABASE_URL");
+        };
+        let ipv6_host = &after_open[..close_idx];
+        let remainder = &after_open[close_idx + 1..];
+        let port = if let Some(p_str) = remainder.strip_prefix(':') {
+            p_str
+                .parse::<u16>()
+                .with_context(|| format!("Invalid port in MySQL DATABASE_URL: `{p_str}`"))?
+        } else if remainder.is_empty() {
+            3306
+        } else {
+            bail!("Invalid host/port in MySQL DATABASE_URL: `{hostport}`");
+        };
+        (ipv6_host.to_string(), port)
+    } else if let Some((h, p)) = hostport.rsplit_once(':') {
+        (
+            if h.is_empty() { "127.0.0.1" } else { h }.to_string(),
+            p.parse::<u16>().unwrap_or(3306),
+        )
     } else {
         (
-            if hostport.is_empty() { "127.0.0.1" } else { hostport }.to_string(),
+            if hostport.is_empty() {
+                "127.0.0.1"
+            } else {
+                hostport
+            }
+            .to_string(),
             3306,
         )
     };
@@ -342,7 +430,10 @@ fn strip_pg_url_password(url: &str) -> (String, Option<String>) {
         tail.to_string()
     };
 
-    (format!("{scheme}://{clean_authority}{clean_tail}"), extracted_pw)
+    (
+        format!("{scheme}://{clean_authority}{clean_tail}"),
+        extracted_pw,
+    )
 }
 
 pub fn enforce_retention(dir: &Path, keep: usize) -> Result<usize> {
@@ -352,14 +443,22 @@ pub fn enforce_retention(dir: &Path, keep: usize) -> Result<usize> {
     let mut files: Vec<PathBuf> = fs::read_dir(dir)?
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("enc"))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("backup_") && n.ends_with(".enc"))
+        })
         .collect();
     files.sort();
     let mut removed = 0;
     while files.len() > keep {
         let oldest = files.remove(0);
-        if fs::remove_file(&oldest).is_ok() {
-            removed += 1;
+        match fs::remove_file(&oldest) {
+            Ok(()) => removed += 1,
+            Err(e) => eprintln!(
+                "warning: failed to remove old backup {}: {e}",
+                oldest.display()
+            ),
         }
     }
     Ok(removed)
@@ -380,7 +479,7 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+        file.set_permissions(fs::Permissions::from_mode(0o600))
             .with_context(|| format!("Failed to enforce 0600 permissions on {}", path.display()))?;
     }
     file.write_all(bytes)
@@ -395,10 +494,12 @@ pub fn run_backup(
     key: Option<&str>,
     database_url: Option<&str>,
 ) -> Result<PathBuf> {
-    let secret = resolve_key(project_root, key)?;
+    let secret = Zeroizing::new(resolve_key(project_root, key)?);
     let db_url = resolve_database_url(project_root, database_url)?;
-    let (dump_bytes, ext) = capture_database_dump(project_root, &db_url)?;
-    let encrypted = encrypt_backup_bytes(&dump_bytes, &secret)?;
+    let (mut dump_bytes, ext) = capture_database_dump(project_root, &db_url)?;
+    let enc_res = encrypt_backup_bytes(&dump_bytes, &secret);
+    dump_bytes.zeroize();
+    let encrypted = enc_res?;
 
     let target_dir = if output_dir.is_absolute() {
         output_dir.to_path_buf()
@@ -427,7 +528,7 @@ pub fn run_restore(
     output_path: &Path,
     key: Option<&str>,
 ) -> Result<PathBuf> {
-    let secret = resolve_key(project_root, key)?;
+    let secret = Zeroizing::new(resolve_key(project_root, key)?);
     let src = if backup_file.is_absolute() {
         backup_file.to_path_buf()
     } else {
@@ -438,17 +539,20 @@ pub fn run_restore(
     } else {
         project_root.join(output_path)
     };
-    let encrypted = fs::read(&src)
-        .with_context(|| format!("Failed to read backup file {}", src.display()))?;
-    let decrypted = decrypt_backup_bytes(&encrypted, &secret)?;
+    let encrypted =
+        fs::read(&src).with_context(|| format!("Failed to read backup file {}", src.display()))?;
+    let mut decrypted = decrypt_backup_bytes(&encrypted, &secret)?;
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
-    write_private_file(&dest, &decrypted)?;
+    let dec_len = decrypted.len();
+    let write_res = write_private_file(&dest, &decrypted);
+    decrypted.zeroize();
+    write_res?;
     println!(
         "✓ Restored decrypted backup to {} ({} bytes)",
         dest.display(),
-        decrypted.len()
+        dec_len
     );
     Ok(dest)
 }
@@ -465,37 +569,144 @@ mod tests {
         let secret = "test-backup-secret-key-at-least-32-bytes";
         let db_url = format!("sqlite:{}", db_file.display());
 
-        let b1 = run_backup(dir.path(), Path::new("backups"), 2, Some(secret), Some(&db_url)).unwrap();
+        let b1 = run_backup(
+            dir.path(),
+            Path::new("backups"),
+            2,
+            Some(secret),
+            Some(&db_url),
+        )
+        .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
-        let _b2 = run_backup(dir.path(), Path::new("backups"), 2, Some(secret), Some(&db_url)).unwrap();
+        let _b2 = run_backup(
+            dir.path(),
+            Path::new("backups"),
+            2,
+            Some(secret),
+            Some(&db_url),
+        )
+        .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
-        let b3 = run_backup(dir.path(), Path::new("backups"), 2, Some(secret), Some(&db_url)).unwrap();
+        let b3 = run_backup(
+            dir.path(),
+            Path::new("backups"),
+            2,
+            Some(secret),
+            Some(&db_url),
+        )
+        .unwrap();
 
         assert!(!b1.exists());
         assert!(b3.exists());
 
         let restored = dir.path().join("restored.sqlite");
         run_restore(dir.path(), &b3, &restored, Some(secret)).unwrap();
-        assert_eq!(fs::read(&restored).unwrap(), b"SQLite format 3\0test-payload-data");
+        assert_eq!(
+            fs::read(&restored).unwrap(),
+            b"SQLite format 3\0test-payload-data"
+        );
 
-        assert!(run_restore(dir.path(), &b3, &restored, Some("wrong-secret-key-1234567890")).is_err());
+        assert!(run_restore(
+            dir.path(),
+            &b3,
+            &restored,
+            Some("wrong-secret-key-1234567890")
+        )
+        .is_err());
     }
 
     #[test]
-    fn backup_decrypt_supports_hkdf_and_legacy_sha256_fallback() {
+    fn backup_decrypt_supports_v2_argon2_aad_and_legacy_sybk1_fallback() {
         let secret = "test-backup-secret-key-at-least-32-bytes";
         let plain = b"important-pg-dump-sql";
-        let hkdf_ct = encrypt_backup_bytes(plain, secret).unwrap();
-        assert_eq!(decrypt_backup_bytes(&hkdf_ct, secret).unwrap(), plain);
+        let v2_ct = encrypt_backup_bytes(plain, secret).unwrap();
+        assert_eq!(&v2_ct[..5], BACKUP_V2_MAGIC);
+        assert_eq!(decrypt_backup_bytes(&v2_ct, secret).unwrap(), plain);
 
+        // Tampering with header salt or nonce must fail authentication.
+        let mut tampered_salt = v2_ct.clone();
+        tampered_salt[5] ^= 0x01;
+        assert!(decrypt_backup_bytes(&tampered_salt, secret).is_err());
+        let mut tampered_nonce = v2_ct.clone();
+        tampered_nonce[21] ^= 0x01;
+        assert!(decrypt_backup_bytes(&tampered_nonce, secret).is_err());
+
+        // Legacy SYBK1 with HKDF storage domain key
+        let hkdf_key = derive_key(secret);
+        let hkdf_cipher = Aes256Gcm::new_from_slice(&*hkdf_key).unwrap();
+        let nonce_bytes = [7u8; 12];
+        let hkdf_body = hkdf_cipher
+            .encrypt(
+                &Nonce::try_from(nonce_bytes.as_slice()).unwrap(),
+                plain.as_ref(),
+            )
+            .unwrap();
+        let mut hkdf_payload = Vec::new();
+        hkdf_payload.extend_from_slice(BACKUP_LEGACY_MAGIC);
+        hkdf_payload.extend_from_slice(&nonce_bytes);
+        hkdf_payload.extend_from_slice(&hkdf_body);
+        assert_eq!(decrypt_backup_bytes(&hkdf_payload, secret).unwrap(), plain);
+
+        // Legacy SYBK1 with raw SHA-256 key
         let legacy_key = derive_legacy_sha256_key(secret);
-        let cipher = Aes256Gcm::new_from_slice(&legacy_key).unwrap();
+        let cipher = Aes256Gcm::new_from_slice(&*legacy_key).unwrap();
         let nonce_bytes = [9u8; 12];
-        let legacy_body = cipher.encrypt(&Nonce::try_from(nonce_bytes.as_slice()).unwrap(), plain.as_ref()).unwrap();
+        let legacy_body = cipher
+            .encrypt(
+                &Nonce::try_from(nonce_bytes.as_slice()).unwrap(),
+                plain.as_ref(),
+            )
+            .unwrap();
         let mut legacy_payload = Vec::new();
-        legacy_payload.extend_from_slice(BACKUP_MAGIC);
+        legacy_payload.extend_from_slice(BACKUP_LEGACY_MAGIC);
         legacy_payload.extend_from_slice(&nonce_bytes);
         legacy_payload.extend_from_slice(&legacy_body);
-        assert_eq!(decrypt_backup_bytes(&legacy_payload, secret).unwrap(), plain);
+        assert_eq!(
+            decrypt_backup_bytes(&legacy_payload, secret).unwrap(),
+            plain
+        );
+    }
+
+    #[test]
+    fn parse_mysql_url_handles_ipv6_hosts_and_ports() {
+        let p1 = parse_mysql_url("root:secret@[::1]/app_db").unwrap();
+        assert_eq!(p1.host, "::1");
+        assert_eq!(p1.port, 3306);
+        assert_eq!(p1.user.as_deref(), Some("root"));
+        assert_eq!(p1.password.as_deref(), Some("secret"));
+        assert_eq!(p1.database, "app_db");
+
+        let p2 = parse_mysql_url("admin@[::1]:3307/prod_db?ssl=true").unwrap();
+        assert_eq!(p2.host, "::1");
+        assert_eq!(p2.port, 3307);
+        assert_eq!(p2.user.as_deref(), Some("admin"));
+        assert_eq!(p2.password, None);
+        assert_eq!(p2.database, "prod_db");
+    }
+
+    #[test]
+    fn enforce_retention_only_prunes_backup_prefixed_enc_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let keep_other = dir.path().join("custom_archive.enc");
+        fs::write(&keep_other, b"do-not-delete").unwrap();
+        fs::write(dir.path().join("backup_20260101_000001_000.sql.enc"), b"1").unwrap();
+        fs::write(dir.path().join("backup_20260101_000002_000.sql.enc"), b"2").unwrap();
+        fs::write(dir.path().join("backup_20260101_000003_000.sql.enc"), b"3").unwrap();
+
+        let removed = enforce_retention(dir.path(), 1).unwrap();
+        assert_eq!(removed, 2);
+        assert!(keep_other.exists());
+        assert!(!dir
+            .path()
+            .join("backup_20260101_000001_000.sql.enc")
+            .exists());
+        assert!(!dir
+            .path()
+            .join("backup_20260101_000002_000.sql.enc")
+            .exists());
+        assert!(dir
+            .path()
+            .join("backup_20260101_000003_000.sql.enc")
+            .exists());
     }
 }

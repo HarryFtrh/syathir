@@ -9,7 +9,6 @@ use syathir_core::scope::IsolationScopes;
 pub struct ServiceMeshScope;
 
 impl ServiceMeshScope {
-
     pub async fn inject<M: ScopeMarker>(
         mut req: Request,
         next: Next,
@@ -45,14 +44,12 @@ impl ServiceMeshScope {
 
 #[derive(Clone, Debug, Default)]
 pub struct TrustedScopeHeaders {
-
     pub mappings: Vec<(String, String)>,
 
     pub trusted_proxies: Option<Vec<String>>,
 }
 
 impl TrustedScopeHeaders {
-
     pub fn new() -> Self {
         Self::default()
     }

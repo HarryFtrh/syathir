@@ -7,7 +7,6 @@ pub const HEADER_CACHE_STATUS: &str = "cache-status";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheStatus {
-
     pub cache_name: String,
 
     pub hit: bool,
@@ -26,7 +25,6 @@ pub struct CacheStatus {
 }
 
 impl CacheStatus {
-
     pub fn hit(cache_name: impl Into<String>) -> Self {
         Self {
             cache_name: cache_name.into(),
@@ -110,7 +108,6 @@ impl fmt::Display for CacheStatus {
 }
 
 pub trait WithCacheStatus {
-
     fn with_cache_status(self, cs: CacheStatus) -> Self;
 }
 

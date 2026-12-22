@@ -1,6 +1,6 @@
+use crate::driver::DatabaseConnection;
 use crate::seeder::Seeder;
 use async_trait::async_trait;
-use crate::driver::DatabaseConnection;
 use syathir_core::Result;
 
 #[derive(Default)]
@@ -9,7 +9,6 @@ pub struct DatabaseSeeder {
 }
 
 impl DatabaseSeeder {
-
     pub fn new() -> Self {
         Self::default()
     }

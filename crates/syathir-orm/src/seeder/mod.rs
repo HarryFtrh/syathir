@@ -8,13 +8,12 @@ pub use faker::Faker;
 pub use fixtures::{FixtureLoader, FixtureReport, FixtureTable};
 pub use registry::DatabaseSeeder;
 
-use async_trait::async_trait;
 use crate::driver::DatabaseConnection;
+use async_trait::async_trait;
 use syathir_core::Result;
 
 #[async_trait]
 pub trait Seeder: Send + Sync + 'static {
-
     async fn run(&self, db: &DatabaseConnection) -> Result<()>;
 
     fn seeder_name(&self) -> &'static str {

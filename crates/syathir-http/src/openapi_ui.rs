@@ -73,7 +73,6 @@ pub struct OpenApiOperation {
 }
 
 impl OpenApiOperation {
-
     pub fn new(summary: impl Into<String>) -> Self {
         Self {
             summary: summary.into(),
@@ -248,10 +247,13 @@ pub struct OpenApiBuilder {
     paths: BTreeMap<String, Map<String, Value>>,
     schemas: BTreeMap<String, Value>,
     security_schemes: BTreeMap<String, Value>,
+    scalar_integrity: Option<String>,
+    swagger_css_integrity: Option<String>,
+    swagger_bundle_integrity: Option<String>,
+    swagger_preset_integrity: Option<String>,
 }
 
 impl OpenApiBuilder {
-
     pub fn new(title: impl Into<String>, version: impl Into<String>) -> Self {
         Self {
             title: title.into(),
@@ -261,7 +263,28 @@ impl OpenApiBuilder {
             paths: BTreeMap::new(),
             schemas: BTreeMap::new(),
             security_schemes: BTreeMap::new(),
+            scalar_integrity: None,
+            swagger_css_integrity: None,
+            swagger_bundle_integrity: None,
+            swagger_preset_integrity: None,
         }
+    }
+
+    pub fn scalar_integrity(mut self, integrity: impl Into<String>) -> Self {
+        self.scalar_integrity = Some(integrity.into());
+        self
+    }
+
+    pub fn swagger_integrity(
+        mut self,
+        css_integrity: impl Into<String>,
+        bundle_integrity: impl Into<String>,
+        preset_integrity: impl Into<String>,
+    ) -> Self {
+        self.swagger_css_integrity = Some(css_integrity.into());
+        self.swagger_bundle_integrity = Some(bundle_integrity.into());
+        self.swagger_preset_integrity = Some(preset_integrity.into());
+        self
     }
 
     pub fn description(mut self, description: impl Into<String>) -> Self {
@@ -454,8 +477,40 @@ impl OpenApiBuilder {
 
     pub fn into_router(self, docs_path: &str, spec_path: &str) -> Router {
         let spec_json = self.to_json_string();
-        let scalar_html = render_scalar_html(spec_path, &self.title);
-        let swagger_html = render_swagger_html(spec_path, &self.title);
+        let scalar_src = syathir_core::env_or("OPENAPI_SCALAR_ASSET_URL", DEFAULT_SCALAR_ASSET_URL);
+        let scalar_sri = self
+            .scalar_integrity
+            .or_else(|| env_optional("OPENAPI_SCALAR_INTEGRITY"));
+        let scalar_html = render_scalar_html_with_asset_and_integrity(
+            spec_path,
+            &self.title,
+            &scalar_src,
+            scalar_sri.as_deref(),
+        );
+        let css_url = syathir_core::env_or("OPENAPI_SWAGGER_CSS_URL", DEFAULT_SWAGGER_CSS_URL);
+        let bundle_url =
+            syathir_core::env_or("OPENAPI_SWAGGER_BUNDLE_URL", DEFAULT_SWAGGER_BUNDLE_URL);
+        let preset_url =
+            syathir_core::env_or("OPENAPI_SWAGGER_PRESET_URL", DEFAULT_SWAGGER_PRESET_URL);
+        let css_sri = self
+            .swagger_css_integrity
+            .or_else(|| env_optional("OPENAPI_SWAGGER_CSS_INTEGRITY"));
+        let bundle_sri = self
+            .swagger_bundle_integrity
+            .or_else(|| env_optional("OPENAPI_SWAGGER_BUNDLE_INTEGRITY"));
+        let preset_sri = self
+            .swagger_preset_integrity
+            .or_else(|| env_optional("OPENAPI_SWAGGER_PRESET_INTEGRITY"));
+        let swagger_html = render_swagger_html_with_assets_and_integrity(
+            spec_path,
+            &self.title,
+            &css_url,
+            &bundle_url,
+            &preset_url,
+            css_sri.as_deref(),
+            bundle_sri.as_deref(),
+            preset_sri.as_deref(),
+        );
         let swagger_path = format!("{}/swagger", docs_path.trim_end_matches('/'));
 
         Router::new()
@@ -508,17 +563,38 @@ fn normalize_openapi_path(path: &str) -> String {
         .join("/")
 }
 
-pub const DEFAULT_SCALAR_ASSET_URL: &str = "https://cdn.jsdelivr.net/npm/@scalar/api-reference";
+pub const DEFAULT_SCALAR_ASSET_URL: &str =
+    "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.25.0";
 pub const DEFAULT_SWAGGER_CSS_URL: &str =
-    "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css";
+    "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.18.2/swagger-ui.css";
 pub const DEFAULT_SWAGGER_BUNDLE_URL: &str =
-    "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js";
+    "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.18.2/swagger-ui-bundle.js";
 pub const DEFAULT_SWAGGER_PRESET_URL: &str =
-    "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-standalone-preset.js";
+    "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.18.2/swagger-ui-standalone-preset.js";
+
+fn env_optional(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn format_integrity_attr(integrity: Option<&str>) -> String {
+    match integrity.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(hash) => format!(r#" integrity="{}""#, crate::security::escape_html(hash)),
+        None => String::new(),
+    }
+}
 
 pub fn render_scalar_html(spec_url_or_json: &str, title: &str) -> String {
     let script_src = syathir_core::env_or("OPENAPI_SCALAR_ASSET_URL", DEFAULT_SCALAR_ASSET_URL);
-    render_scalar_html_with_asset(spec_url_or_json, title, &script_src)
+    let integrity = env_optional("OPENAPI_SCALAR_INTEGRITY");
+    render_scalar_html_with_asset_and_integrity(
+        spec_url_or_json,
+        title,
+        &script_src,
+        integrity.as_deref(),
+    )
 }
 
 pub fn render_scalar_html_with_asset(
@@ -526,23 +602,51 @@ pub fn render_scalar_html_with_asset(
     title: &str,
     script_src: &str,
 ) -> String {
+    render_scalar_html_with_asset_and_integrity(spec_url_or_json, title, script_src, None)
+}
+
+pub fn render_scalar_html_with_asset_and_integrity(
+    spec_url_or_json: &str,
+    title: &str,
+    script_src: &str,
+    integrity: Option<&str>,
+) -> String {
     let data_attr = if serde_json::from_str::<Value>(spec_url_or_json).is_ok() {
-        format!(r#"data-spec='{}'"#, crate::security::escape_html(spec_url_or_json))
+        format!(
+            r#"data-spec='{}'"#,
+            crate::security::escape_html(spec_url_or_json)
+        )
     } else {
-        format!(r#"data-url="{}""#, crate::security::escape_html(spec_url_or_json))
+        format!(
+            r#"data-url="{}""#,
+            crate::security::escape_html(spec_url_or_json)
+        )
     };
 
     include_str!("assets/scalar.html")
         .replace("{{TITLE}}", &crate::security::escape_html(title))
         .replace("{{DATA_ATTR}}", &data_attr)
         .replace("{{SCRIPT_SRC}}", &crate::security::escape_html(script_src))
+        .replace("{{INTEGRITY_ATTR}}", &format_integrity_attr(integrity))
 }
 
 pub fn render_swagger_html(spec_url_or_json: &str, title: &str) -> String {
     let css_url = syathir_core::env_or("OPENAPI_SWAGGER_CSS_URL", DEFAULT_SWAGGER_CSS_URL);
     let bundle_url = syathir_core::env_or("OPENAPI_SWAGGER_BUNDLE_URL", DEFAULT_SWAGGER_BUNDLE_URL);
     let preset_url = syathir_core::env_or("OPENAPI_SWAGGER_PRESET_URL", DEFAULT_SWAGGER_PRESET_URL);
-    render_swagger_html_with_assets(spec_url_or_json, title, &css_url, &bundle_url, &preset_url)
+    let css_sri = env_optional("OPENAPI_SWAGGER_CSS_INTEGRITY");
+    let bundle_sri = env_optional("OPENAPI_SWAGGER_BUNDLE_INTEGRITY");
+    let preset_sri = env_optional("OPENAPI_SWAGGER_PRESET_INTEGRITY");
+    render_swagger_html_with_assets_and_integrity(
+        spec_url_or_json,
+        title,
+        &css_url,
+        &bundle_url,
+        &preset_url,
+        css_sri.as_deref(),
+        bundle_sri.as_deref(),
+        preset_sri.as_deref(),
+    )
 }
 
 pub fn render_swagger_html_with_assets(
@@ -551,6 +655,29 @@ pub fn render_swagger_html_with_assets(
     css_url: &str,
     bundle_url: &str,
     preset_url: &str,
+) -> String {
+    render_swagger_html_with_assets_and_integrity(
+        spec_url_or_json,
+        title,
+        css_url,
+        bundle_url,
+        preset_url,
+        None,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_swagger_html_with_assets_and_integrity(
+    spec_url_or_json: &str,
+    title: &str,
+    css_url: &str,
+    bundle_url: &str,
+    preset_url: &str,
+    css_integrity: Option<&str>,
+    bundle_integrity: Option<&str>,
+    preset_integrity: Option<&str>,
 ) -> String {
     let url_config = if serde_json::from_str::<Value>(spec_url_or_json).is_ok() {
         format!("spec: {},", spec_url_or_json.replace("</", "<\\/"))
@@ -568,8 +695,20 @@ pub fn render_swagger_html_with_assets(
         .replace("{{TITLE}}", &crate::security::escape_html(title))
         .replace("{{URL_CONFIG}}", &url_config)
         .replace("{{CSS_URL}}", &crate::security::escape_html(css_url))
+        .replace(
+            "{{CSS_INTEGRITY_ATTR}}",
+            &format_integrity_attr(css_integrity),
+        )
         .replace("{{BUNDLE_URL}}", &crate::security::escape_html(bundle_url))
+        .replace(
+            "{{BUNDLE_INTEGRITY_ATTR}}",
+            &format_integrity_attr(bundle_integrity),
+        )
         .replace("{{PRESET_URL}}", &crate::security::escape_html(preset_url))
+        .replace(
+            "{{PRESET_INTEGRITY_ATTR}}",
+            &format_integrity_attr(preset_integrity),
+        )
 }
 
 #[cfg(test)]
@@ -662,7 +801,8 @@ mod tests {
 
     #[test]
     fn test_openapi_ui_custom_airgapped_assets() {
-        let scalar = render_scalar_html_with_asset("/openapi.json", "Internal API", "/assets/scalar.js");
+        let scalar =
+            render_scalar_html_with_asset("/openapi.json", "Internal API", "/assets/scalar.js");
         assert!(scalar.contains(r#"src="/assets/scalar.js""#));
 
         let swagger = render_swagger_html_with_assets(
@@ -675,5 +815,93 @@ mod tests {
         assert!(swagger.contains(r#"href="/assets/swagger-ui.css""#));
         assert!(swagger.contains(r#"src="/assets/swagger-bundle.js""#));
         assert!(swagger.contains(r#"src="/assets/swagger-preset.js""#));
+        assert!(scalar.contains(r#"crossorigin="anonymous""#));
+        assert!(scalar.contains(r#"referrerpolicy="no-referrer""#));
+        assert_eq!(swagger.matches(r#"crossorigin="anonymous""#).count(), 3);
+        assert_eq!(
+            swagger.matches(r#"referrerpolicy="no-referrer""#).count(),
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn test_openapi_ui_configurable_sri_integrity() {
+        use tower::ServiceExt;
+
+        let scalar_plain =
+            render_scalar_html_with_asset_and_integrity("/openapi.json", "API", "/s.js", None);
+        assert!(!scalar_plain.contains("integrity="));
+
+        let scalar_sri = render_scalar_html_with_asset_and_integrity(
+            "/openapi.json",
+            "API",
+            "/s.js",
+            Some("sha384-TESTSCALAR"),
+        );
+        assert!(scalar_sri.contains(r#"integrity="sha384-TESTSCALAR""#));
+
+        let swagger_plain = render_swagger_html_with_assets_and_integrity(
+            "/openapi.json",
+            "API",
+            "/a.css",
+            "/b.js",
+            "/c.js",
+            Some("  "),
+            None,
+            None,
+        );
+        assert!(!swagger_plain.contains("integrity="));
+
+        let swagger_escaped = render_swagger_html_with_assets_and_integrity(
+            "/openapi.json",
+            "API",
+            "/a.css",
+            "/b.js",
+            "/c.js",
+            Some("sha384-CSS"),
+            Some("sha384-BUNDLE\"onclick=\"x"),
+            Some("sha384-PRESET"),
+        );
+        assert!(swagger_escaped.contains(r#"integrity="sha384-CSS""#));
+        assert!(swagger_escaped.contains(r#"integrity="sha384-BUNDLE&quot;onclick=&quot;x""#));
+        assert!(swagger_escaped.contains(r#"integrity="sha384-PRESET""#));
+
+        let app = OpenApiBuilder::new("SRI API", "1.0.0")
+            .scalar_integrity("sha384-BUILDERSCALAR")
+            .swagger_integrity("sha384-BCSS", "sha384-BBUNDLE", "sha384-BPRESET")
+            .into_router("/docs", "/openapi.json");
+
+        let docs_res = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/docs")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let docs_body = axum::body::to_bytes(docs_res.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let docs_html = std::str::from_utf8(&docs_body).unwrap();
+        assert!(docs_html.contains(r#"integrity="sha384-BUILDERSCALAR""#));
+
+        let swagger_res = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/docs/swagger")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let swagger_body = axum::body::to_bytes(swagger_res.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let swagger_html = std::str::from_utf8(&swagger_body).unwrap();
+        assert!(swagger_html.contains(r#"integrity="sha384-BCSS""#));
+        assert!(swagger_html.contains(r#"integrity="sha384-BBUNDLE""#));
+        assert!(swagger_html.contains(r#"integrity="sha384-BPRESET""#));
     }
 }

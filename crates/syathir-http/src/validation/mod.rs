@@ -1,16 +1,12 @@
-#[cfg(feature = "http")]
 mod form_request;
 pub mod password;
-#[cfg(feature = "http")]
 pub use form_request::{FormReq, FormRequest, FormRequestRejection};
 pub use password::Password;
 pub use regex::Regex;
 pub use validator;
 pub use validator::{Validate, ValidationError, ValidationErrors};
 
-#[cfg(feature = "http")]
 mod extractors;
-#[cfg(feature = "http")]
 pub use extractors::{
     PathId, Validated, ValidatedForm, ValidatedJson, ValidatedPath, ValidatedQuery,
 };
@@ -98,7 +94,9 @@ pub fn validate_positive_id(value: i64) -> std::result::Result<(), ValidationErr
         Ok(())
     } else {
         let mut err = ValidationError::new("positive_id");
-        err.message = Some(std::borrow::Cow::Borrowed("must be a positive integer (>= 1)"));
+        err.message = Some(std::borrow::Cow::Borrowed(
+            "must be a positive integer (>= 1)",
+        ));
         Err(err)
     }
 }
@@ -259,7 +257,10 @@ impl ValidationBag {
         }
         let mut map = Map::new();
         for (field, msgs) in self.errors {
-            map.insert(field, Value::Array(msgs.into_iter().map(Value::String).collect()));
+            map.insert(
+                field,
+                Value::Array(msgs.into_iter().map(Value::String).collect()),
+            );
         }
         Err(ValidationRejection {
             message: "The given data was invalid.".into(),

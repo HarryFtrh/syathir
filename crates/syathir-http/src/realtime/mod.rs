@@ -12,7 +12,9 @@ pub use protocol::{
     realtime_ws_upgrade, serve_realtime_axum_ws, serve_realtime_ws_stream, RealtimeCommand,
     RealtimeServerFrame, RealtimeSession,
 };
-pub use sse::{sse, sse_with_replay, LastEventId, SseEvent, SseReplayBuffer, SseStream, HEADER_LAST_EVENT_ID};
+pub use sse::{
+    sse, sse_with_replay, LastEventId, SseEvent, SseReplayBuffer, SseStream, HEADER_LAST_EVENT_ID,
+};
 pub use ws::{
     compute_accept_key, decode_client_frame, decode_frame, encode_frame, read_frame,
     validate_handshake, validate_handshake_with_origins, validate_origin_with_allowlist,

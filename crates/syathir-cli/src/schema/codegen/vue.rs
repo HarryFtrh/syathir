@@ -4,7 +4,9 @@ use super::super::ir::{Enum, Field, Model, ResolvedType};
 use super::super::stubs::StubManager;
 use super::rust::to_snake;
 use super::sql::to_snake_plural;
-use super::{field_to_ts_type, resolve_pk_name, to_title};
+use super::{
+    field_to_ts_type, is_editable_field, is_sensitive_secret_field, resolve_pk_name, to_title,
+};
 
 fn resolve_vue_pk_name(model: &Model) -> String {
     resolve_pk_name(model)
@@ -48,14 +50,11 @@ pub fn generate_ts_types(model: &Model, enums: &[Enum], manager: &StubManager) -
     for f in &model.fields {
         let ts_type = field_to_ts_type(f, true);
         let opt_mark = if f.optional { "?" } else { "" };
-        model_fields.push(format!("  {}{}: {};", f.name, opt_mark, ts_type));
+        if !is_sensitive_secret_field(&f.name) {
+            model_fields.push(format!("  {}{}: {};", f.name, opt_mark, ts_type));
+        }
 
-        if !f.is_primary
-            && f.name != "created_at"
-            && f.name != "updated_at"
-            && f.name != "deleted_at"
-            && f.scope.is_none()
-        {
+        if is_editable_field(f) {
             create_fields.push(format!("  {}{}: {};", f.name, opt_mark, ts_type));
             update_fields.push(format!("  {}?: {};", f.name, ts_type));
         }
@@ -87,7 +86,9 @@ pub fn generate_vue_index(model: &Model, manager: &StubManager) -> String {
     let display_fields: Vec<&Field> = model
         .fields
         .iter()
-        .filter(|f| f.name != "deleted_at")
+        .filter(|f| {
+            f.name != "deleted_at" && f.scope.is_none() && !is_sensitive_secret_field(&f.name)
+        })
         .take(6)
         .collect();
 
@@ -144,6 +145,9 @@ pub fn generate_vue_show(model: &Model, manager: &StubManager) -> String {
 
     let mut rows = Vec::new();
     for f in &model.fields {
+        if f.name == "deleted_at" || f.scope.is_some() || is_sensitive_secret_field(&f.name) {
+            continue;
+        }
         let label = to_title(&f.name);
         let cell = match &f.field_type {
             ResolvedType::Boolean => {
@@ -191,13 +195,7 @@ pub fn generate_vue_form(model: &Model, enums: &[Enum], manager: &StubManager) -
     let form_fields: Vec<&Field> = model
         .fields
         .iter()
-        .filter(|f| {
-            !f.is_primary
-                && f.name != "created_at"
-                && f.name != "updated_at"
-                && f.name != "deleted_at"
-                && f.scope.is_none()
-        })
+        .filter(|f| is_editable_field(f))
         .collect();
 
     let mut form_init_fields = Vec::new();
@@ -298,7 +296,10 @@ pub fn generate_vue_form(model: &Model, enums: &[Enum], manager: &StubManager) -
             | ResolvedType::Decimal(_)
             | ResolvedType::Double
             | ResolvedType::Id => {
-                let step = if matches!(f.field_type, ResolvedType::Decimal(_) | ResolvedType::Double) {
+                let step = if matches!(
+                    f.field_type,
+                    ResolvedType::Decimal(_) | ResolvedType::Double
+                ) {
                     "step=\"0.01\""
                 } else {
                     ""

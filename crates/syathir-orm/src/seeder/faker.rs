@@ -17,81 +17,193 @@ impl FakerLocale {
 }
 
 const FIRST_NAMES_EN: &[&str] = &[
-    "John", "Jane", "Michael", "Sarah", "David", "Emily", "James", "Jessica",
-    "Daniel", "Amanda", "Alex", "Lucas", "Sophia", "Liam", "Emma",
-    "Noah", "Olivia", "Ethan", "Ava", "Mason", "Isabella", "Benjamin",
+    "John", "Jane", "Michael", "Sarah", "David", "Emily", "James", "Jessica", "Daniel", "Amanda",
+    "Alex", "Lucas", "Sophia", "Liam", "Emma", "Noah", "Olivia", "Ethan", "Ava", "Mason",
+    "Isabella", "Benjamin",
 ];
 
 const FIRST_NAMES_ID: &[&str] = &[
-    "Budi", "Siti", "Agus", "Dewi", "Hendra", "Rina", "Rizky", "Putri",
-    "Bayu", "Fajar", "Nadia", "Aditya", "Lestari", "Eko", "Maya", "Dimas",
+    "Budi", "Siti", "Agus", "Dewi", "Hendra", "Rina", "Rizky", "Putri", "Bayu", "Fajar", "Nadia",
+    "Aditya", "Lestari", "Eko", "Maya", "Dimas",
 ];
 
 const LAST_NAMES_EN: &[&str] = &[
-    "Smith", "Johnson", "Williams", "Brown", "Jones", "Garcia", "Miller", "Davis",
-    "Taylor", "Anderson", "Thomas", "Jackson", "White", "Harris", "Martin",
-    "Clark", "Lewis", "Robinson", "Walker", "Young", "Lee", "Kim",
+    "Smith", "Johnson", "Williams", "Brown", "Jones", "Garcia", "Miller", "Davis", "Taylor",
+    "Anderson", "Thomas", "Jackson", "White", "Harris", "Martin", "Clark", "Lewis", "Robinson",
+    "Walker", "Young", "Lee", "Kim",
 ];
 
 const LAST_NAMES_ID: &[&str] = &[
-    "Santoso", "Wijaya", "Kusuma", "Hidayat", "Saputra", "Pratama", "Setiawan",
-    "Nugroho", "Siregar", "Halim", "Gunawan", "Utama", "Rahman", "Hartono",
+    "Santoso", "Wijaya", "Kusuma", "Hidayat", "Saputra", "Pratama", "Setiawan", "Nugroho",
+    "Siregar", "Halim", "Gunawan", "Utama", "Rahman", "Hartono",
 ];
 
 const COMPANIES_EN: &[&str] = &[
-    "Acme Corp", "Nexus Dynamics", "Globex Systems", "Wayne Enterprises",
-    "Cyberdyne Systems", "Initech Solutions", "Northwind Traders", "Hooli Inc",
-    "Apex Innovations", "Vanguard Labs", "Summit Logistics", "Horizon Software",
+    "Acme Corp",
+    "Nexus Dynamics",
+    "Globex Systems",
+    "Wayne Enterprises",
+    "Cyberdyne Systems",
+    "Initech Solutions",
+    "Northwind Traders",
+    "Hooli Inc",
+    "Apex Innovations",
+    "Vanguard Labs",
+    "Summit Logistics",
+    "Horizon Software",
 ];
 
 const COMPANIES_ID: &[&str] = &[
-    "Surya Cipta", "Nusantara Digital", "Maju Bersama", "Karya Mandiri",
-    "Prima Logistik", "Cahaya Abadi", "Sentosa Jaya", "Bintang Timur",
+    "Surya Cipta",
+    "Nusantara Digital",
+    "Maju Bersama",
+    "Karya Mandiri",
+    "Prima Logistik",
+    "Cahaya Abadi",
+    "Sentosa Jaya",
+    "Bintang Timur",
 ];
 
 const JOB_TITLES: &[&str] = &[
-    "Software Engineer", "Backend Developer", "Frontend Developer", "Fullstack Engineer",
-    "Product Manager", "DevOps Engineer", "Data Analyst", "UI/UX Designer",
-    "QA Engineer", "Solutions Architect", "Engineering Manager", "CTO",
+    "Software Engineer",
+    "Backend Developer",
+    "Frontend Developer",
+    "Fullstack Engineer",
+    "Product Manager",
+    "DevOps Engineer",
+    "Data Analyst",
+    "UI/UX Designer",
+    "QA Engineer",
+    "Solutions Architect",
+    "Engineering Manager",
+    "CTO",
 ];
 
 const CITIES_EN: &[&str] = &[
-    "London", "New York", "San Francisco", "Singapore", "Tokyo",
-    "Sydney", "Berlin", "Amsterdam", "Toronto", "Austin", "Seattle", "Dublin",
+    "London",
+    "New York",
+    "San Francisco",
+    "Singapore",
+    "Tokyo",
+    "Sydney",
+    "Berlin",
+    "Amsterdam",
+    "Toronto",
+    "Austin",
+    "Seattle",
+    "Dublin",
 ];
 
 const CITIES_ID: &[&str] = &[
-    "Jakarta", "Bandung", "Surabaya", "Yogyakarta", "Medan", "Denpasar", "Semarang", "Makassar",
+    "Jakarta",
+    "Bandung",
+    "Surabaya",
+    "Yogyakarta",
+    "Medan",
+    "Denpasar",
+    "Semarang",
+    "Makassar",
 ];
 
 const COUNTRIES_EN: &[&str] = &[
-    "United States", "United Kingdom", "Singapore", "Japan", "Germany",
-    "Netherlands", "Australia", "Canada", "South Korea", "France",
+    "United States",
+    "United Kingdom",
+    "Singapore",
+    "Japan",
+    "Germany",
+    "Netherlands",
+    "Australia",
+    "Canada",
+    "South Korea",
+    "France",
 ];
 
-const COUNTRIES_ID: &[&str] = &[
-    "Indonesia", "Singapore", "Malaysia", "Japan", "Australia",
-];
+const COUNTRIES_ID: &[&str] = &["Indonesia", "Singapore", "Malaysia", "Japan", "Australia"];
 
 const STREET_PREFIXES_EN: &[&str] = &[
-    "Baker Street", "Wall Street", "Broadway", "Market Street",
-    "Sunset Boulevard", "Fifth Avenue", "High Street", "Oak Avenue",
+    "Baker Street",
+    "Wall Street",
+    "Broadway",
+    "Market Street",
+    "Sunset Boulevard",
+    "Fifth Avenue",
+    "High Street",
+    "Oak Avenue",
 ];
 
 const STREET_PREFIXES_ID: &[&str] = &[
-    "Jl. Sudirman", "Jl. Thamrin", "Jl. Gatot Subroto", "Jl. Asia Afrika",
-    "Jl. Diponegoro", "Jl. Malioboro", "Jl. Ahmad Yani",
+    "Jl. Sudirman",
+    "Jl. Thamrin",
+    "Jl. Gatot Subroto",
+    "Jl. Asia Afrika",
+    "Jl. Diponegoro",
+    "Jl. Malioboro",
+    "Jl. Ahmad Yani",
 ];
 
 const LOREM_WORDS: &[&str] = &[
-    "lorem", "ipsum", "dolor", "sit", "amet", "consectetur", "adipiscing", "elit",
-    "sed", "do", "eiusmod", "tempor", "incididunt", "ut", "labore", "et", "dolore",
-    "magna", "aliqua", "enim", "ad", "minim", "veniam", "quis", "nostrud",
-    "exercitation", "ullamco", "laboris", "nisi", "aliquip", "ex", "ea", "commodo",
-    "consequat", "duis", "aute", "irure", "in", "reprehenderit", "voluptate",
-    "velit", "esse", "cillum", "fugiat", "nulla", "pariatur", "excepteur", "sint",
-    "occaecat", "cupidatat", "non", "proident", "sunt", "culpa", "qui", "officia",
-    "deserunt", "mollit", "anim", "id", "est", "laborum",
+    "lorem",
+    "ipsum",
+    "dolor",
+    "sit",
+    "amet",
+    "consectetur",
+    "adipiscing",
+    "elit",
+    "sed",
+    "do",
+    "eiusmod",
+    "tempor",
+    "incididunt",
+    "ut",
+    "labore",
+    "et",
+    "dolore",
+    "magna",
+    "aliqua",
+    "enim",
+    "ad",
+    "minim",
+    "veniam",
+    "quis",
+    "nostrud",
+    "exercitation",
+    "ullamco",
+    "laboris",
+    "nisi",
+    "aliquip",
+    "ex",
+    "ea",
+    "commodo",
+    "consequat",
+    "duis",
+    "aute",
+    "irure",
+    "in",
+    "reprehenderit",
+    "voluptate",
+    "velit",
+    "esse",
+    "cillum",
+    "fugiat",
+    "nulla",
+    "pariatur",
+    "excepteur",
+    "sint",
+    "occaecat",
+    "cupidatat",
+    "non",
+    "proident",
+    "sunt",
+    "culpa",
+    "qui",
+    "officia",
+    "deserunt",
+    "mollit",
+    "anim",
+    "id",
+    "est",
+    "laborum",
 ];
 
 pub struct Faker {
@@ -106,7 +218,6 @@ impl Default for Faker {
 }
 
 impl Faker {
-
     pub fn new() -> Self {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -137,7 +248,8 @@ impl Faker {
     }
 
     pub fn seed(&self, seed: u64) {
-        self.state.store(seed ^ 0x9e3779b97f4a7c15, Ordering::Relaxed);
+        self.state
+            .store(seed ^ 0x9e3779b97f4a7c15, Ordering::Relaxed);
     }
 
     pub fn next_u64(&self) -> u64 {
@@ -158,7 +270,10 @@ impl Faker {
     }
 
     pub fn random_element<'a, T>(&self, slice: &'a [T]) -> &'a T {
-        assert!(!slice.is_empty(), "Cannot pick random element from empty slice");
+        assert!(
+            !slice.is_empty(),
+            "Cannot pick random element from empty slice"
+        );
         let idx = (self.next_u64() % (slice.len() as u64)) as usize;
         &slice[idx]
     }

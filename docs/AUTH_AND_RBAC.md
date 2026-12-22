@@ -10,10 +10,11 @@
 
 | Feature | Cargo Flag | Default? | Description |
 |---|---|---|---|
-| Core Auth & RBAC | `auth` | **Yes** | Argon2id password hashing, bearer/cookie tokens, TOTP, Passkeys/WebAuthn, Policies, ABAC, Login Throttler, Device Sessions |
+| Core Auth & RBAC | `auth` | **Yes** | Argon2id password hashing, bearer/cookie tokens, TOTP, Policies, ABAC, Login Throttler, Device Sessions |
 | Database Auth & RBAC | `database-auth` | **Yes** | `DatabaseUserProvider`, `DatabaseTokenStore`, `DatabaseRbacStore`, typed `RbacSeeder` |
 | Redis Token Store | `redis-auth` | Opt-in | `RedisTokenStore` for distributed session/token revocation |
 | Social OAuth2 | `oauth` | Opt-in | `OAuth`, `SocialProvider`, `SocialUser`, `OAuthStateStore` |
+| Passkeys / WebAuthn | `passkey` | Opt-in | WebAuthn passkey registration & assertion verification (`verify_webauthn_assertion`, `PasskeyStore`) |
 
 ### 2. Provisioning an Admin User (Zero Plaintext Credentials)
 
@@ -39,18 +40,18 @@ You can also pass `ADMIN_EMAIL` and `ADMIN_PASSWORD` via environment variables (
 use syathir::prelude::*;
 
 // Authenticated user required (returns 401 if unauthenticated)
-pub async fn profile(user: AuthUser) -> ApiResult<Json<Value>> {
-    Ok(ok(json!({ "id": user.id, "email": user.email, "roles": user.roles })))
+pub async fn profile(user: AuthUser) -> ApiResult<Value> {
+    ok(json!({ "id": user.id, "email": user.email, "roles": user.roles }))
 }
 
 // Optional user (guest allowed)
-pub async fn home(MaybeUser(user): MaybeUser) -> ApiResult<Json<Value>> {
-    Ok(ok(json!({ "logged_in": user.is_some() })))
+pub async fn home(MaybeUser(user): MaybeUser) -> ApiResult<Value> {
+    ok(json!({ "logged_in": user.is_some() }))
 }
 ```
 
 Route-level guards:
-- `require_auth` — requires valid bearer token or session cookie (`syathir_session`)
+- `require_auth` — requires valid bearer token or session cookie (`_syathir_session`)
 - `require_active_user` — rejects disabled/suspended accounts
 - `require_verified_email` — requires verified email timestamp
 - `require_permission("orders:approve")` — enforces RBAC permission
@@ -91,8 +92,8 @@ define_policy!(CanApproveOrders, |user| {
 });
 
 // Use directly as an Axum extractor:
-pub async fn approve_order(Authorized(user, _): Authorized<CanApproveOrders>) -> ApiResult<Json<Value>> {
-    Ok(ok(json!({ "approved_by": user.email })))
+pub async fn approve_order(Authorized(user, _): Authorized<CanApproveOrders>) -> ApiResult<Value> {
+    ok(json!({ "approved_by": user.email }))
 }
 ```
 
@@ -130,10 +131,11 @@ let social_user: SocialUser = provider.user_from_code_with_pkce(&code, &verifier
 
 | Fitur | Cargo Flag | Default? | Penjelasan |
 |---|---|---|---|
-| Core Auth & RBAC | `auth` | **Ya** | Hash password Argon2id, bearer/cookie token, TOTP, Passkey/WebAuthn, Policy, ABAC, Login Throttler, Device Sessions |
+| Core Auth & RBAC | `auth` | **Ya** | Hash password Argon2id, bearer/cookie token, TOTP, Policy, ABAC, Login Throttler, Device Sessions |
 | Database Auth & RBAC | `database-auth` | **Ya** | `DatabaseUserProvider`, `DatabaseTokenStore`, `DatabaseRbacStore`, typed `RbacSeeder` |
 | Redis Token Store | `redis-auth` | Opt-in | `RedisTokenStore` untuk pencabutan sesi/token terdistribusi |
 | Social OAuth2 | `oauth` | Opt-in | `OAuth`, `SocialProvider`, `SocialUser`, `OAuthStateStore` |
+| Passkeys / WebAuthn | `passkey` | Opt-in | Registrasi & verifikasi WebAuthn passkey (`verify_webauthn_assertion`, `PasskeyStore`) |
 
 ### 2. Membuat Akun Admin (Tanpa Password Plaintext di Repo)
 
@@ -159,18 +161,18 @@ Bisa juga kirim lewat env `ADMIN_EMAIL` dan `ADMIN_PASSWORD` (cocok untuk CI/CD)
 use syathir::prelude::*;
 
 // Wajib login (otomatis 401 jika belum login)
-pub async fn profile(user: AuthUser) -> ApiResult<Json<Value>> {
-    Ok(ok(json!({ "id": user.id, "email": user.email, "roles": user.roles })))
+pub async fn profile(user: AuthUser) -> ApiResult<Value> {
+    ok(json!({ "id": user.id, "email": user.email, "roles": user.roles }))
 }
 
 // Opsional (guest boleh akses)
-pub async fn home(MaybeUser(user): MaybeUser) -> ApiResult<Json<Value>> {
-    Ok(ok(json!({ "logged_in": user.is_some() })))
+pub async fn home(MaybeUser(user): MaybeUser) -> ApiResult<Value> {
+    ok(json!({ "logged_in": user.is_some() }))
 }
 ```
 
 Guard bawaan:
-- `require_auth` — wajib bearer token atau cookie sesi (`syathir_session`)
+- `require_auth` — wajib bearer token atau cookie sesi (`_syathir_session`)
 - `require_active_user` — tolak akun nonaktif/suspended
 - `require_verified_email` — wajib email sudah terverifikasi
 - `require_permission("orders:approve")` — cek izin RBAC
@@ -211,8 +213,8 @@ define_policy!(CanApproveOrders, |user| {
 });
 
 // Use directly as an Axum extractor:
-pub async fn approve_order(Authorized(user, _): Authorized<CanApproveOrders>) -> ApiResult<Json<Value>> {
-    Ok(ok(json!({ "approved_by": user.email })))
+pub async fn approve_order(Authorized(user, _): Authorized<CanApproveOrders>) -> ApiResult<Value> {
+    ok(json!({ "approved_by": user.email }))
 }
 ```
 

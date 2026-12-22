@@ -129,7 +129,9 @@ impl<'a, M: Record> ModelQuery<'a, M> {
         order_by: &[(&str, &str)],
         alias: &str,
     ) -> Self {
-        self.inner = self.inner.select_running_sum(col, partition_by, order_by, alias);
+        self.inner = self
+            .inner
+            .select_running_sum(col, partition_by, order_by, alias);
         self
     }
 
@@ -434,12 +436,7 @@ impl<'a, M: Record> ModelQuery<'a, M> {
         self
     }
 
-    pub fn join_lateral(
-        mut self,
-        subquery_sql: &str,
-        alias: &str,
-        params: Vec<Value>,
-    ) -> Self {
+    pub fn join_lateral(mut self, subquery_sql: &str, alias: &str, params: Vec<Value>) -> Self {
         self.inner = self.inner.join_lateral(subquery_sql, alias, params);
         self
     }
@@ -985,7 +982,10 @@ impl<'a, M: Record> ModelQuery<'a, M> {
             if count == 0 {
                 break;
             }
-            let items: Vec<M> = batch_rows.iter().map(M::from_row).collect::<Result<Vec<_>>>()?;
+            let items: Vec<M> = batch_rows
+                .iter()
+                .map(M::from_row)
+                .collect::<Result<Vec<_>>>()?;
             last_id = items.last().map(&pk_of);
             total_processed += count;
             let keep_going = f(items).await?;
@@ -1056,10 +1056,15 @@ mod chunk_tests {
 
         let mut seen_ids = Vec::new();
         let by_id_count = ChunkItem::query(&db)
-            .chunk_by_id("id", 2, |item| item.id, |items| {
-                seen_ids.extend(items.iter().map(|i| i.id));
-                async { Ok(true) }
-            })
+            .chunk_by_id(
+                "id",
+                2,
+                |item| item.id,
+                |items| {
+                    seen_ids.extend(items.iter().map(|i| i.id));
+                    async { Ok(true) }
+                },
+            )
             .await
             .unwrap();
         assert_eq!(by_id_count, 7);

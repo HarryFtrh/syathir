@@ -14,7 +14,7 @@ description = "Native Syathir ORM on pure sqlx — Record, QueryBuilder, SqlExt,
 workspace = true
 
 [features]
-default = ["sqlite", "postgres", "http", "clickhouse", "column-encryption"]
+default = ["sqlite", "postgres", "http", "column-encryption"]
 sqlite = ["sqlx/sqlite"]
 postgres = ["sqlx/postgres"]
 mysql = ["sqlx/mysql"]
@@ -37,7 +37,7 @@ hex = { workspace = true }
 hmac = { workspace = true }
 reqwest = { workspace = true, optional = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true }
 sqlx = { workspace = true }
 syathir-core = { workspace = true }

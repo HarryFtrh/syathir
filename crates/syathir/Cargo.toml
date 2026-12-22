@@ -59,6 +59,8 @@ full = [
     "production-drivers",
     "oauth",
     "passkey",
+    "ssr",
+    "otlp",
     "redis-schedule",
     "redis-feature",
     "testing",
@@ -110,8 +112,8 @@ ssr = ["inertia", "http-client", "syathir-http/ssr"]
 telemetry = ["syathir-http/telemetry"]
 otlp = ["telemetry", "http-client", "syathir-http/otlp"]
 
-i18n = ["syathir-core/i18n", "syathir-http/i18n"]
-validation = ["syathir-core/validation"]
+i18n = ["syathir-http/i18n"]
+validation = ["syathir-http/validation"]
 
 orm = ["dep:syathir-orm"]
 column-encryption = ["orm", "syathir-orm/column-encryption"]
@@ -163,7 +165,7 @@ elasticsearch = ["search", "syathir-services/elasticsearch"]
 opensearch = ["search", "syathir-services/opensearch"]
 
 [dependencies]
-syathir-core = { workspace = true, features = ["http"] }
+syathir-core = { workspace = true }
 syathir-http = { workspace = true, default-features = false }
 syathir-orm = { workspace = true, default-features = false, features = ["http"], optional = true }
 syathir-auth = { workspace = true, optional = true }

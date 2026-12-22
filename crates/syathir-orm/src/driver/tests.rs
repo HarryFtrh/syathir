@@ -20,8 +20,8 @@ mod pg_decode_tests {
     #[test]
     fn decodes_pg_uuid_binary_correctly() {
         let raw = [
-            0x20, 0x00, 0x00, 0x01, 0x00, 0x00, 0x40, 0x00,
-            0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2a,
+            0x20, 0x00, 0x00, 0x01, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x2a,
         ];
         assert_eq!(
             decode_pg_uuid_bytes(&raw).unwrap(),
@@ -31,8 +31,10 @@ mod pg_decode_tests {
 
     #[test]
     fn decodes_pg_numeric_binary_exact_precision() {
-
-        assert_eq!(decode_pg_numeric_bytes(&pg_num(0, 0x0000, 2, &[])).unwrap(), "0.00");
+        assert_eq!(
+            decode_pg_numeric_bytes(&pg_num(0, 0x0000, 2, &[])).unwrap(),
+            "0.00"
+        );
 
         assert_eq!(
             decode_pg_numeric_bytes(&pg_num(1, 0x0000, 2, &[1, 2500])).unwrap(),
@@ -50,11 +52,15 @@ mod pg_decode_tests {
         );
 
         assert_eq!(
-            decode_pg_numeric_bytes(&pg_num(3, 0x0000, 2, &[9999, 9999, 9999, 9999, 9900])).unwrap(),
+            decode_pg_numeric_bytes(&pg_num(3, 0x0000, 2, &[9999, 9999, 9999, 9999, 9900]))
+                .unwrap(),
             "9999999999999999.99"
         );
 
-        assert_eq!(decode_pg_numeric_bytes(&pg_num(0, 0xC000, 0, &[])).unwrap(), "NaN");
+        assert_eq!(
+            decode_pg_numeric_bytes(&pg_num(0, 0xC000, 0, &[])).unwrap(),
+            "NaN"
+        );
     }
 
     #[test]

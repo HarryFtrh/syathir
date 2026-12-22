@@ -98,7 +98,9 @@ fn test_new_app_creates_all_bins() {
     assert!(b64_part.ends_with('='));
 
     add_event("Billing/InvoicePaid", &react_dir).unwrap();
-    assert!(react_dir.join("src/modules/billing/invoice_paid.rs").exists());
+    assert!(react_dir
+        .join("src/modules/billing/invoice_paid.rs")
+        .exists());
     let event_code =
         fs::read_to_string(react_dir.join("src/modules/billing/invoice_paid.rs")).unwrap();
     assert!(event_code.contains("pub struct InvoicePaid"));
@@ -148,7 +150,8 @@ fn test_queue_cli_commands_parsing() {
         _ => panic!("Expected Queue command"),
     }
 
-    let cli = Cli::try_parse_from(["syathir", "queue", "retry", "all", "--queue", "orders"]).unwrap();
+    let cli =
+        Cli::try_parse_from(["syathir", "queue", "retry", "all", "--queue", "orders"]).unwrap();
     match cli.command {
         Commands::Queue { action } => match *action {
             QueueCmd::Retry { id, queue, .. } => {
@@ -160,7 +163,8 @@ fn test_queue_cli_commands_parsing() {
         _ => panic!("Expected Queue command"),
     }
 
-    let cli = Cli::try_parse_from(["syathir", "queue", "flush", "--queue", "notifications"]).unwrap();
+    let cli =
+        Cli::try_parse_from(["syathir", "queue", "flush", "--queue", "notifications"]).unwrap();
     match cli.command {
         Commands::Queue { action } => match *action {
             QueueCmd::Flush { queue, .. } => assert_eq!(queue, "notifications"),
@@ -224,10 +228,21 @@ fn test_queue_cli_commands_parsing() {
         Commands::Queue { action } if matches!(*action, QueueCmd::Resume { .. })
     ));
 
-    let cli = Cli::try_parse_from(["syathir", "queue", "monitor", "--max", "250", "--max-failed", "25"]).unwrap();
+    let cli = Cli::try_parse_from([
+        "syathir",
+        "queue",
+        "monitor",
+        "--max",
+        "250",
+        "--max-failed",
+        "25",
+    ])
+    .unwrap();
     match cli.command {
         Commands::Queue { action } => match *action {
-            QueueCmd::Monitor { max, max_failed, .. } => {
+            QueueCmd::Monitor {
+                max, max_failed, ..
+            } => {
                 assert_eq!(max, 250);
                 assert_eq!(max_failed, 25);
             }
@@ -236,7 +251,10 @@ fn test_queue_cli_commands_parsing() {
         _ => panic!("Expected Queue command"),
     }
 
-    let cli = Cli::try_parse_from(["syathir", "queue", "prune", "--days", "14", "--queue", "emails"]).unwrap();
+    let cli = Cli::try_parse_from([
+        "syathir", "queue", "prune", "--days", "14", "--queue", "emails",
+    ])
+    .unwrap();
     match cli.command {
         Commands::Queue { action } => match *action {
             QueueCmd::Prune { days, queue, .. } => {
@@ -254,7 +272,13 @@ fn test_maintenance_and_env_crypto_cli() {
     let temp_dir = tempfile::tempdir().unwrap();
     let root = temp_dir.path();
 
-    down_cmd(root, Some("bypass-token-123".into()), 45, Some("Server upgrade in progress".into())).unwrap();
+    down_cmd(
+        root,
+        Some("bypass-token-123".into()),
+        45,
+        Some("Server upgrade in progress".into()),
+    )
+    .unwrap();
     let down_file = root.join("storage/down.json");
     assert!(down_file.exists());
     let content = fs::read_to_string(&down_file).unwrap();
@@ -280,20 +304,40 @@ fn test_maintenance_and_env_crypto_cli() {
     assert!(!syathir_services::queue::is_queue_paused(&pause_marker));
 
     let env_file = root.join(".env");
-    fs::write(&env_file, "DATABASE_URL=postgres://user:pass@localhost:5432/mydb\nSECRET_KEY=mysecret\n").unwrap();
+    fs::write(
+        &env_file,
+        "DATABASE_URL=postgres://user:pass@localhost:5432/mydb\nSECRET_KEY=mysecret\n",
+    )
+    .unwrap();
     let encrypted_file = root.join(".env.encrypted");
     let restored_file = root.join(".env.restored");
 
     let key = "base64:7z8k9m0n1p2q3r4s5t6u7v8w9x0y1z2a3b4c5d6e7f8=";
-    env_encrypt_cmd(root, &PathBuf::from(".env"), &PathBuf::from(".env.encrypted"), Some(key.to_string())).unwrap();
+    env_encrypt_cmd(
+        root,
+        &PathBuf::from(".env"),
+        &PathBuf::from(".env.encrypted"),
+        Some(key.to_string()),
+    )
+    .unwrap();
     assert!(encrypted_file.exists());
     let encrypted_content = fs::read_to_string(&encrypted_file).unwrap();
     assert!(!encrypted_content.contains("postgres://"));
 
-    env_decrypt_cmd(root, &PathBuf::from(".env.encrypted"), &PathBuf::from(".env.restored"), Some(key.to_string()), true).unwrap();
+    env_decrypt_cmd(
+        root,
+        &PathBuf::from(".env.encrypted"),
+        &PathBuf::from(".env.restored"),
+        Some(key.to_string()),
+        true,
+    )
+    .unwrap();
     assert!(restored_file.exists());
     let restored_content = fs::read_to_string(&restored_file).unwrap();
-    assert_eq!(restored_content, "DATABASE_URL=postgres://user:pass@localhost:5432/mydb\nSECRET_KEY=mysecret\n");
+    assert_eq!(
+        restored_content,
+        "DATABASE_URL=postgres://user:pass@localhost:5432/mydb\nSECRET_KEY=mysecret\n"
+    );
 
     add(AddKind::Notification, "InvoicePaid", root).unwrap();
     let notif_file = root.join("src/notifications/invoice_paid.rs");
@@ -428,18 +472,28 @@ fn test_new_api_app_has_no_inertia_or_postcss_junk() {
     assert!(app_dir.join("db/migrations/.gitkeep").exists());
     assert!(!app_dir.join("database/fixtures").exists());
     assert!(app_dir.join("db/seeders/.gitkeep").exists());
-    assert!(!app_dir.join("resources").exists(), "--api must not create resources/");
-    assert!(!app_dir.join("postcss.config.js").exists(), "--api must not create postcss.config.js");
-    assert!(!app_dir.join("package.json").exists(), "--api must not create package.json");
-    assert!(!app_dir.join("vite.config.js").exists(), "--api must not create vite.config.js");
+    assert!(
+        !app_dir.join("resources").exists(),
+        "--api must not create resources/"
+    );
+    assert!(
+        !app_dir.join("postcss.config.js").exists(),
+        "--api must not create postcss.config.js"
+    );
+    assert!(
+        !app_dir.join("package.json").exists(),
+        "--api must not create package.json"
+    );
+    assert!(
+        !app_dir.join("vite.config.js").exists(),
+        "--api must not create vite.config.js"
+    );
 }
 
 #[test]
 fn test_space_separated_native_cli_subcommands() {
-    let gen_cli = Cli::try_parse_from([
-        "syathir", "gen", "model", "Product", "-m", "inventory",
-    ])
-    .unwrap();
+    let gen_cli =
+        Cli::try_parse_from(["syathir", "gen", "model", "Product", "-m", "inventory"]).unwrap();
     match gen_cli.command {
         Commands::Add {
             kind: AddKind::Model,
@@ -489,8 +543,7 @@ fn test_space_separated_native_cli_subcommands() {
         Commands::Search { action } if matches!(*action, SearchCmd::Index { ref index, .. } if index == "products")
     ));
 
-    let backup_cli =
-        Cli::try_parse_from(["syathir", "backup", "run", "--keep", "14"]).unwrap();
+    let backup_cli = Cli::try_parse_from(["syathir", "backup", "run", "--keep", "14"]).unwrap();
     assert!(matches!(
         backup_cli.command,
         Commands::Backup { action } if matches!(*action, BackupCmd::Run { keep: 14, .. })
@@ -534,11 +587,21 @@ fn test_add_module_vertical_slice_standard_api_and_inertia() {
     assert!(!api_root.join("src/modules/sales/controllers.rs").exists());
     assert!(!api_root.join("src/modules/sales/requests.rs").exists());
     assert!(!api_root.join("src/modules/sales/resources.rs").exists());
-    assert!(api_root.join("src/modules/sales/models/customer.rs").exists());
-    assert!(api_root.join("src/modules/sales/repositories/customer_repository.rs").exists());
-    assert!(api_root.join("src/modules/sales/controllers/customer.rs").exists());
-    assert!(api_root.join("src/modules/sales/requests/store_customer_request.rs").exists());
-    assert!(api_root.join("src/modules/sales/resources/customer_resource.rs").exists());
+    assert!(api_root
+        .join("src/modules/sales/models/customer.rs")
+        .exists());
+    assert!(api_root
+        .join("src/modules/sales/repositories/customer_repository.rs")
+        .exists());
+    assert!(api_root
+        .join("src/modules/sales/controllers/customer.rs")
+        .exists());
+    assert!(api_root
+        .join("src/modules/sales/requests/store_customer_request.rs")
+        .exists());
+    assert!(api_root
+        .join("src/modules/sales/resources/customer_resource.rs")
+        .exists());
 
     let sales_models_mod =
         fs::read_to_string(api_root.join("src/modules/sales/models/mod.rs")).unwrap();
@@ -555,11 +618,15 @@ fn test_add_module_vertical_slice_standard_api_and_inertia() {
     assert!(vue_root.join("src/modules/billing/mod.rs").exists());
     assert!(vue_root.join("src/modules/billing/api.rs").exists());
     assert!(vue_root.join("src/modules/billing/models.rs").exists());
-    assert!(vue_root.join("src/modules/billing/repositories.rs").exists());
+    assert!(vue_root
+        .join("src/modules/billing/repositories.rs")
+        .exists());
     assert!(vue_root.join("src/modules/billing/controllers.rs").exists());
     assert!(vue_root.join("src/modules/billing/requests.rs").exists());
     assert!(vue_root.join("src/modules/billing/resources.rs").exists());
-    assert!(vue_root.join("src/modules/billing/pages/Index.vue").exists());
+    assert!(vue_root
+        .join("src/modules/billing/pages/Index.vue")
+        .exists());
     let vue_entry = fs::read_to_string(vue_root.join("web/app.js")).unwrap();
     assert!(vue_entry.contains("../src/modules/*/pages/**/*.vue"));
 }
@@ -613,6 +680,7 @@ fn test_api_scaffold_includes_macros_and_split_module_rewrites_path() {
     split_module("Billing", &root).unwrap();
     let svc_toml = fs::read_to_string(root.join("services/billing/Cargo.toml")).unwrap();
     assert!(svc_toml.contains("\"macros\""));
+    assert!(svc_toml.contains("\"http-client\""));
     let split_md = fs::read_to_string(root.join("services/billing/SPLIT.md")).unwrap();
     assert!(!split_md.contains("Uncomment `.module("));
 }
@@ -638,7 +706,10 @@ fn test_db_init_system_generates_postgres_ddl_and_is_idempotent() {
     assert!(sql.contains("-- migrate:down"));
 
     let second = db_init_system_cmd(dir.path()).unwrap();
-    assert_eq!(first, second, "db init-system should not duplicate existing system migration");
+    assert_eq!(
+        first, second,
+        "db init-system should not duplicate existing system migration"
+    );
 }
 
 #[test]
@@ -652,17 +723,39 @@ fn test_cli_new_defaults_to_vue_and_all_frontends_use_rfc6648_csrf() {
     let dir = tempfile::tempdir().unwrap();
     for (name, fe, entry, login) in [
         ("vue_app", "vue", "web/app.js", "web/pages/Auth/Login.vue"),
-        ("svelte_app", "svelte", "web/app.js", "web/pages/Auth/Login.svelte"),
-        ("react_app", "react", "web/app.tsx", "web/pages/Auth/Login.tsx"),
+        (
+            "svelte_app",
+            "svelte",
+            "web/app.js",
+            "web/pages/Auth/Login.svelte",
+        ),
+        (
+            "react_app",
+            "react",
+            "web/app.tsx",
+            "web/pages/Auth/Login.tsx",
+        ),
     ] {
         scaffold::new_app(name, dir.path(), fe).unwrap();
         let app_root = dir.path().join(name);
         let entry_js = fs::read_to_string(app_root.join(entry)).unwrap();
-        assert!(entry_js.contains("router.on('before'"), "{fe} missing CSRF interceptor");
-        assert!(entry_js.contains("'csrf-token': token"), "{fe} missing RFC 6648 csrf-token");
+        assert!(
+            entry_js.contains("router.on('before'"),
+            "{fe} missing CSRF interceptor"
+        );
+        assert!(
+            entry_js.contains("'csrf-token': token"),
+            "{fe} missing RFC 6648 csrf-token"
+        );
         let login_src = fs::read_to_string(app_root.join(login)).unwrap();
-        assert!(!login_src.contains("X-CSRF-Token"), "{fe} Login still contains legacy X-CSRF-Token");
-        assert!(login_src.contains("csrf-token"), "{fe} Login missing csrf-token");
+        assert!(
+            !login_src.contains("X-CSRF-Token"),
+            "{fe} Login still contains legacy X-CSRF-Token"
+        );
+        assert!(
+            login_src.contains("csrf-token"),
+            "{fe} Login missing csrf-token"
+        );
     }
 }
 
@@ -678,7 +771,11 @@ fn test_add_seeder_generates_sql_and_default_dialect_is_postgres() {
         .map(|e| e.file_name().to_string_lossy().to_string())
         .collect();
     assert_eq!(files.len(), 1);
-    assert!(files[0].ends_with("_rbac_master.sql"), "expected .sql seeder, got {:?}", files);
+    assert!(
+        files[0].ends_with("_rbac_master.sql"),
+        "expected .sql seeder, got {:?}",
+        files
+    );
 }
 
 #[test]
@@ -706,9 +803,16 @@ fn test_auth_create_admin_hashes_password_with_argon2() {
             .await
             .unwrap();
         let users = DatabaseUserProvider::from_db(&db);
-        let rec = users.find_by_email("admin@example.com").await.unwrap().unwrap();
+        let rec = users
+            .find_by_email("admin@example.com")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(rec.user.role, "super_admin");
-        assert!(rec.password().starts_with("$argon2"), "password must be hashed with Argon2");
+        assert!(
+            rec.password().starts_with("$argon2"),
+            "password must be hashed with Argon2"
+        );
         assert_ne!(rec.password(), "S3curePass!2026");
         Ok::<(), anyhow::Error>(())
     })
@@ -738,11 +842,277 @@ fn test_schema_admin_panel_and_grpc_split_module() {
     let cargo = fs::read_to_string(root.join("services/payments/Cargo.toml")).unwrap();
     assert!(cargo.contains("tonic = "));
     assert!(cargo.contains("tonic-build = "));
+    assert!(cargo.contains("\"http-client\""));
     let grpc_main = fs::read_to_string(root.join("services/payments/src/main.rs")).unwrap();
     assert!(grpc_main.contains("tonic::include_proto!(\"syathir.payments.v1\")"));
     assert!(grpc_main.contains("impl PaymentsService for PaymentsGrpcServer"));
     assert!(grpc_main.contains("tokio::try_join!(http_fut, grpc_fut)?"));
+    assert!(grpc_main.contains("127.0.0.1"));
+    assert!(grpc_main.contains("GRPC_HOST"));
+    assert!(!grpc_main.contains("0.0.0.0:{grpc_port}"));
+    assert!(grpc_main.contains("constant_time_eq_bytes"));
+    assert!(grpc_main.contains("extract_bearer_token"));
+    assert!(grpc_main.contains("PAYMENTS_GRPC_AUTH_TOKEN"));
+    assert!(grpc_main.contains("ServerTlsConfig"));
     let client_rs = fs::read_to_string(root.join("src/modules/payments/client.rs")).unwrap();
     assert!(client_rs.contains("pub struct PaymentsClient"));
     assert!(client_rs.contains("PAYMENTS_SERVICE_URL"));
+    assert!(client_rs.contains("client::RequestBuilder"));
+}
+
+#[test]
+fn test_split_module_syn_ast_proto_extraction_and_code_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    scaffold::new_app("erp_monolith", dir.path(), "api").unwrap();
+    let root = dir.path().join("erp_monolith");
+
+    add_module("Billing", &root).unwrap();
+
+    // Rich api.rs with pub structs, pub trait methods, and pub async fn signatures
+    fs::write(
+        root.join("src/modules/billing/api.rs"),
+        r#"
+use syathir::core::Result;
+
+pub struct CreateInvoiceRequest {
+    pub tenant_id: String,
+    pub amount_cents: i64,
+    pub tax_rate: f64,
+    pub paid: bool,
+    pub tags: Vec<String>,
+    pub notes: Option<String>,
+    pub external_id: Uuid,
+}
+
+pub struct InvoiceDto {
+    pub id: i64,
+    pub reference: String,
+    pub total_cents: u64,
+    pub created_at: DateTime,
+}
+
+pub trait BillingContract {
+    async fn create_invoice(&self, req: CreateInvoiceRequest) -> Result<InvoiceDto>;
+    fn list_invoices(&self, tenant_id: String, limit: u32) -> Result<Vec<InvoiceDto>>;
+}
+
+pub async fn void_invoice(invoice_id: i64, reason: Option<String>) -> Result<bool> {
+    let _ = (invoice_id, reason);
+    Ok(true)
+}
+"#,
+    )
+    .unwrap();
+
+    // Also add an internal reference to `crate::modules::billing::` and verify it is rewritten
+    // while `crate::modules::billing_extra::` is NOT corrupted.
+    fs::write(
+        root.join("src/modules/billing/services.rs"),
+        r#"
+use crate::modules::billing::models::BillingSummary;
+// Unrelated sibling module name must remain intact:
+// crate::modules::billing_extra::api::ping
+
+pub fn helper() -> &'static str {
+    let _ = std::any::type_name::<BillingSummary>();
+    "ok"
+}
+"#,
+    )
+    .unwrap();
+
+    split_module_with_opts("Billing", &root, true).unwrap();
+
+    // 1. Verify syn AST extraction into typed .proto messages & RPCs
+    let proto = fs::read_to_string(root.join("services/billing/proto/billing.proto")).unwrap();
+    assert!(proto.contains("rpc HealthCheck (HealthRequest) returns (HealthReply);"));
+    assert!(
+        proto.contains("rpc CreateInvoice (CreateInvoiceRequest) returns (CreateInvoiceReply);")
+    );
+    assert!(proto.contains("rpc ListInvoices (ListInvoicesRequest) returns (ListInvoicesReply);"));
+    assert!(proto.contains("rpc VoidInvoice (VoidInvoiceRequest) returns (VoidInvoiceReply);"));
+
+    // Struct fields mapped accurately to protobuf types
+    assert!(proto.contains("message CreateInvoiceRequest {"));
+    assert!(proto.contains("string tenant_id = 1;"));
+    assert!(proto.contains("int64 amount_cents = 2;"));
+    assert!(proto.contains("double tax_rate = 3;"));
+    assert!(proto.contains("bool paid = 4;"));
+    assert!(proto.contains("repeated string tags = 5;"));
+    assert!(proto.contains("optional string notes = 6;"));
+    assert!(proto.contains("string external_id = 7;"));
+
+    assert!(proto.contains("message InvoiceDto {"));
+    assert!(proto.contains("uint64 total_cents = 3;"));
+    assert!(proto.contains("string created_at = 4;"));
+
+    assert!(proto.contains("message CreateInvoiceReply {\n  InvoiceDto data = 1;\n}"));
+    assert!(proto.contains(
+        "message ListInvoicesRequest {\n  string tenant_id = 1;\n  uint32 limit = 2;\n}"
+    ));
+    assert!(proto.contains("message ListInvoicesReply {\n  repeated InvoiceDto items = 1;\n}"));
+    assert!(proto.contains(
+        "message VoidInvoiceRequest {\n  int64 invoice_id = 1;\n  optional string reason = 2;\n}"
+    ));
+    assert!(proto.contains("message VoidInvoiceReply {\n  bool value = 1;\n}"));
+
+    // 2. Verify module files copied into services/billing/src/module/ with crate::modules::billing rewritten
+    let copied_services =
+        fs::read_to_string(root.join("services/billing/src/module/services.rs")).unwrap();
+    assert!(copied_services.contains("use crate::module::models::BillingSummary;"));
+    assert!(!copied_services.contains("use crate::modules::billing::"));
+    assert!(copied_services.contains("crate::modules::billing_extra::api::ping"));
+    assert!(root.join("services/billing/src/module/mod.rs").exists());
+    assert!(!root.join("services/billing/src/module/client.rs").exists());
+
+    // 3. Verify main.rs boots App::boot(), mounts module, handles SIGTERM/ctrl_c, and propagates metadata
+    let main_rs = fs::read_to_string(root.join("services/billing/src/main.rs")).unwrap();
+    assert!(main_rs.contains("mod module;"));
+    assert!(main_rs.contains("App::boot()"));
+    assert!(main_rs.contains(".module(&module::BillingModule)"));
+    assert!(main_rs.contains("tokio::signal::ctrl_c()"));
+    assert!(main_rs.contains("SignalKind::terminate()"));
+    assert!(main_rs.contains("authorization"));
+    assert!(main_rs.contains("x-tenant-id"));
+    assert!(main_rs.contains("x-request-id"));
+    assert!(main_rs.contains("traceparent"));
+    assert!(main_rs.contains("context_propagation_interceptor"));
+    assert!(main_rs.contains("async fn create_invoice("));
+    assert!(main_rs.contains("async fn list_invoices("));
+    assert!(main_rs.contains("async fn void_invoice("));
+    assert!(main_rs.contains("127.0.0.1"));
+    assert!(main_rs.contains("GRPC_HOST"));
+    assert!(main_rs.contains("constant_time_eq_bytes"));
+    assert!(main_rs.contains("mTLS"));
+    assert!(main_rs.contains(".post(\"/billing/rpc/create_invoice\", rpc_create_invoice)"));
+    assert!(main_rs.contains(".post(\"/billing/rpc/list_invoices\", rpc_list_invoices)"));
+    assert!(main_rs.contains(".post(\"/billing/rpc/void_invoice\", rpc_void_invoice)"));
+
+    // 4. Verify client.rs has real gRPC/HTTP methods & metadata propagation
+    let client_rs = fs::read_to_string(root.join("src/modules/billing/client.rs")).unwrap();
+    assert!(client_rs.contains("pub struct CallContext"));
+    assert!(client_rs.contains("pub fn build_grpc_metadata"));
+    assert!(client_rs.contains("pub fn inject_grpc_metadata"));
+    assert!(client_rs.contains("client::RequestBuilder"));
+    assert!(client_rs.contains("pub async fn healthz(&self) -> Result<bool>"));
+    assert!(client_rs.contains("pub async fn create_invoice("));
+    assert!(client_rs.contains("pub async fn list_invoices("));
+    assert!(client_rs.contains("pub async fn void_invoice("));
+    assert!(client_rs.contains("Authorization"));
+    assert!(client_rs.contains("X-Tenant-Id"));
+    assert!(client_rs.contains("X-Request-Id"));
+    assert!(client_rs.contains("traceparent"));
+
+    // 5. Verify Dockerfile exists and exposes HTTP + gRPC ports
+    let dockerfile = fs::read_to_string(root.join("services/billing/Dockerfile")).unwrap();
+    assert!(dockerfile.contains("FROM rust:"));
+    assert!(dockerfile.contains("FROM debian:bookworm-slim AS runtime"));
+    assert!(dockerfile.contains("EXPOSE 8080 50051"));
+    assert!(dockerfile.contains("billing_service"));
+}
+
+#[test]
+fn test_split_module_http_client_and_custom_modules_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    fs::write(
+        root.join("syathir.toml"),
+        "[check]\nmodules_dir = \"src/domains\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("src/domains/shipping")).unwrap();
+    fs::write(root.join("src/domains/shipping/mod.rs"), "pub mod api;\n").unwrap();
+    fs::write(
+        root.join("src/domains/shipping/contract.rs"),
+        r#"
+use crate::domains::shipping::api;
+use syathir::core::Result;
+
+pub async fn track_shipment(tracking_code: String) -> Result<String> {
+    let _ = tracking_code;
+    Ok("in_transit".to_string())
+}
+"#,
+    )
+    .unwrap();
+
+    split_module("Shipping", root).unwrap();
+
+    // Copied from custom modules_dir with custom crate prefix rewritten
+    let copied_contract =
+        fs::read_to_string(root.join("services/shipping/src/module/contract.rs")).unwrap();
+    assert!(copied_contract.contains("use crate::module::api;"));
+
+    // HTTP main.rs boots App::boot() and mounts ShippingModule and HTTP RPC route
+    let main_rs = fs::read_to_string(root.join("services/shipping/src/main.rs")).unwrap();
+    assert!(main_rs.contains("App::boot()"));
+    assert!(main_rs.contains(".module(&module::ShippingModule)"));
+    assert!(main_rs.contains(".post(\"/shipping/rpc/track_shipment\", rpc_track_shipment)"));
+    assert!(main_rs.contains("verify_http_rpc_bearer"));
+    assert!(main_rs.contains("constant_time_eq_bytes"));
+    assert!(main_rs.contains("SignalKind::terminate()"));
+    assert!(main_rs.contains("tokio::signal::ctrl_c()"));
+
+    let cargo_toml = fs::read_to_string(root.join("services/shipping/Cargo.toml")).unwrap();
+    assert!(cargo_toml.contains("\"http-client\""));
+
+    // HTTP client.rs uses HttpClient, propagates headers, and has real healthz + RPC method
+    let client_rs = fs::read_to_string(root.join("src/domains/shipping/client.rs")).unwrap();
+    assert!(client_rs.contains("HttpClient"));
+    assert!(client_rs.contains("client::RequestBuilder"));
+    assert!(client_rs.contains("/shipping/rpc/track_shipment"));
+    assert!(client_rs.contains("pub async fn healthz(&self) -> Result<bool>"));
+    assert!(client_rs.contains("pub async fn track_shipment("));
+    assert!(client_rs.contains("Authorization"));
+    assert!(client_rs.contains("X-Tenant-Id"));
+    assert!(client_rs.contains("X-Request-Id"));
+    assert!(client_rs.contains("traceparent"));
+
+    // Dockerfile exists for HTTP-only mode
+    let dockerfile = fs::read_to_string(root.join("services/shipping/Dockerfile")).unwrap();
+    assert!(dockerfile.contains("EXPOSE 8080\n"));
+    assert!(!dockerfile.contains("50051"));
+}
+
+#[test]
+fn test_split_module_disambiguates_colliding_proto_message_names() {
+    let dir = tempfile::tempdir().unwrap();
+    scaffold::new_app("billing_app", dir.path(), "api").unwrap();
+    let root = dir.path().join("billing_app");
+
+    add_module("Payments", &root).unwrap();
+    fs::write(
+        root.join("src/modules/payments/api.rs"),
+        r#"
+use syathir::core::Result;
+
+pub struct ChargeRequest {
+    pub legacy_note: String,
+}
+
+pub struct ChargeReply {
+    pub legacy_code: i32,
+}
+
+pub async fn charge(amount_cents: i64) -> Result<bool> {
+    let _ = amount_cents;
+    Ok(true)
+}
+"#,
+    )
+    .unwrap();
+
+    split_module_with_opts("Payments", &root, true).unwrap();
+
+    let proto = fs::read_to_string(root.join("services/payments/proto/payments.proto")).unwrap();
+    assert_eq!(proto.matches("message ChargeRequest {").count(), 1);
+    assert_eq!(proto.matches("message ChargeReply {").count(), 1);
+    assert_eq!(proto.matches("message ChargeRpcRequest {").count(), 1);
+    assert_eq!(proto.matches("message ChargeRpcReply {").count(), 1);
+    assert!(proto.contains("rpc Charge (ChargeRpcRequest) returns (ChargeRpcReply);"));
+
+    let main_rs = fs::read_to_string(root.join("services/payments/src/main.rs")).unwrap();
+    assert!(main_rs.contains("GrpcRequest<pb::ChargeRpcRequest>"));
+    assert!(main_rs.contains("GrpcResponse<pb::ChargeRpcReply>"));
 }

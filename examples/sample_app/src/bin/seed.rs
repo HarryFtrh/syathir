@@ -7,16 +7,33 @@ async fn main() -> Result<()> {
     let config = AppConfig::from_env()?;
     if let Some(ref url) = config.database.url {
         let db = Db::connect(url).await?;
-        db.exec(
-            "CREATE TABLE IF NOT EXISTS products (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                price BIGINT NOT NULL,
-                stock BIGINT NOT NULL
-            )",
-            (),
-        )
-        .await?;
+        let ddl = match db.backend() {
+            Backend::Postgres => {
+                "CREATE TABLE IF NOT EXISTS products (
+                    id BIGSERIAL PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    price BIGINT NOT NULL,
+                    stock BIGINT NOT NULL
+                )"
+            }
+            Backend::MySql => {
+                "CREATE TABLE IF NOT EXISTS products (
+                    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    price BIGINT NOT NULL,
+                    stock BIGINT NOT NULL
+                )"
+            }
+            Backend::Sqlite => {
+                "CREATE TABLE IF NOT EXISTS products (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    price BIGINT NOT NULL,
+                    stock BIGINT NOT NULL
+                )"
+            }
+        };
+        db.exec(ddl, ()).await?;
 
         let mut seeder = DatabaseSeeder::new();
         seeder.call::<sample_app::modules::catalog::seeder::ProductSeeder>();

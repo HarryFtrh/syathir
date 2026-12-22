@@ -23,8 +23,11 @@ pub fn register_search_jobs(registry: &JobRegistry, search: std::sync::Arc<Searc
     registry.register("search:index_documents", move |payload: String| {
         let sc = search1.clone();
         async move {
-            let job: IndexDocumentsJob = serde_json::from_str(&payload)
-                .map_err(|e| syathir_core::SyathirError::Internal(format!("Failed to deserialize IndexDocumentsJob: {e}")))?;
+            let job: IndexDocumentsJob = serde_json::from_str(&payload).map_err(|e| {
+                syathir_core::SyathirError::Internal(format!(
+                    "Failed to deserialize IndexDocumentsJob: {e}"
+                ))
+            })?;
             job.handle(&sc).await
         }
     });
@@ -32,8 +35,11 @@ pub fn register_search_jobs(registry: &JobRegistry, search: std::sync::Arc<Searc
     registry.register("search:delete_documents", move |payload: String| {
         let sc = search2.clone();
         async move {
-            let job: DeleteDocumentsJob = serde_json::from_str(&payload)
-                .map_err(|e| syathir_core::SyathirError::Internal(format!("Failed to deserialize DeleteDocumentsJob: {e}")))?;
+            let job: DeleteDocumentsJob = serde_json::from_str(&payload).map_err(|e| {
+                syathir_core::SyathirError::Internal(format!(
+                    "Failed to deserialize DeleteDocumentsJob: {e}"
+                ))
+            })?;
             job.handle(&sc).await
         }
     });
@@ -41,8 +47,11 @@ pub fn register_search_jobs(registry: &JobRegistry, search: std::sync::Arc<Searc
     registry.register("search:flush_index", move |payload: String| {
         let sc = search3.clone();
         async move {
-            let job: FlushIndexJob = serde_json::from_str(&payload)
-                .map_err(|e| syathir_core::SyathirError::Internal(format!("Failed to deserialize FlushIndexJob: {e}")))?;
+            let job: FlushIndexJob = serde_json::from_str(&payload).map_err(|e| {
+                syathir_core::SyathirError::Internal(format!(
+                    "Failed to deserialize FlushIndexJob: {e}"
+                ))
+            })?;
             job.handle(&sc).await
         }
     });

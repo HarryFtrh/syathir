@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/syathir",
     "crates/syathir-core",
+    "crates/syathir-redis",
     "crates/syathir-http",
     "crates/syathir-orm",
     "crates/syathir-auth",
@@ -14,6 +15,7 @@ members = [
 default-members = [
     "crates/syathir",
     "crates/syathir-core",
+    "crates/syathir-redis",
     "crates/syathir-http",
     "crates/syathir-orm",
     "crates/syathir-auth",
@@ -39,6 +41,7 @@ all = "warn"
 
 [workspace.dependencies]
 syathir-core = { version = "3.0.1", path = "crates/syathir-core" }
+syathir-redis = { version = "3.0.1", path = "crates/syathir-redis" }
 syathir-http = { version = "3.0.1", path = "crates/syathir-http", default-features = false }
 syathir-orm = { version = "3.0.1", path = "crates/syathir-orm", default-features = false }
 syathir-auth = { version = "3.0.1", path = "crates/syathir-auth" }

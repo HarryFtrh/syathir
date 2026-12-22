@@ -3,21 +3,91 @@ pub mod modules;
 
 use std::sync::Arc;
 
+use syathir::event::CloudEvent;
+use syathir::http::futures_util;
+use syathir::http::pagination::{PaginatedResponse, PaginationParams};
+use syathir::http::problem::ProblemDetails;
+use syathir::http::sse::{sse, SseEvent};
 use syathir::module::AppModules;
 use syathir::prelude::*;
-use syathir::http::sse::{sse, SseEvent};
-use syathir::http::problem::ProblemDetails;
-use syathir::event::CloudEvent;
-use syathir::http::pagination::{PaginatedResponse, PaginationParams};
-use syathir::http::futures_util;
 
 use crate::modules::catalog::CatalogModule;
 
 pub const DEMO_ADMIN_EMAIL: &str = "admin@syathir.dev";
-pub const DEMO_ADMIN_PASSWORD: &str = "secret123";
-pub const DEMO_WEBHOOK_HMAC_SECRET: &[u8] = b"secret_webhook_key_2026";
-pub const DEMO_STANDARD_WEBHOOK_SECRET: &str = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
-pub const DEMO_HTTP_SIGNING_SECRET: &[u8] = b"bank_shared_secret_key_2026";
+
+#[derive(Clone)]
+pub struct AppSecrets {
+    pub admin_password: String,
+    pub webhook_hmac_secret: Vec<u8>,
+    pub standard_webhook_secret: String,
+    pub http_signing_secret: Vec<u8>,
+}
+
+impl std::fmt::Debug for AppSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppSecrets")
+            .field("admin_password", &"[REDACTED]")
+            .field("webhook_hmac_secret", &"[REDACTED]")
+            .field("standard_webhook_secret", &"[REDACTED]")
+            .field("http_signing_secret", &"[REDACTED]")
+            .finish()
+    }
+}
+
+fn resolve_secret_env(var: &str, dev_prefix: &str, is_prod: bool) -> syathir::core::Result<String> {
+    if let Ok(val) = std::env::var(var) {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    if is_prod {
+        return Err(SyathirError::Config(format!(
+            "{var} must be set in production/staging"
+        )));
+    }
+    let token = syathir::try_generate_secure_token()?;
+    Ok(format!("{dev_prefix}{token}"))
+}
+
+impl AppSecrets {
+    pub fn from_env() -> syathir::core::Result<Self> {
+        Self::from_env_for(syathir::core::is_production_like())
+    }
+
+    pub fn from_env_for(is_prod: bool) -> syathir::core::Result<Self> {
+        Ok(Self {
+            admin_password: resolve_secret_env("DEMO_ADMIN_PASSWORD", "", is_prod)?,
+            webhook_hmac_secret: resolve_secret_env("DEMO_WEBHOOK_HMAC_SECRET", "", is_prod)?
+                .into_bytes(),
+            standard_webhook_secret: resolve_secret_env(
+                "DEMO_STANDARD_WEBHOOK_SECRET",
+                "whsec_",
+                is_prod,
+            )?,
+            http_signing_secret: resolve_secret_env("DEMO_HTTP_SIGNING_SECRET", "", is_prod)?
+                .into_bytes(),
+        })
+    }
+}
+
+async fn require_csrf_for_cookie_session(req: Request, next: Next) -> Response {
+    let has_bearer = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        })
+        .is_some();
+
+    if has_bearer {
+        next.run(req).await
+    } else {
+        syathir::http::csrf_middleware(req, next).await
+    }
+}
 
 #[derive(Clone, serde::Serialize, serde::Deserialize, Debug)]
 pub struct ProcessAuditJob {
@@ -55,8 +125,24 @@ pub struct AppStateContext {
     pub mailer: Arc<syathir::mail::MemoryMailer>,
 }
 
-pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
+pub async fn try_build_app(
+    app_config: AppConfig,
+) -> syathir::core::Result<(App, Arc<AppStateContext>)> {
+    let is_prod = app_config.server.env.is_production_like() || syathir::core::is_production_like();
+    let secrets = AppSecrets::from_env_for(is_prod)?;
+    Ok(build_app_with_secrets(app_config, secrets).await)
+}
 
+pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
+    try_build_app(app_config)
+        .await
+        .expect("Failed to initialize application secrets")
+}
+
+pub async fn build_app_with_secrets(
+    app_config: AppConfig,
+    secrets: AppSecrets,
+) -> (App, Arc<AppStateContext>) {
     let db = Db::memory()
         .await
         .expect("Failed to initialize in-memory database");
@@ -112,7 +198,10 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
     let view_engine = syathir::view::ViewEngine::new();
     view_engine.register("welcome", include_str!("views/welcome.html"));
 
-    let auth = Auth::memory_user(DEMO_ADMIN_EMAIL, "Administrator", DEMO_ADMIN_PASSWORD);
+    let auth = Auth::memory_user(DEMO_ADMIN_EMAIL, "Administrator", secrets.admin_password);
+    let webhook_hmac_secret: Arc<[u8]> = Arc::from(secrets.webhook_hmac_secret);
+    let standard_webhook_secret: Arc<str> = Arc::from(secrets.standard_webhook_secret);
+    let http_signing_secret: Arc<[u8]> = Arc::from(secrets.http_signing_secret);
 
     let broadcast_hub = Arc::new(BroadcastHub::new());
 
@@ -164,6 +253,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         .with_i18n(translator.clone())
         .with_view_engine(view_engine.clone())
         .with_auth(auth)
+        .with_extension(CsrfProtection::new())
         .with_acme_challenge(acme_store)
         .with_security_txt(
             SecurityTxtConfig::new("mailto:security@syathir.dev", "2027-12-31T23:59:59Z")
@@ -212,146 +302,161 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
             }),
         )
 
-        .route(
-            "/queue/dispatch",
-            post({
-                let q = queue.clone();
-                move |Json(payload): Json<ProcessAuditJob>| {
-                    let q = q.clone();
-                    async move {
-                        q.push(Box::new(payload)).await.map_err(|e| {
-                            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-                        })?;
-                        Ok::<_, (StatusCode, String)>((
-                            StatusCode::ACCEPTED,
-                            Json(serde_json::json!({ "queued": true })),
-                        ))
-                    }
-                }
-            }),
-        )
-
-        .route(
-            "/queue/batch",
-            post({
-                let q = queue.clone();
-                move |Json(payloads): Json<Vec<ProcessAuditJob>>| {
-                    let q = q.clone();
-                    async move {
-                        let count = payloads.len();
-                        let jobs: Vec<Box<dyn Job>> = payloads
-                            .into_iter()
-                            .map(|p| Box::new(p) as Box<dyn Job>)
-                            .collect();
-                        q.push_batch(jobs).await.map_err(|e| {
-                            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-                        })?;
-                        Ok::<_, (StatusCode, String)>((
-                            StatusCode::ACCEPTED,
-                            Json(serde_json::json!({ "queued_count": count })),
-                        ))
-                    }
-                }
-            }),
-        )
-
-        .route(
-            "/queue/stats",
-            get({
-                let q = queue.clone();
-                move || {
-                    let q = q.clone();
-                    async move {
-                        let stats = q.stats().await.map_err(|e| {
-                            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-                        })?;
-                        Ok::<_, (StatusCode, String)>((
-                            StatusCode::OK,
-                            Json(serde_json::json!({
-                                "pending": stats.pending,
-                                "in_flight": stats.in_flight,
-                                "failed": stats.failed
-                            })).to_string(),
-                        ))
-                    }
-                }
-            }),
-        )
-
-        .route(
-            "/mail/dispatch",
-            post({
-                let m = mail.clone();
-                let q = queue.clone();
-                move |Json(payload): Json<serde_json::Value>| {
-                    let m = m.clone();
-                    let q = q.clone();
-                    async move {
-                        let to = payload.get("to").and_then(|v| v.as_str()).unwrap_or("user@example.com");
-                        let subject = payload.get("subject").and_then(|v| v.as_str()).unwrap_or("System Notice");
-                        let body = payload.get("body").and_then(|v| v.as_str()).unwrap_or("<p>Hello!</p>");
-                        let msg = syathir::mail::Message::to(to).subject(subject).html(body);
-                        m.send_queued(&q, msg).await.map_err(|e| {
-                            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-                        })?;
-                        Ok::<_, (StatusCode, String)>((
-                            StatusCode::ACCEPTED,
-                            Json(serde_json::json!({ "queued": true, "recipient": to })),
-                        ))
-                    }
-                }
-            }),
-        )
-
-        .route(
-            "/storage/file",
-            post({
-                let s = storage.clone();
-                move |body: Bytes| {
-                    let s = s.clone();
-                    async move {
-                        s.put("test_doc.txt", &body).await.map_err(|e| {
-                            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-                        })?;
-                        Ok::<_, (StatusCode, String)>((StatusCode::CREATED, "file stored"))
-                    }
-                }
-            })
-            .get({
-                let s = storage.clone();
-                move || {
-                    let s = s.clone();
-                    async move {
-                        match s.get("test_doc.txt").await {
-                            Ok(bytes) => Ok(bytes),
-                            Err(_) => Err((StatusCode::NOT_FOUND, "file not found")),
-                        }
-                    }
-                }
-            }),
-        )
-
-        .route(
-            "/storage/stream/{filename}",
-            get({
-                let s = storage.clone();
-                move |Path(filename): Path<String>| {
-                    let s = s.clone();
-                    async move {
-                        match s.get_stream(&filename).await {
-                            Ok(reader) => {
-                                let stream = tokio_util::io::ReaderStream::new(reader);
-                                let body = Body::from_stream(stream);
-                                Ok::<_, (StatusCode, &'static str)>((
-                                    [(header::CONTENT_TYPE, "application/octet-stream")],
-                                    body,
+        .nest(
+            "/queue",
+            Router::new()
+                .route(
+                    "/dispatch",
+                    post({
+                        let q = queue.clone();
+                        move |Json(payload): Json<ProcessAuditJob>| {
+                            let q = q.clone();
+                            async move {
+                                q.push(Box::new(payload)).await.map_err(|e| {
+                                    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+                                })?;
+                                Ok::<_, (StatusCode, String)>((
+                                    StatusCode::ACCEPTED,
+                                    Json(serde_json::json!({ "queued": true })),
                                 ))
                             }
-                            Err(_) => Err((StatusCode::NOT_FOUND, "file not found")),
                         }
-                    }
-                }
-            }),
+                    }),
+                )
+                .route(
+                    "/batch",
+                    post({
+                        let q = queue.clone();
+                        move |Json(payloads): Json<Vec<ProcessAuditJob>>| {
+                            let q = q.clone();
+                            async move {
+                                let count = payloads.len();
+                                let jobs: Vec<Box<dyn Job>> = payloads
+                                    .into_iter()
+                                    .map(|p| Box::new(p) as Box<dyn Job>)
+                                    .collect();
+                                q.push_batch(jobs).await.map_err(|e| {
+                                    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+                                })?;
+                                Ok::<_, (StatusCode, String)>((
+                                    StatusCode::ACCEPTED,
+                                    Json(serde_json::json!({ "queued_count": count })),
+                                ))
+                            }
+                        }
+                    }),
+                )
+                .route(
+                    "/stats",
+                    get({
+                        let q = queue.clone();
+                        move || {
+                            let q = q.clone();
+                            async move {
+                                let stats = q.stats().await.map_err(|e| {
+                                    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+                                })?;
+                                Ok::<_, (StatusCode, String)>((
+                                    StatusCode::OK,
+                                    Json(serde_json::json!({
+                                        "pending": stats.pending,
+                                        "in_flight": stats.in_flight,
+                                        "failed": stats.failed
+                                    })),
+                                ))
+                            }
+                        }
+                    }),
+                )
+                .layer(from_fn(require_csrf_for_cookie_session))
+                .layer(from_fn(require_auth)),
+        )
+
+        .nest(
+            "/mail",
+            Router::new()
+                .route(
+                    "/dispatch",
+                    post({
+                        let m = mail.clone();
+                        let q = queue.clone();
+                        move |Json(payload): Json<serde_json::Value>| {
+                            let m = m.clone();
+                            let q = q.clone();
+                            async move {
+                                let to = payload.get("to").and_then(|v| v.as_str()).unwrap_or("user@example.com");
+                                let subject = payload.get("subject").and_then(|v| v.as_str()).unwrap_or("System Notice");
+                                let body = payload.get("body").and_then(|v| v.as_str()).unwrap_or("<p>Hello!</p>");
+                                let msg = syathir::mail::Message::to(to).subject(subject).html(body);
+                                m.send_queued(&q, msg).await.map_err(|e| {
+                                    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+                                })?;
+                                Ok::<_, (StatusCode, String)>((
+                                    StatusCode::ACCEPTED,
+                                    Json(serde_json::json!({ "queued": true, "recipient": to })),
+                                ))
+                            }
+                        }
+                    }),
+                )
+                .layer(from_fn(require_csrf_for_cookie_session))
+                .layer(from_fn(require_auth)),
+        )
+
+        .nest(
+            "/storage",
+            Router::new()
+                .route(
+                    "/file",
+                    post({
+                        let s = storage.clone();
+                        move |body: Bytes| {
+                            let s = s.clone();
+                            async move {
+                                s.put("test_doc.txt", &body).await.map_err(|e| {
+                                    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+                                })?;
+                                Ok::<_, (StatusCode, String)>((StatusCode::CREATED, "file stored"))
+                            }
+                        }
+                    })
+                    .get({
+                        let s = storage.clone();
+                        move || {
+                            let s = s.clone();
+                            async move {
+                                match s.get("test_doc.txt").await {
+                                    Ok(bytes) => Ok(bytes),
+                                    Err(_) => Err((StatusCode::NOT_FOUND, "file not found")),
+                                }
+                            }
+                        }
+                    }),
+                )
+                .route(
+                    "/stream/{filename}",
+                    get({
+                        let s = storage.clone();
+                        move |Path(filename): Path<String>| {
+                            let s = s.clone();
+                            async move {
+                                match s.get_stream(&filename).await {
+                                    Ok(reader) => {
+                                        let stream = tokio_util::io::ReaderStream::new(reader);
+                                        let body = Body::from_stream(stream);
+                                        Ok::<_, (StatusCode, &'static str)>((
+                                            [(header::CONTENT_TYPE, "application/octet-stream")],
+                                            body,
+                                        ))
+                                    }
+                                    Err(_) => Err((StatusCode::NOT_FOUND, "file not found")),
+                                }
+                            }
+                        }
+                    }),
+                )
+                .layer(from_fn(require_csrf_for_cookie_session))
+                .layer(from_fn(require_auth)),
         )
 
         .route(
@@ -456,58 +561,68 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                         }
                     }),
                 )
-                .route(
-                    "/{channel}/publish",
-                    post({
-                        let hub = broadcast_hub.clone();
-                        move |Path(channel): Path<String>, Json(payload): Json<serde_json::Value>| {
-                            let hub = hub.clone();
-                            async move {
-                                let event_name = payload["event"].as_str().unwrap_or("message");
-                                let data = payload["data"].clone();
-                                let receivers = hub.publish(&channel, event_name, data).await;
-                                Json(serde_json::json!({ "published": true, "subscribers": receivers }))
-                            }
-                        }
-                    }),
+                .merge(
+                    Router::new()
+                        .route(
+                            "/{channel}/publish",
+                            post({
+                                let hub = broadcast_hub.clone();
+                                move |Path(channel): Path<String>, Json(payload): Json<serde_json::Value>| {
+                                    let hub = hub.clone();
+                                    async move {
+                                        let event_name = payload["event"].as_str().unwrap_or("message");
+                                        let data = payload["data"].clone();
+                                        let receivers = hub.publish(&channel, event_name, data).await;
+                                        Json(serde_json::json!({ "published": true, "subscribers": receivers }))
+                                    }
+                                }
+                            }),
+                        )
+                        .layer(from_fn(require_csrf_for_cookie_session))
+                        .layer(from_fn(require_auth)),
                 ),
         )
 
         .route(
             "/webhooks/payment",
-            post(|headers: HeaderMap, body: Bytes| async move {
-                const WEBHOOK_SECRET: &[u8] = DEMO_WEBHOOK_HMAC_SECRET;
-                let signature = headers
-                    .get("x-signature")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or_default();
+            post({
+                let webhook_hmac_secret = webhook_hmac_secret.clone();
+                move |headers: HeaderMap, body: Bytes| {
+                    let webhook_hmac_secret = webhook_hmac_secret.clone();
+                    async move {
+                        let signature = headers
+                            .get("x-signature")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default();
 
-                let timestamp = headers
-                    .get("x-timestamp")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .unwrap_or_default();
+                        let timestamp = headers
+                            .get("x-timestamp")
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|s| s.parse::<u64>().ok())
+                            .unwrap_or_default();
 
-                let verified = WebhookVerifier::verify_timestamped_hmac(
-                    WEBHOOK_SECRET,
-                    &body,
-                    timestamp,
-                    signature,
-                    300,
-                )
-                .unwrap_or(false);
+                        let verified = WebhookVerifier::verify_timestamped_hmac(
+                            &webhook_hmac_secret,
+                            &body,
+                            timestamp,
+                            signature,
+                            300,
+                        )
+                        .unwrap_or(false);
 
-                if !verified {
-                    return (
-                        StatusCode::UNAUTHORIZED,
-                        Json(serde_json::json!({ "error": "Invalid webhook signature or expired timestamp" })),
-                    );
+                        if !verified {
+                            return (
+                                StatusCode::UNAUTHORIZED,
+                                Json(serde_json::json!({ "error": "Invalid webhook signature or expired timestamp" })),
+                            );
+                        }
+
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({ "status": "processed", "verified": true })),
+                        )
+                    }
                 }
-
-                (
-                    StatusCode::OK,
-                    Json(serde_json::json!({ "status": "processed", "verified": true })),
-                )
             }),
         )
 
@@ -601,8 +716,10 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
             "/api/webhooks/standard",
             post({
                 let replay_guard = syathir::WebhookReplayGuard::new(300);
+                let standard_webhook_secret = standard_webhook_secret.clone();
                 move |headers: HeaderMap, body: Bytes| {
                     let replay_guard = replay_guard.clone();
+                    let standard_webhook_secret = standard_webhook_secret.clone();
                     async move {
                         let msg_id = headers
                             .get(HEADER_WEBHOOK_ID)
@@ -618,9 +735,13 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or_default();
 
-                        let secret = DEMO_STANDARD_WEBHOOK_SECRET;
                         match WebhookVerifier::verify_standard_webhook(
-                            secret, msg_id, timestamp, &body, sig, 300,
+                            &standard_webhook_secret,
+                            msg_id,
+                            timestamp,
+                            &body,
+                            sig,
+                            300,
                         ) {
                             Ok(true) => {
                                 if !replay_guard.check_and_record(msg_id) {
@@ -684,22 +805,28 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
 
         .route(
             "/api/signed-transfer",
-            post(|headers: HeaderMap| async move {
-                let sig_input = headers.get(HEADER_SIGNATURE_INPUT).and_then(|v| v.to_str().ok()).unwrap_or_default();
-                let sig = headers.get(HEADER_SIGNATURE).and_then(|v| v.to_str().ok()).unwrap_or_default();
+            post({
+                let http_signing_secret = http_signing_secret.clone();
+                move |headers: HeaderMap| {
+                    let http_signing_secret = http_signing_secret.clone();
+                    async move {
+                        let sig_input = headers.get(HEADER_SIGNATURE_INPUT).and_then(|v| v.to_str().ok()).unwrap_or_default();
+                        let sig = headers.get(HEADER_SIGNATURE).and_then(|v| v.to_str().ok()).unwrap_or_default();
 
-                match HttpMessageSigner::verify(
-                    DEMO_HTTP_SIGNING_SECRET,
-                    "sig1",
-                    "POST",
-                    "/api/signed-transfer",
-                    "api.syathir.dev",
-                    sig_input,
-                    sig,
-                    300,
-                ) {
-                    Ok(true) => (StatusCode::OK, Json(serde_json::json!({ "signature_verified": true }))).into_response(),
-                    _ => (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "signature_verified": false }))).into_response(),
+                        match HttpMessageSigner::verify(
+                            &http_signing_secret,
+                            "sig1",
+                            "POST",
+                            "/api/signed-transfer",
+                            "api.syathir.dev",
+                            sig_input,
+                            sig,
+                            300,
+                        ) {
+                            Ok(true) => (StatusCode::OK, Json(serde_json::json!({ "signature_verified": true }))).into_response(),
+                            _ => (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "signature_verified": false }))).into_response(),
+                        }
+                    }
                 }
             }),
         )

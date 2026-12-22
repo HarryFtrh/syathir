@@ -155,12 +155,7 @@ impl TestClient {
         }
     }
 
-    fn build_request(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<Vec<u8>>,
-    ) -> Request<Body> {
+    fn build_request(&self, method: Method, path: &str, body: Option<Vec<u8>>) -> Request<Body> {
         let mut builder = Request::builder().method(method).uri(path);
         if body.is_some() {
             builder = builder.header(header::CONTENT_TYPE, "application/json");
@@ -311,8 +306,7 @@ impl TestResponse {
                 Value::Array(arr) => part.parse::<usize>().ok().and_then(|i| arr.get(i)),
                 _ => cur.get(part),
             };
-            cur = next
-                .unwrap_or_else(|| panic!("missing json path `{path}` at `{part}` in {got}"));
+            cur = next.unwrap_or_else(|| panic!("missing json path `{path}` at `{part}` in {got}"));
         }
         assert_eq!(cur, expected, "path `{path}`");
         self
@@ -394,7 +388,9 @@ pub async fn refresh_database(
     migrations_dir: impl AsRef<std::path::Path>,
 ) -> syathir_core::Result<syathir_orm::Db> {
     let db = syathir_orm::Db::memory().await?;
-    syathir_orm::Migrator::new(migrations_dir.as_ref()).up(&db).await?;
+    syathir_orm::Migrator::new(migrations_dir.as_ref())
+        .up(&db)
+        .await?;
     Ok(db)
 }
 
@@ -404,7 +400,9 @@ pub async fn refresh_database_embedded(
     entries: &[(&str, &str)],
 ) -> syathir_core::Result<syathir_orm::Db> {
     let db = syathir_orm::Db::memory().await?;
-    syathir_orm::Migrator::from_embedded(entries).up(&db).await?;
+    syathir_orm::Migrator::from_embedded(entries)
+        .up(&db)
+        .await?;
     Ok(db)
 }
 
@@ -415,7 +413,9 @@ pub async fn refresh_database_url(
     migrations_dir: impl AsRef<std::path::Path>,
 ) -> syathir_core::Result<syathir_orm::Db> {
     let db = syathir_orm::Db::connect(url).await?;
-    syathir_orm::Migrator::new(migrations_dir.as_ref()).up(&db).await?;
+    syathir_orm::Migrator::new(migrations_dir.as_ref())
+        .up(&db)
+        .await?;
     Ok(db)
 }
 
@@ -490,7 +490,10 @@ mod tests {
     async fn assert_json_path_supports_array_indices() {
         let router = Router::new().route("/echo", post(echo));
         TestClient::new(router)
-            .post_json("/echo", &json!({ "items": [{ "name": "first" }, { "name": "second" }] }))
+            .post_json(
+                "/echo",
+                &json!({ "items": [{ "name": "first" }, { "name": "second" }] }),
+            )
             .await
             .assert_ok()
             .assert_json_path("items.1.name", &json!("second"));
@@ -499,15 +502,19 @@ mod tests {
     #[tokio::test]
     async fn test_fluent_assertions_and_dump() {
         let router = Router::new()
-            .route("/redirect", get(|| async {
-                axum::response::Redirect::to("/dashboard")
-            }))
-            .route("/html", get(|| async {
-                (
-                    [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
-                    "<h1>Welcome to Syathir</h1>",
-                )
-            }));
+            .route(
+                "/redirect",
+                get(|| async { axum::response::Redirect::to("/dashboard") }),
+            )
+            .route(
+                "/html",
+                get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        "<h1>Welcome to Syathir</h1>",
+                    )
+                }),
+            );
 
         let client = TestClient::new(router);
 
@@ -545,11 +552,20 @@ mod tests {
             .route("/unauth", get(|| async { StatusCode::UNAUTHORIZED }))
             .route("/forbid", get(|| async { StatusCode::FORBIDDEN }))
             .route("/notfound", get(|| async { StatusCode::NOT_FOUND }))
-            .route("/unproc", get(|| async { StatusCode::UNPROCESSABLE_ENTITY }))
-            .route("/cookie-check", get(|headers: axum::http::HeaderMap| async move {
-                let cookie = headers.get("cookie").and_then(|v| v.to_str().ok()).unwrap_or("");
-                Json(json!({ "cookie": cookie }))
-            }));
+            .route(
+                "/unproc",
+                get(|| async { StatusCode::UNPROCESSABLE_ENTITY }),
+            )
+            .route(
+                "/cookie-check",
+                get(|headers: axum::http::HeaderMap| async move {
+                    let cookie = headers
+                        .get("cookie")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    Json(json!({ "cookie": cookie }))
+                }),
+            );
 
         let client = TestClient::new(router);
         client.post("/created").await.assert_created();
@@ -590,7 +606,10 @@ mod tests {
             .route(
                 "/check-csrf",
                 post(|headers: axum::http::HeaderMap| async move {
-                    let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("");
+                    let cookie = headers
+                        .get(header::COOKIE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
                     let csrf = headers
                         .get("csrf-token")
                         .or_else(|| headers.get("x-csrf-token"))
@@ -610,17 +629,17 @@ mod tests {
                         // Keep sender alive beyond collect timeout to ensure get_sse never hangs.
                         tokio::time::sleep(Duration::from_secs(10)).await;
                     });
-                    syathir_http::realtime::sse::mpsc_sse_response(
-                        rx,
-                        Some(Duration::from_secs(5)),
-                    )
+                    syathir_http::realtime::sse::mpsc_sse_response(rx, Some(Duration::from_secs(5)))
                 }),
             );
 
         let base = TestClient::new(router);
         let init_resp = base.get("/set-cookies").await;
         assert_eq!(init_resp.cookie("session").as_deref(), Some("tok_abc"));
-        assert_eq!(init_resp.cookie("_syathir_csrf").as_deref(), Some("csrf_999"));
+        assert_eq!(
+            init_resp.cookie("_syathir_csrf").as_deref(),
+            Some("csrf_999")
+        );
 
         let authed = base
             .clone()
@@ -635,6 +654,9 @@ mod tests {
         let sse_resp = base
             .get_sse("/events", 1024, Duration::from_millis(80))
             .await;
-        sse_resp.assert_ok().assert_see("event: ping").assert_see("data: hello");
+        sse_resp
+            .assert_ok()
+            .assert_see("event: ping")
+            .assert_see("data: hello");
     }
 }

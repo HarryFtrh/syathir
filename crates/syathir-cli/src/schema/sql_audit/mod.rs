@@ -409,7 +409,6 @@ fn extract_pub_struct_name(line: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-
 mod lexers;
 mod sql_refs;
 

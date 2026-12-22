@@ -15,7 +15,6 @@ pub const HEADER_SEC_CH_VIEWPORT_WIDTH: &str = "sec-ch-viewport-width";
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ClientHints {
-
     pub is_mobile: bool,
 
     pub platform: Option<String>,
@@ -33,10 +32,7 @@ where
 {
     type Rejection = Infallible;
 
-    async fn from_request_parts(
-        parts: &mut Parts,
-        _state: &S,
-    ) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         let is_mobile = parts
             .headers
             .get(HEADER_SEC_CH_UA_MOBILE)
@@ -132,7 +128,9 @@ mod tests {
             .unwrap();
 
         let (mut parts, _) = req.into_parts();
-        let hints = ClientHints::from_request_parts(&mut parts, &()).await.unwrap();
+        let hints = ClientHints::from_request_parts(&mut parts, &())
+            .await
+            .unwrap();
 
         assert!(hints.is_mobile);
         assert_eq!(hints.platform.as_deref(), Some("Android"));
@@ -146,7 +144,10 @@ mod tests {
             .route("/", get(|| async { "hello" }))
             .layer(axum::middleware::from_fn(client_hints_middleware));
 
-        let req = axum::http::Request::builder().uri("/").body(Body::empty()).unwrap();
+        let req = axum::http::Request::builder()
+            .uri("/")
+            .body(Body::empty())
+            .unwrap();
         let res = app.oneshot(req).await.unwrap();
 
         let headers = res.headers();

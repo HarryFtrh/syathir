@@ -8,7 +8,6 @@ use syathir_core::{Result, SyathirError};
 
 #[derive(Clone, Debug, Default)]
 pub struct FixtureReport {
-
     pub tables_count: usize,
 
     pub total_rows: usize,
@@ -23,7 +22,6 @@ pub struct FixtureTable {
 }
 
 impl FixtureTable {
-
     fn extract_table_name(path: &Path) -> String {
         let stem = path
             .file_stem()
@@ -31,7 +29,8 @@ impl FixtureTable {
             .unwrap_or("fixture");
         // Support numeric ordering prefixes like `01_roles.json` or `02-role_permissions.json` -> `roles`
         if let Some((prefix, rest)) = stem.split_once(['_', '-']) {
-            if !prefix.is_empty() && prefix.chars().all(|c| c.is_ascii_digit()) && !rest.is_empty() {
+            if !prefix.is_empty() && prefix.chars().all(|c| c.is_ascii_digit()) && !rest.is_empty()
+            {
                 return rest.to_string();
             }
         }
@@ -39,8 +38,9 @@ impl FixtureTable {
     }
 
     pub fn from_json_file(path: &Path) -> Result<Self> {
-        let content = fs::read_to_string(path)
-            .map_err(|e| SyathirError::Config(format!("Failed to read fixture file {:?}: {e}", path)))?;
+        let content = fs::read_to_string(path).map_err(|e| {
+            SyathirError::Config(format!("Failed to read fixture file {:?}: {e}", path))
+        })?;
         let table_name = Self::extract_table_name(path);
 
         let val: JsonValue = serde_json::from_str(&content)
@@ -75,7 +75,12 @@ impl FixtureTable {
         let mut lines = content.lines().filter(|l| !l.trim().is_empty());
         let header_line = match lines.next() {
             Some(h) => h,
-            None => return Ok(Self { table_name, rows: Vec::new() }),
+            None => {
+                return Ok(Self {
+                    table_name,
+                    rows: Vec::new(),
+                })
+            }
         };
 
         let headers: Vec<String> = parse_csv_line(header_line);
@@ -155,46 +160,56 @@ fn parse_inferred_value(s: &str) -> JsonValue {
 pub struct FixtureLoader;
 
 impl FixtureLoader {
+    pub async fn load_directory(db: &DatabaseConnection, dir_path: &Path) -> Result<FixtureReport> {
+        let dir_owned = dir_path.to_path_buf();
+        let tables = tokio::task::spawn_blocking(move || -> Result<Vec<FixtureTable>> {
+            if !dir_owned.exists() {
+                return Ok(Vec::new());
+            }
 
-    pub async fn load_directory(
-        db: &DatabaseConnection,
-        dir_path: &Path,
-    ) -> Result<FixtureReport> {
-        if !dir_path.exists() {
-            return Ok(FixtureReport::default());
-        }
+            let mut entries: Vec<PathBuf> = fs::read_dir(&dir_owned)
+                .map_err(|e| {
+                    SyathirError::Config(format!(
+                        "Failed to read fixture directory {:?}: {e}",
+                        dir_owned
+                    ))
+                })?
+                .filter_map(|e| e.ok().map(|ent| ent.path()))
+                .filter(|p| {
+                    if let Some(ext) = p.extension().and_then(|x| x.to_str()) {
+                        ext.eq_ignore_ascii_case("json") || ext.eq_ignore_ascii_case("csv")
+                    } else {
+                        false
+                    }
+                })
+                .collect();
 
-        let mut entries: Vec<PathBuf> = fs::read_dir(dir_path)
-            .map_err(|e| SyathirError::Config(format!("Failed to read fixture directory {:?}: {e}", dir_path)))?
-            .filter_map(|e| e.ok().map(|ent| ent.path()))
-            .filter(|p| {
-                if let Some(ext) = p.extension().and_then(|x| x.to_str()) {
-                    ext.eq_ignore_ascii_case("json") || ext.eq_ignore_ascii_case("csv")
+            entries.sort();
+
+            let mut loaded = Vec::with_capacity(entries.len());
+            for file_path in entries {
+                let ext = file_path
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+
+                let table = if ext == "json" {
+                    FixtureTable::from_json_file(&file_path)?
+                } else if ext == "csv" {
+                    FixtureTable::from_csv_file(&file_path)?
                 } else {
-                    false
-                }
-            })
-            .collect();
-
-        entries.sort();
+                    continue;
+                };
+                loaded.push(table);
+            }
+            Ok(loaded)
+        })
+        .await
+        .map_err(|e| SyathirError::Internal(format!("Fixture loading task failed: {e}")))??;
 
         let mut report = FixtureReport::default();
-
-        for file_path in entries {
-            let ext = file_path
-                .extension()
-                .and_then(|x| x.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-
-            let table = if ext == "json" {
-                FixtureTable::from_json_file(&file_path)?
-            } else if ext == "csv" {
-                FixtureTable::from_csv_file(&file_path)?
-            } else {
-                continue;
-            };
-
+        for table in tables {
             let inserted_count = Self::insert_table(db, &table).await?;
             report.tables_count += 1;
             report.total_rows += inserted_count;
@@ -204,10 +219,7 @@ impl FixtureLoader {
         Ok(report)
     }
 
-    pub async fn insert_table(
-        db: &DatabaseConnection,
-        table: &FixtureTable,
-    ) -> Result<usize> {
+    pub async fn insert_table(db: &DatabaseConnection, table: &FixtureTable) -> Result<usize> {
         if table.rows.is_empty() {
             return Ok(0);
         }
@@ -280,10 +292,12 @@ impl FixtureLoader {
             };
 
             let stmt = Statement::from_sql_and_values(backend, sql, values);
-            let exec_res = db
-                .execute(stmt)
-                .await
-                .map_err(|e| SyathirError::Database(format!("Failed to insert fixture into '{}': {e}", table.table_name)))?;
+            let exec_res = db.execute(stmt).await.map_err(|e| {
+                SyathirError::Database(format!(
+                    "Failed to insert fixture into '{}': {e}",
+                    table.table_name
+                ))
+            })?;
 
             count += exec_res.rows_affected() as usize;
         }
@@ -342,7 +356,10 @@ mod tests {
 
         let second = FixtureLoader::load_directory(&db.conn, &dir).await.unwrap();
         assert_eq!(second.tables_count, 1);
-        assert_eq!(second.total_rows, 0, "re-running fixtures must be idempotent");
+        assert_eq!(
+            second.total_rows, 0,
+            "re-running fixtures must be idempotent"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -362,6 +379,45 @@ mod tests {
     fn test_parse_inferred_values() {
         assert_eq!(parse_inferred_value("true"), JsonValue::Bool(true));
         assert_eq!(parse_inferred_value("1024"), JsonValue::Number(1024.into()));
-        assert_eq!(parse_inferred_value("hello world"), JsonValue::String("hello world".into()));
+        assert_eq!(
+            parse_inferred_value("hello world"),
+            JsonValue::String("hello world".into())
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_fixture_loader_nonblocking_json_csv_and_missing_dir() {
+        let db = crate::Db::connect("sqlite::memory:").await.unwrap();
+        db.conn
+            .execute_unprepared("CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT NOT NULL);")
+            .await
+            .unwrap();
+        db.conn
+            .execute_unprepared("CREATE TABLE tags (id INTEGER PRIMARY KEY, label TEXT NOT NULL);")
+            .await
+            .unwrap();
+
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("does_not_exist");
+        let empty_report = FixtureLoader::load_directory(&db.conn, &missing)
+            .await
+            .unwrap();
+        assert_eq!(empty_report.tables_count, 0);
+        assert_eq!(empty_report.total_rows, 0);
+
+        std::fs::write(
+            tmp.path().join("01_roles.json"),
+            r#"[{"id": 1, "name": "admin"}]"#,
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("02_tags.csv"), "id,label\n1,urgent\n").unwrap();
+
+        let report = FixtureLoader::load_directory(&db.conn, tmp.path())
+            .await
+            .unwrap();
+        assert_eq!(report.tables_count, 2);
+        assert_eq!(report.total_rows, 2);
+        assert_eq!(report.details.get("roles"), Some(&1));
+        assert_eq!(report.details.get("tags"), Some(&1));
     }
 }

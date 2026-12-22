@@ -24,7 +24,6 @@ impl Default for MemoryEngine {
 }
 
 impl MemoryEngine {
-
     pub fn new() -> Self {
         Self::default()
     }
@@ -34,7 +33,11 @@ impl MemoryEngine {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        let parsed: Vec<String> = fields.into_iter().map(Into::into).filter(|s| !s.is_empty()).collect();
+        let parsed: Vec<String> = fields
+            .into_iter()
+            .map(Into::into)
+            .filter(|s| !s.is_empty())
+            .collect();
         if !parsed.is_empty() {
             self.scope_fields = parsed;
         }
@@ -71,7 +74,6 @@ impl SearchEngine for MemoryEngine {
         let mut matched: Vec<SearchDocument> = docs_map
             .values()
             .filter(|doc| {
-
                 for (scope_k, scope_v) in &query.scopes {
                     match doc.scopes.get(scope_k) {
                         Some(val) if val == scope_v => {}
@@ -180,9 +182,12 @@ impl SearchEngine for MemoryEngine {
     async fn index_documents(&self, index: &str, docs: &[SearchDocument]) -> Result<()> {
         let mut indexes = self.indexes.write().unwrap_or_else(|e| e.into_inner());
         let map = indexes.entry(index.to_string()).or_default();
-        const MAX_MEMORY_DOCS_PER_INDEX: usize = 20_000;
-        if map.len() > MAX_MEMORY_DOCS_PER_INDEX {
-            let to_remove: Vec<String> = map.keys().take(2_000).cloned().collect();
+        let max_docs = syathir_core::env_parse("SEARCH_MEMORY_MAX_DOCS", 20_000usize)
+            .unwrap_or(20_000)
+            .max(16);
+        if map.len() > max_docs {
+            let evict = (max_docs / 10).max(1);
+            let to_remove: Vec<String> = map.keys().take(evict).cloned().collect();
             for k in to_remove {
                 map.remove(&k);
             }

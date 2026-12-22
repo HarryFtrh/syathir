@@ -9,10 +9,7 @@ pub const ENCRYPTED_PAYLOAD_PREFIX: &str = "SYQENC1:";
 pub const ENCRYPTED_PAYLOAD_V2_PREFIX: &str = "SYQENC2:";
 
 pub fn resolve_queue_ring() -> Result<syathir_core::DomainKeyRing> {
-    syathir_core::DomainKeyRing::resolve(
-        syathir_core::KeyDomain::Queue,
-        "syathir-dev-queue-secret",
-    )
+    syathir_core::DomainKeyRing::resolve(syathir_core::KeyDomain::Queue, "syathir-dev-queue-secret")
 }
 
 pub fn resolve_queue_secret() -> Result<String> {
@@ -67,42 +64,18 @@ pub fn encrypt_payload_with_aad(plaintext: &str, aad: &str, secret: &str) -> Res
 
 /// Decrypt a `SYQENC2:` payload enforcing matching AAD, with backward-compatible fallback for `SYQENC1:`.
 pub fn decrypt_payload_with_aad(payload: &str, aad: &str, secret: &str) -> Result<String> {
-    if let Some(b64) = payload.strip_prefix(ENCRYPTED_PAYLOAD_V2_PREFIX) {
-        let raw = base64::engine::general_purpose::STANDARD
-            .decode(b64)
-            .map_err(|e| {
-                SyathirError::Validation(format!("Invalid encrypted queue payload base64: {e}"))
-            })?;
-        if raw.len() < 12 + 16 {
-            return Err(SyathirError::Validation(
-                "Truncated encrypted queue payload".into(),
-            ));
-        }
-        let (nonce_bytes, ciphertext) = raw.split_at(12);
-        let key = derive_key(secret);
-        let cipher = Aes256Gcm::new_from_slice(&*key)
-            .map_err(|e| SyathirError::Internal(format!("queue cipher init failed: {e}")))?;
-        let nonce = Nonce::try_from(nonce_bytes)
-            .map_err(|_| SyathirError::Validation("Invalid queue payload nonce".into()))?;
-        let plaintext = cipher
-            .decrypt(
-                &nonce,
-                Payload {
-                    msg: ciphertext,
-                    aad: aad.as_bytes(),
-                },
-            )
-            .map_err(|_| {
-                SyathirError::Validation(
-                    "Queue payload decryption failed (wrong key, mismatched AAD, or tampered payload)"
-                        .into(),
-                )
-            })?;
-        return String::from_utf8(plaintext).map_err(|e| {
-            SyathirError::Validation(format!("Decrypted queue payload is not UTF-8: {e}"))
-        });
+    if payload.starts_with(ENCRYPTED_PAYLOAD_V2_PREFIX) {
+        return decrypt_payload_with_aad_strict(payload, aad, secret);
     }
     decrypt_payload_with_secret(payload, secret)
+}
+
+/// Strict AAD decryption: ONLY accepts `SYQENC2:` ciphertexts bound to `aad`,
+/// rejecting legacy non-AAD `SYQENC1:` downgrade attempts and plaintext payloads.
+pub fn decrypt_payload_with_aad_strict(payload: &str, aad: &str, secret: &str) -> Result<String> {
+    let (nonce_bytes, ciphertext) = decode_wire_with_prefix(payload, ENCRYPTED_PAYLOAD_V2_PREFIX)?;
+    let key = derive_key(secret);
+    decrypt_with_key_bytes_aad(&nonce_bytes, &ciphertext, aad.as_bytes(), &key)
 }
 
 pub fn encrypt_payload_with_secret(plaintext: &str, secret: &str) -> Result<String> {
@@ -129,24 +102,55 @@ fn decrypt_with_key_bytes(nonce_bytes: &[u8], ciphertext: &[u8], key: &[u8; 32])
         .map_err(|e| SyathirError::Internal(format!("queue cipher init failed: {e}")))?;
     let nonce = Nonce::try_from(nonce_bytes)
         .map_err(|_| SyathirError::Validation("Invalid queue payload nonce".into()))?;
+    let plaintext = cipher.decrypt(&nonce, ciphertext).map_err(|_| {
+        SyathirError::Validation(
+            "Queue payload decryption failed (wrong APP_KEY or tampered payload)".into(),
+        )
+    })?;
+    String::from_utf8(plaintext)
+        .map_err(|e| SyathirError::Validation(format!("Decrypted queue payload is not UTF-8: {e}")))
+}
+
+fn decrypt_with_key_bytes_aad(
+    nonce_bytes: &[u8],
+    ciphertext: &[u8],
+    aad: &[u8],
+    key: &[u8; 32],
+) -> Result<String> {
+    let cipher = Aes256Gcm::new_from_slice(key)
+        .map_err(|e| SyathirError::Internal(format!("queue cipher init failed: {e}")))?;
+    let nonce = Nonce::try_from(nonce_bytes)
+        .map_err(|_| SyathirError::Validation("Invalid queue payload nonce".into()))?;
     let plaintext = cipher
-        .decrypt(&nonce, ciphertext)
+        .decrypt(
+            &nonce,
+            Payload {
+                msg: ciphertext,
+                aad,
+            },
+        )
         .map_err(|_| {
             SyathirError::Validation(
-                "Queue payload decryption failed (wrong APP_KEY or tampered payload)".into(),
+                "Queue payload decryption failed (wrong key, mismatched AAD, or tampered payload)"
+                    .into(),
             )
         })?;
     String::from_utf8(plaintext)
         .map_err(|e| SyathirError::Validation(format!("Decrypted queue payload is not UTF-8: {e}")))
 }
 
-fn decode_wire(payload: &str) -> Result<(Vec<u8>, Vec<u8>)> {
-    let b64 = payload.strip_prefix(ENCRYPTED_PAYLOAD_PREFIX).ok_or_else(|| {
-        SyathirError::Validation("Job payload is not encrypted with SYQENC1 format".into())
+fn decode_wire_with_prefix(payload: &str, prefix: &str) -> Result<(Vec<u8>, Vec<u8>)> {
+    let b64 = payload.strip_prefix(prefix).ok_or_else(|| {
+        SyathirError::Validation(format!(
+            "Job payload is not encrypted with {} format",
+            prefix.trim_end_matches(':')
+        ))
     })?;
     let raw = base64::engine::general_purpose::STANDARD
         .decode(b64)
-        .map_err(|e| SyathirError::Validation(format!("Invalid encrypted queue payload base64: {e}")))?;
+        .map_err(|e| {
+            SyathirError::Validation(format!("Invalid encrypted queue payload base64: {e}"))
+        })?;
     if raw.len() < 12 + 16 {
         return Err(SyathirError::Validation(
             "Truncated encrypted queue payload".into(),
@@ -154,6 +158,10 @@ fn decode_wire(payload: &str) -> Result<(Vec<u8>, Vec<u8>)> {
     }
     let (nonce_bytes, ciphertext) = raw.split_at(12);
     Ok((nonce_bytes.to_vec(), ciphertext.to_vec()))
+}
+
+fn decode_wire(payload: &str) -> Result<(Vec<u8>, Vec<u8>)> {
+    decode_wire_with_prefix(payload, ENCRYPTED_PAYLOAD_PREFIX)
 }
 
 pub fn decrypt_payload_with_secret(payload: &str, secret: &str) -> Result<String> {
@@ -191,8 +199,21 @@ pub fn decrypt_payload_strict(payload: &str) -> Result<String> {
             "Unencrypted queue payload rejected by encrypted handler".into(),
         ));
     }
-    let (nonce_bytes, ciphertext) = decode_wire(payload)?;
     let ring = resolve_queue_ring()?;
+    if payload.starts_with(ENCRYPTED_PAYLOAD_V2_PREFIX) {
+        let (nonce_bytes, ciphertext) =
+            decode_wire_with_prefix(payload, ENCRYPTED_PAYLOAD_V2_PREFIX)?;
+        for key in ring.all_keys() {
+            if let Ok(plain) = decrypt_with_key_bytes_aad(&nonce_bytes, &ciphertext, b"", key) {
+                return Ok(plain);
+            }
+        }
+        return Err(SyathirError::Validation(
+            "SYQENC2 payload decryption failed (use decrypt_payload_with_aad_strict when payload is bound to non-empty AAD)"
+                .into(),
+        ));
+    }
+    let (nonce_bytes, ciphertext) = decode_wire(payload)?;
     for key in ring.all_keys() {
         if let Ok(plain) = decrypt_with_key_bytes(&nonce_bytes, &ciphertext, key) {
             return Ok(plain);
@@ -205,7 +226,8 @@ pub fn decrypt_payload_strict(payload: &str) -> Result<String> {
         }
     }
     Err(SyathirError::Validation(
-        "Queue payload decryption failed (wrong APP_KEY/QUEUE_ENCRYPTION_KEY or tampered payload)".into(),
+        "Queue payload decryption failed (wrong APP_KEY/QUEUE_ENCRYPTION_KEY or tampered payload)"
+            .into(),
     ))
 }
 
@@ -230,7 +252,10 @@ mod tests {
 
         assert!(is_encrypted_payload(&enc1));
         assert!(!enc1.contains("849201"));
-        assert_ne!(enc1, enc2, "random 96-bit nonce must produce distinct ciphertexts");
+        assert_ne!(
+            enc1, enc2,
+            "random 96-bit nonce must produce distinct ciphertexts"
+        );
 
         let dec = decrypt_payload_with_secret(&enc1, secret).unwrap();
         assert_eq!(dec, plain);
@@ -258,5 +283,37 @@ mod tests {
             decrypt_payload_with_aad(&enc, "emails:send", secret).is_err(),
             "swapping encrypted job payload to another queue/job AAD must fail"
         );
+    }
+
+    #[test]
+    fn queue_payload_aad_strict_rejects_syqenc1_downgrade_and_strict_accepts_syqenc2() {
+        let secret = "super-secret-queue-key-32-bytes!";
+        let plain = r#"{"secret":"token"}"#;
+        let v1 = encrypt_payload_with_secret(plain, secret).unwrap();
+        let v2 = encrypt_payload_with_aad(plain, "billing:charge", secret).unwrap();
+
+        // Non-strict still accepts SYQENC1 for migration.
+        assert_eq!(
+            decrypt_payload_with_aad(&v1, "billing:charge", secret).unwrap(),
+            plain
+        );
+        // Strict rejects SYQENC1 downgrade and plaintext.
+        assert!(decrypt_payload_with_aad_strict(&v1, "billing:charge", secret).is_err());
+        assert!(decrypt_payload_with_aad_strict(plain, "billing:charge", secret).is_err());
+        // Strict accepts matching SYQENC2 and rejects wrong AAD.
+        assert_eq!(
+            decrypt_payload_with_aad_strict(&v2, "billing:charge", secret).unwrap(),
+            plain
+        );
+        assert!(decrypt_payload_with_aad_strict(&v2, "emails:send", secret).is_err());
+
+        // decrypt_payload_strict accepts SYQENC2 encrypted with the resolved queue ring & empty AAD.
+        let ring = resolve_queue_ring().unwrap();
+        let v2_empty = encrypt_payload_with_aad(plain, "", ring.raw_primary()).unwrap();
+        assert_eq!(decrypt_payload_strict(&v2_empty).unwrap(), plain);
+        // Non-empty AAD gives a clear error instead of claiming "not SYQENC1".
+        let v2_bound = encrypt_payload_with_aad(plain, "orders:ship", ring.raw_primary()).unwrap();
+        let err = decrypt_payload_strict(&v2_bound).unwrap_err();
+        assert!(err.to_string().contains("SYQENC2"));
     }
 }

@@ -258,7 +258,9 @@ fn test_diff_altered_field_and_dropped_index_mysql() {
     assert!(mysql_sql.contains("DROP INDEX idx_items_description ON items;"));
     assert!(!mysql_sql.contains("PRAGMA"));
     assert!(!mysql_sql.contains("DROP INDEX IF EXISTS"));
-    assert!(mysql_sql.contains("ALTER TABLE items MODIFY COLUMN description VARCHAR(100) NOT NULL;"));
+    assert!(
+        mysql_sql.contains("ALTER TABLE items MODIFY COLUMN description VARCHAR(100) NOT NULL;")
+    );
     assert!(mysql_sql.contains("ALTER TABLE items MODIFY COLUMN notes VARCHAR(255) NULL;"));
     assert!(mysql_sql.contains("CREATE UNIQUE INDEX idx_items_description ON items (description);"));
 }
@@ -293,4 +295,72 @@ fn test_diff_sqlite_rebuild_with_added_field_avoids_down_drop_conflict() {
     assert!(up.contains("CREATE INDEX IF NOT EXISTS idx_entries_slug ON entries (slug);"));
     assert!(!down.contains("DROP COLUMN extra;"));
     assert!(down.contains("PRIMARY KEY (a, b)"));
+}
+
+#[test]
+fn test_diff_detects_timestamps_and_soft_deletes_changes() {
+    let v1 = validate_schema(&parse_str("model Post { id id @primary\n title string }").unwrap())
+        .unwrap();
+    let v2 = validate_schema(
+        &parse_str("model Post { id id @primary\n title string\n @timestamps\n @soft_deletes }")
+            .unwrap(),
+    )
+    .unwrap();
+
+    let diff = diff_schemas(&v1, &v2);
+    assert_eq!(diff.altered_models.len(), 1);
+    let m_diff = &diff.altered_models[0];
+    assert!(m_diff.timestamps_changed);
+    assert!(m_diff.soft_deletes_changed);
+    assert_eq!(m_diff.added_fields.len(), 3);
+
+    // Flag-only change (e.g. programmatic IR without synthetic columns yet)
+    let mut old_ir = v1.clone();
+    let mut new_ir = v1;
+    old_ir.models[0].has_timestamps = false;
+    new_ir.models[0].has_timestamps = true;
+    new_ir.models[0].is_soft_deletes = true;
+    let flag_diff = diff_schemas(&old_ir, &new_ir);
+    assert_eq!(flag_diff.altered_models.len(), 1);
+    let fm = &flag_diff.altered_models[0];
+    assert!(fm.timestamps_changed);
+    assert!(fm.soft_deletes_changed);
+    let names: Vec<&str> = fm.added_fields.iter().map(|f| f.name.as_str()).collect();
+    assert!(names.contains(&"created_at"));
+    assert!(names.contains(&"updated_at"));
+    assert!(names.contains(&"deleted_at"));
+}
+
+#[test]
+fn test_diff_unique_and_index_do_not_emit_duplicate_indexes() {
+    let v1 = validate_schema(
+        &parse_str("model User { id id @primary\n email string @unique }").unwrap(),
+    )
+    .unwrap();
+    let v2 = validate_schema(
+        &parse_str("model User { id id @primary\n email string @unique @index }").unwrap(),
+    )
+    .unwrap();
+    let same_idx = diff_schemas(&v1, &v2);
+    assert!(
+        same_idx.is_empty(),
+        "adding @index to an already @unique field should not emit a duplicate index diff: {:?}",
+        same_idx
+    );
+
+    let v3 =
+        validate_schema(&parse_str("model User { id id @primary\n email string @index }").unwrap())
+            .unwrap();
+    let upgrade = diff_schemas(&v3, &v2);
+    assert_eq!(upgrade.altered_models.len(), 1);
+    let um = &upgrade.altered_models[0];
+    assert_eq!(um.dropped_indexes.len(), 1);
+    assert!(!um.dropped_indexes[0].is_unique);
+    assert_eq!(um.added_indexes.len(), 1);
+    assert!(um.added_indexes[0].is_unique);
+    let sql = generate_diff_migration_sql(&upgrade, "upgrade_email_idx", &PostgresDialect);
+    let (up, _) = sql.split_once("-- migrate:down").unwrap();
+    let drop_pos = up.find("DROP INDEX").unwrap();
+    let create_pos = up.find("CREATE UNIQUE INDEX").unwrap();
+    assert!(drop_pos < create_pos);
 }

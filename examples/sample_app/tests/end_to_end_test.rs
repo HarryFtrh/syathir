@@ -1,6 +1,5 @@
 use sample_app::{
-    build_app, AppStateContext, DEMO_ADMIN_EMAIL, DEMO_ADMIN_PASSWORD, DEMO_HTTP_SIGNING_SECRET,
-    DEMO_STANDARD_WEBHOOK_SECRET, DEMO_WEBHOOK_HMAC_SECRET,
+    build_app, build_app_with_secrets, AppSecrets, AppStateContext, DEMO_ADMIN_EMAIL,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -11,9 +10,57 @@ use syathir::prelude::*;
 use tokio::sync::mpsc;
 use tower::ServiceExt;
 
-async fn setup_router() -> (Router, Arc<AppStateContext>) {
-    let (app, context) = build_app(AppConfig::default()).await;
-    (app.into_router(), context)
+async fn setup_router() -> (Router, Arc<AppStateContext>, AppSecrets) {
+    let secrets = AppSecrets::from_env_for(false).expect("test secrets must initialize");
+    let (app, context) = build_app_with_secrets(AppConfig::default(), secrets.clone()).await;
+    (app.into_router(), context, secrets)
+}
+
+fn extract_cookie_kv(headers: &HeaderMap, name: &str) -> String {
+    headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter_map(|s| s.split(';').next())
+        .find(|kv| kv.starts_with(&format!("{name}=")))
+        .unwrap_or_else(|| panic!("missing Set-Cookie for `{name}`; headers: {headers:?}"))
+        .to_string()
+}
+
+async fn login_admin(router: &Router, password: &str) -> (String, String) {
+    let (status, hdrs, body) = send_req(
+        router,
+        post_json_req(
+            "/auth/login",
+            &json!({ "email": DEMO_ADMIN_EMAIL, "password": password }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "admin login must succeed");
+    let token = parse_json(status, &body)["token"]
+        .as_str()
+        .expect("Token string required")
+        .to_string();
+    let session_cookie = extract_cookie_kv(&hdrs, syathir::auth::SESSION_COOKIE_NAME);
+    (token, session_cookie)
+}
+
+fn get_bearer(uri: &str, token: &str) -> Request<Body> {
+    Request::builder()
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap()
+}
+
+fn post_json_bearer(uri: &str, token: &str, payload: &Value) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(payload.to_string()))
+        .unwrap()
 }
 
 async fn send_req(router: &Router, req: Request<Body>) -> (StatusCode, HeaderMap, Bytes) {
@@ -99,8 +146,14 @@ async fn test_health_security_headers_catalog_events_and_contract() {
     // Single GET / check verifying 200 OK, security headers, and auto-generated + echoed request-id
     let (root_status, root_hdrs, _) = send_req(&router, get_req("/")).await;
     assert_eq!(root_status, StatusCode::OK);
-    assert_eq!(header_str(&root_hdrs, "cross-origin-opener-policy"), "same-origin");
-    assert_eq!(header_str(&root_hdrs, "cross-origin-resource-policy"), "same-origin");
+    assert_eq!(
+        header_str(&root_hdrs, "cross-origin-opener-policy"),
+        "same-origin"
+    );
+    assert_eq!(
+        header_str(&root_hdrs, "cross-origin-resource-policy"),
+        "same-origin"
+    );
     assert_eq!(header_str(&root_hdrs, "alt-svc"), "h3=\":443\"; ma=86400");
     assert!(header_str(&root_hdrs, "permissions-policy").contains("camera=()"));
 
@@ -111,7 +164,10 @@ async fn test_health_security_headers_catalog_events_and_contract() {
     let (ready_status, ready_hdrs, _) = send_req(&router, get_req("/readyz")).await;
     assert_eq!(ready_status, StatusCode::OK);
     let req_id_2 = header_str(&ready_hdrs, REQUEST_ID_HEADER);
-    assert_ne!(req_id_1, req_id_2, "Auto-generated request-id must be unique per request");
+    assert_ne!(
+        req_id_1, req_id_2,
+        "Auto-generated request-id must be unique per request"
+    );
 
     let custom_req_id = "req-trace-custom-123";
     let (echo_status, echo_hdrs, _) = send_req(
@@ -133,7 +189,10 @@ async fn test_health_security_headers_catalog_events_and_contract() {
     // 422 validation error on invalid payload & 400/422 on wrong JSON field type (never 500)
     let (val_status, _, _) = send_req(
         &router,
-        post_json_req("/catalog/products", &json!({ "name": "x", "price": 50, "stock": -5 })),
+        post_json_req(
+            "/catalog/products",
+            &json!({ "name": "x", "price": 50, "stock": -5 }),
+        ),
     )
     .await;
     assert_eq!(val_status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -147,7 +206,10 @@ async fn test_health_security_headers_catalog_events_and_contract() {
     )
     .await;
     assert!(
-        matches!(bad_type_status, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY),
+        matches!(
+            bad_type_status,
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+        ),
         "Malformed JSON field type must return 400 or 422 (never 500), got {bad_type_status}"
     );
 
@@ -192,12 +254,15 @@ async fn test_health_security_headers_catalog_events_and_contract() {
 
 #[tokio::test]
 async fn test_auth_sessions_clear_site_data_mtls_and_db_token_store_http() {
-    let (router, context) = setup_router().await;
+    let (router, context, secrets) = setup_router().await;
 
     // Failed login returns RFC 9457 Problem Details
     let (failed_status, failed_hdrs, _) = send_req(
         &router,
-        post_json_req("/auth/login", &json!({ "email": "nobody@example.com", "password": "bad" })),
+        post_json_req(
+            "/auth/login",
+            &json!({ "email": "nobody@example.com", "password": "bad" }),
+        ),
     )
     .await;
     assert_eq!(failed_status, StatusCode::UNAUTHORIZED);
@@ -211,7 +276,7 @@ async fn test_auth_sessions_clear_site_data_mtls_and_db_token_store_http() {
         &router,
         post_json_req(
             "/auth/login",
-            &json!({ "email": DEMO_ADMIN_EMAIL, "password": DEMO_ADMIN_PASSWORD }),
+            &json!({ "email": DEMO_ADMIN_EMAIL, "password": secrets.admin_password }),
         ),
     )
     .await;
@@ -269,7 +334,10 @@ async fn test_auth_sessions_clear_site_data_mtls_and_db_token_store_http() {
         send_req(&router, get_req("/.well-known/oauth-authorization-server")).await;
     assert_eq!(meta_status, StatusCode::OK);
     let meta_json = parse_json(meta_status, &meta_bytes);
-    assert!(meta_json["token_endpoint"].as_str().unwrap().contains("/auth/login"));
+    assert!(meta_json["token_endpoint"]
+        .as_str()
+        .unwrap()
+        .contains("/auth/login"));
     assert!(meta_json["introspection_endpoint"]
         .as_str()
         .unwrap()
@@ -288,7 +356,10 @@ async fn test_auth_sessions_clear_site_data_mtls_and_db_token_store_http() {
 
     let (db_login_status, _, db_login_bytes) = send_req(
         &db_auth_router,
-        post_json_req("/auth/login", &json!({ "email": "dbuser@syathir.dev", "password": "dbpass123" })),
+        post_json_req(
+            "/auth/login",
+            &json!({ "email": "dbuser@syathir.dev", "password": "dbpass123" }),
+        ),
     )
     .await;
     assert_eq!(db_login_status, StatusCode::OK);
@@ -349,13 +420,18 @@ async fn test_auth_sessions_clear_site_data_mtls_and_db_token_store_http() {
     )
     .await;
     assert!(
-        matches!(mtls_corrupt, StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED),
+        matches!(
+            mtls_corrupt,
+            StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED
+        ),
         "Corrupted Client-Cert header must be rejected with 400 or 401, got {mtls_corrupt}"
     );
 
     let mut sample_der = vec![0x30, 0x1a];
     sample_der.extend_from_slice(b"RFC9440-DER-CERT-DATA-SAMP");
-    let cert = syathir::http::ClientCert { der_bytes: sample_der };
+    let cert = syathir::http::ClientCert {
+        der_bytes: sample_der,
+    };
     let (mtls_status, _, mtls_bytes) = send_req(
         &router,
         Request::builder()
@@ -374,11 +450,70 @@ async fn test_auth_sessions_clear_site_data_mtls_and_db_token_store_http() {
 
 #[tokio::test]
 async fn test_queue_single_batch_execution_and_w3c_trace() {
-    let (router, context) = setup_router().await;
+    let (router, context, secrets) = setup_router().await;
+
+    let (unauth_dispatch, _, _) = send_req(
+        &router,
+        post_json_req(
+            "/queue/dispatch",
+            &json!({ "action": "ORDER_PLACED_AUDIT", "target_id": 9999 }),
+        ),
+    )
+    .await;
+    assert_eq!(unauth_dispatch, StatusCode::UNAUTHORIZED);
+
+    let (unauth_stats, _, _) = send_req(&router, get_req("/queue/stats")).await;
+    assert_eq!(unauth_stats, StatusCode::UNAUTHORIZED);
+
+    let (token, session_cookie) = login_admin(&router, &secrets.admin_password).await;
+
+    let (init_stats_st, init_stats_hdrs, init_stats_bytes) = send_req(
+        &router,
+        Request::builder()
+            .uri("/queue/stats")
+            .header(header::COOKIE, &session_cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(init_stats_st, StatusCode::OK);
+    assert!(
+        header_str(&init_stats_hdrs, "content-type").contains("application/json"),
+        "/queue/stats must return application/json"
+    );
+    assert_eq!(parse_json(init_stats_st, &init_stats_bytes)["pending"], 0);
+    let csrf_cookie = extract_cookie_kv(&init_stats_hdrs, "_syathir_csrf");
+    let csrf_token = csrf_cookie
+        .strip_prefix("_syathir_csrf=")
+        .expect("CSRF cookie value required");
+
+    let (no_csrf_st, _, _) = send_req(
+        &router,
+        Request::builder()
+            .method("POST")
+            .uri("/queue/dispatch")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, &session_cookie)
+            .body(Body::from(
+                json!({ "action": "ORDER_PLACED_AUDIT", "target_id": 9999 }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(no_csrf_st, StatusCode::FORBIDDEN);
 
     let (q_status, _, _) = send_req(
         &router,
-        post_json_req("/queue/dispatch", &json!({ "action": "ORDER_PLACED_AUDIT", "target_id": 9999 })),
+        Request::builder()
+            .method("POST")
+            .uri("/queue/dispatch")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, format!("{session_cookie}; {csrf_cookie}"))
+            .header("csrf-token", csrf_token)
+            .body(Body::from(
+                json!({ "action": "ORDER_PLACED_AUDIT", "target_id": 9999 }).to_string(),
+            ))
+            .unwrap(),
     )
     .await;
     assert_eq!(q_status, StatusCode::ACCEPTED);
@@ -394,12 +529,24 @@ async fn test_queue_single_batch_execution_and_w3c_trace() {
         { "action": "batch_index_2", "target_id": 102 },
         { "action": "batch_index_3", "target_id": 103 }
     ]);
-    let (batch_status, _, _) = send_req(&router, post_json_req("/queue/batch", &batch_jobs)).await;
+    let (batch_status, _, _) = send_req(
+        &router,
+        post_json_bearer("/queue/batch", &token, &batch_jobs),
+    )
+    .await;
     assert_eq!(batch_status, StatusCode::ACCEPTED);
 
-    let (stats_status, _, stats_bytes) = send_req(&router, get_req("/queue/stats")).await;
+    let (stats_status, stats_hdrs, stats_bytes) =
+        send_req(&router, get_bearer("/queue/stats", &token)).await;
     assert_eq!(stats_status, StatusCode::OK);
-    assert_eq!(parse_json(stats_status, &stats_bytes)["pending"].as_u64(), Some(3));
+    assert!(
+        header_str(&stats_hdrs, "content-type").contains("application/json"),
+        "/queue/stats must return application/json"
+    );
+    assert_eq!(
+        parse_json(stats_status, &stats_bytes)["pending"].as_u64(),
+        Some(3)
+    );
 
     for _ in 0..3 {
         let batch_job = context
@@ -409,7 +556,10 @@ async fn test_queue_single_batch_execution_and_w3c_trace() {
             .unwrap()
             .expect("All 3 batch jobs must be poppable");
         assert_eq!(batch_job.job_name(), "process_audit");
-        batch_job.handle().await.expect("Batch job execution must succeed");
+        batch_job
+            .handle()
+            .await
+            .expect("Batch job execution must succeed");
     }
     assert_eq!(context.queue.len().await, 0);
 
@@ -471,10 +621,10 @@ async fn test_queue_single_batch_execution_and_w3c_trace() {
 #[tokio::test]
 async fn test_storage_upload_download_and_streaming_isolated() {
     // sample_app mounts MemoryDisk (pure in-memory, zero disk side-effects across tests)
-    let (router, _context) = setup_router().await;
+    let (router, _context, secrets) = setup_router().await;
 
     let content = b"Syathir Enterprise File Storage & Streaming Content 2026";
-    let (store_status, _, _) = send_req(
+    let (unauth_store, _, _) = send_req(
         &router,
         Request::builder()
             .method("POST")
@@ -483,14 +633,32 @@ async fn test_storage_upload_download_and_streaming_isolated() {
             .unwrap(),
     )
     .await;
+    assert_eq!(unauth_store, StatusCode::UNAUTHORIZED);
+    let (unauth_get, _, _) = send_req(&router, get_req("/storage/file")).await;
+    assert_eq!(unauth_get, StatusCode::UNAUTHORIZED);
+    let (unauth_stream, _, _) = send_req(&router, get_req("/storage/stream/test_doc.txt")).await;
+    assert_eq!(unauth_stream, StatusCode::UNAUTHORIZED);
+
+    let (token, _) = login_admin(&router, &secrets.admin_password).await;
+
+    let (store_status, _, _) = send_req(
+        &router,
+        Request::builder()
+            .method("POST")
+            .uri("/storage/file")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::from(content.to_vec()))
+            .unwrap(),
+    )
+    .await;
     assert_eq!(store_status, StatusCode::CREATED);
 
-    let (get_status, _, get_bytes) = send_req(&router, get_req("/storage/file")).await;
+    let (get_status, _, get_bytes) = send_req(&router, get_bearer("/storage/file", &token)).await;
     assert_eq!(get_status, StatusCode::OK);
     assert_eq!(get_bytes.as_ref(), content);
 
     let (stream_status, stream_hdrs, stream_bytes) =
-        send_req(&router, get_req("/storage/stream/test_doc.txt")).await;
+        send_req(&router, get_bearer("/storage/stream/test_doc.txt", &token)).await;
     assert_eq!(stream_status, StatusCode::OK);
     assert_eq!(
         stream_hdrs.get(header::CONTENT_TYPE).unwrap(),
@@ -498,20 +666,50 @@ async fn test_storage_upload_download_and_streaming_isolated() {
     );
     assert_eq!(stream_bytes.as_ref(), content);
 
-    let (missing_status, _, _) =
-        send_req(&router, get_req("/storage/stream/missing_file.bin")).await;
+    let (missing_status, _, _) = send_req(
+        &router,
+        get_bearer("/storage/stream/missing_file.bin", &token),
+    )
+    .await;
     assert_eq!(missing_status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
 async fn test_mail_dispatch_and_realtime_broadcast_side_effects() {
-    let (router, context) = setup_router().await;
+    let (router, context, secrets) = setup_router().await;
+
+    let (unauth_pub, _, _) = send_req(
+        &router,
+        post_json_req(
+            "/events/orders/publish",
+            &json!({ "event": "order.created", "data": { "order_id": 8801, "total": 1499000 } }),
+        ),
+    )
+    .await;
+    assert_eq!(unauth_pub, StatusCode::UNAUTHORIZED);
+
+    let (unauth_mail, _, _) = send_req(
+        &router,
+        post_json_req(
+            "/mail/dispatch",
+            &json!({
+                "to": "dev@syathir.enterprise",
+                "subject": "System Verification Complete",
+                "body": "<h1>Syathir Operational Status: 100%</h1>"
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(unauth_mail, StatusCode::UNAUTHORIZED);
+
+    let (token, _) = login_admin(&router, &secrets.admin_password).await;
 
     let mut rx = context.broadcast_hub.subscribe("orders").await;
     let (pub_status, _, _) = send_req(
         &router,
-        post_json_req(
+        post_json_bearer(
             "/events/orders/publish",
+            &token,
             &json!({ "event": "order.created", "data": { "order_id": 8801, "total": 1499000 } }),
         ),
     )
@@ -527,8 +725,9 @@ async fn test_mail_dispatch_and_realtime_broadcast_side_effects() {
 
     let (mail_status, _, _) = send_req(
         &router,
-        post_json_req(
+        post_json_bearer(
             "/mail/dispatch",
+            &token,
             &json!({
                 "to": "dev@syathir.enterprise",
                 "subject": "System Verification Complete",
@@ -553,7 +752,12 @@ async fn test_mail_dispatch_and_realtime_broadcast_side_effects() {
         .await
         .expect("Queued mail job must deliver via MemoryMailer");
 
-    assert!(context.mailer.assert_sent_to("dev@syathir.enterprise").await);
+    assert!(
+        context
+            .mailer
+            .assert_sent_to("dev@syathir.enterprise")
+            .await
+    );
     let sent = context.mailer.all().await;
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].subject, "System Verification Complete");
@@ -561,7 +765,7 @@ async fn test_mail_dispatch_and_realtime_broadcast_side_effects() {
 
 #[tokio::test]
 async fn test_rate_limiter_concurrent_and_idempotency_conflict() {
-    let (router, _context) = setup_router().await;
+    let (router, _context, _secrets) = setup_router().await;
 
     // 5 concurrent tasks against a 2 req/min limiter + exact RateLimit-* & Retry-After assertions
     let mut handles = Vec::new();
@@ -594,7 +798,8 @@ async fn test_rate_limiter_concurrent_and_idempotency_conflict() {
             StatusCode::TOO_MANY_REQUESTS => {
                 throttled_count += 1;
                 assert_eq!(
-                    hdrs.get("ratelimit-remaining").and_then(|v| v.to_str().ok()),
+                    hdrs.get("ratelimit-remaining")
+                        .and_then(|v| v.to_str().ok()),
                     Some("0"),
                     "Throttled response must report RateLimit-Remaining: 0"
                 );
@@ -626,7 +831,9 @@ async fn test_rate_limiter_concurrent_and_idempotency_conflict() {
     .await;
     assert_eq!(idem1_status, StatusCode::OK);
     assert_ne!(
-        idem1_hdrs.get("Idempotency-Status").and_then(|v| v.to_str().ok()),
+        idem1_hdrs
+            .get("Idempotency-Status")
+            .and_then(|v| v.to_str().ok()),
         Some("cached")
     );
 
@@ -643,7 +850,9 @@ async fn test_rate_limiter_concurrent_and_idempotency_conflict() {
     .await;
     assert_eq!(idem2_status, StatusCode::OK);
     assert_eq!(
-        idem2_hdrs.get("Idempotency-Status").and_then(|v| v.to_str().ok()),
+        idem2_hdrs
+            .get("Idempotency-Status")
+            .and_then(|v| v.to_str().ok()),
         Some("cached")
     );
 
@@ -667,10 +876,13 @@ async fn test_rate_limiter_concurrent_and_idempotency_conflict() {
 
 #[tokio::test]
 async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
-    let (router, _context) = setup_router().await;
+    let (router, _context, secrets) = setup_router().await;
 
     // i18n
-    for (lang, expected) in [("en", "Welcome to Syathir!"), ("id", "Selamat datang di Syathir!")] {
+    for (lang, expected) in [
+        ("en", "Welcome to Syathir!"),
+        ("id", "Selamat datang di Syathir!"),
+    ] {
         let (st, _, bytes) = send_req(&router, get_req(&format!("/i18n/greet?lang={lang}"))).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(parse_json(st, &bytes)["greeting"], expected);
@@ -685,7 +897,7 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
     assert_eq!(sw_st, StatusCode::OK);
     assert!(String::from_utf8_lossy(&sw_bytes).contains("swagger-ui-dist"));
 
-    // Custom HMAC webhook: invalid + valid (using shared sample_app secret constant)
+    // Custom HMAC webhook: invalid + valid (using runtime secret from AppSecrets)
     let webhook_body = b"{\"event\":\"payment.success\",\"order_id\":8801}";
     let now_secs = unix_now_secs();
 
@@ -704,7 +916,7 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
 
     use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
-    let mut mac = Hmac::<Sha256>::new_from_slice(DEMO_WEBHOOK_HMAC_SECRET).unwrap();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&secrets.webhook_hmac_secret).unwrap();
     let mut signed_data = Vec::new();
     signed_data.extend_from_slice(now_secs.to_string().as_bytes());
     signed_data.push(b'.');
@@ -726,12 +938,13 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
     assert_eq!(auth_wh_st, StatusCode::OK);
 
     // Standard Webhooks: valid, replay attack (409), expired timestamp (401), malformed v1 prefix (401)
-    let wh_secret = DEMO_STANDARD_WEBHOOK_SECRET;
+    let wh_secret = &secrets.standard_webhook_secret;
     let wh_msg_id = "msg_test_round2_999";
     let wh_payload = br#"{"order_id":"ORD-999","paid":true}"#;
-    let wh_sig =
-        syathir::http::WebhookVerifier::sign_standard_webhook(wh_secret, wh_msg_id, now_secs, wh_payload)
-            .unwrap();
+    let wh_sig = syathir::http::WebhookVerifier::sign_standard_webhook(
+        wh_secret, wh_msg_id, now_secs, wh_payload,
+    )
+    .unwrap();
 
     let (std_wh_ok, _, _) = send_req(
         &router,
@@ -739,7 +952,10 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
             .method("POST")
             .uri("/api/webhooks/standard")
             .header(syathir::http::HEADER_WEBHOOK_ID, wh_msg_id)
-            .header(syathir::http::HEADER_WEBHOOK_TIMESTAMP, now_secs.to_string())
+            .header(
+                syathir::http::HEADER_WEBHOOK_TIMESTAMP,
+                now_secs.to_string(),
+            )
             .header(syathir::http::HEADER_WEBHOOK_SIGNATURE, wh_sig.clone())
             .body(Body::from(wh_payload.to_vec()))
             .unwrap(),
@@ -753,13 +969,20 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
             .method("POST")
             .uri("/api/webhooks/standard")
             .header(syathir::http::HEADER_WEBHOOK_ID, wh_msg_id)
-            .header(syathir::http::HEADER_WEBHOOK_TIMESTAMP, now_secs.to_string())
+            .header(
+                syathir::http::HEADER_WEBHOOK_TIMESTAMP,
+                now_secs.to_string(),
+            )
             .header(syathir::http::HEADER_WEBHOOK_SIGNATURE, wh_sig)
             .body(Body::from(wh_payload.to_vec()))
             .unwrap(),
     )
     .await;
-    assert_eq!(std_wh_replay, StatusCode::CONFLICT, "Replayed webhook-id must be rejected");
+    assert_eq!(
+        std_wh_replay,
+        StatusCode::CONFLICT,
+        "Replayed webhook-id must be rejected"
+    );
 
     let expired_ts = now_secs.saturating_sub(600);
     let expired_sig = syathir::http::WebhookVerifier::sign_standard_webhook(
@@ -775,7 +998,10 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
             .method("POST")
             .uri("/api/webhooks/standard")
             .header(syathir::http::HEADER_WEBHOOK_ID, "msg_expired_01")
-            .header(syathir::http::HEADER_WEBHOOK_TIMESTAMP, expired_ts.to_string())
+            .header(
+                syathir::http::HEADER_WEBHOOK_TIMESTAMP,
+                expired_ts.to_string(),
+            )
             .header(syathir::http::HEADER_WEBHOOK_SIGNATURE, expired_sig)
             .body(Body::from(wh_payload.to_vec()))
             .unwrap(),
@@ -789,7 +1015,10 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
             .method("POST")
             .uri("/api/webhooks/standard")
             .header(syathir::http::HEADER_WEBHOOK_ID, "msg_bad_prefix_01")
-            .header(syathir::http::HEADER_WEBHOOK_TIMESTAMP, now_secs.to_string())
+            .header(
+                syathir::http::HEADER_WEBHOOK_TIMESTAMP,
+                now_secs.to_string(),
+            )
             .header(syathir::http::HEADER_WEBHOOK_SIGNATURE, "v9,notvalid")
             .body(Body::from(wh_payload.to_vec()))
             .unwrap(),
@@ -800,7 +1029,7 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
     // RFC 9421 HTTP Message Signatures: valid + tampered signature (401) + mismatched path (401)
     let (sig_input, sig_val) = syathir::http::HttpMessageSigner::sign(
         "bank-key-1",
-        DEMO_HTTP_SIGNING_SECRET,
+        &secrets.http_signing_secret,
         "sig1",
         "POST",
         "/api/signed-transfer",
@@ -828,7 +1057,10 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
             .method("POST")
             .uri("/api/signed-transfer")
             .header(syathir::http::HEADER_SIGNATURE_INPUT, sig_input)
-            .header(syathir::http::HEADER_SIGNATURE, "sig1=:AAAAAAAAAAAAAAAAAAAAAA==:")
+            .header(
+                syathir::http::HEADER_SIGNATURE,
+                "sig1=:AAAAAAAAAAAAAAAAAAAAAA==:",
+            )
             .body(Body::empty())
             .unwrap(),
     )
@@ -837,7 +1069,7 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
 
     let (wrong_path_input, wrong_path_sig) = syathir::http::HttpMessageSigner::sign(
         "bank-key-1",
-        DEMO_HTTP_SIGNING_SECRET,
+        &secrets.http_signing_secret,
         "sig1",
         "POST",
         "/api/other-endpoint",
@@ -858,7 +1090,8 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
     assert_eq!(sig_wrong_path, StatusCode::UNAUTHORIZED);
 
     // SSE: verify initial stream body frames AND Last-Event-ID resumption
-    let (sse_init_st, sse_init_hdrs, sse_init_bytes) = send_req(&router, get_req("/api/stream")).await;
+    let (sse_init_st, sse_init_hdrs, sse_init_bytes) =
+        send_req(&router, get_req("/api/stream")).await;
     assert_eq!(sse_init_st, StatusCode::OK);
     assert_eq!(
         sse_init_hdrs.get(header::CONTENT_TYPE).unwrap(),
@@ -906,18 +1139,22 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
         send_req(&router, get_req("/api/items?page=1&per_page=10")).await;
     assert_eq!(page1_st, StatusCode::OK);
     let page1_link = page1_hdrs.get("link").unwrap().to_str().unwrap();
-    assert!(!page1_link.contains("rel=\"prev\""), "Page 1 must not advertise rel=prev");
+    assert!(
+        !page1_link.contains("rel=\"prev\""),
+        "Page 1 must not advertise rel=prev"
+    );
     assert!(page1_link.contains("rel=\"next\""));
 
-    let (last_st, last_hdrs, _) =
-        send_req(&router, get_req("/api/items?page=5&per_page=10")).await;
+    let (last_st, last_hdrs, _) = send_req(&router, get_req("/api/items?page=5&per_page=10")).await;
     assert_eq!(last_st, StatusCode::OK);
     let last_link = last_hdrs.get("link").unwrap().to_str().unwrap();
     assert!(last_link.contains("rel=\"prev\""));
-    assert!(!last_link.contains("rel=\"next\""), "Last page must not advertise rel=next");
+    assert!(
+        !last_link.contains("rel=\"next\""),
+        "Last page must not advertise rel=next"
+    );
 
-    let (bad_page_st, _, _) =
-        send_req(&router, get_req("/api/items?page=abc&per_page=-5")).await;
+    let (bad_page_st, _, _) = send_req(&router, get_req("/api/items?page=abc&per_page=-5")).await;
     assert_ne!(
         bad_page_st,
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -926,8 +1163,14 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
 
     let (prob_st, prob_hdrs, prob_bytes) = send_req(&router, get_req("/api/problem-demo")).await;
     assert_eq!(prob_st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(prob_hdrs.get(header::CONTENT_TYPE).unwrap(), "application/problem+json");
-    assert_eq!(parse_json(prob_st, &prob_bytes)["invalid_params"][0]["name"], "email");
+    assert_eq!(
+        prob_hdrs.get(header::CONTENT_TYPE).unwrap(),
+        "application/problem+json"
+    );
+    assert_eq!(
+        parse_json(prob_st, &prob_bytes)["invalid_params"][0]["name"],
+        "email"
+    );
 
     let (cache_st, cache_hdrs, _) = send_req(&router, get_req("/api/cached")).await;
     assert_eq!(cache_st, StatusCode::OK);
@@ -986,9 +1229,18 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
         .parse_list()
         .expect("Cache-Status header must be a valid RFC 8941 SFV list");
     assert_eq!(cs_list.items.len(), 1);
-    assert_eq!(cs_list.items[0].item, syathir::http::SfItem::Token("syathir-cache".into()));
-    assert!(cs_list.items[0].parameters.iter().any(|(k, v)| k == "hit" && *v == syathir::http::SfItem::Boolean(true)));
-    assert!(cs_list.items[0].parameters.iter().any(|(k, v)| k == "ttl" && *v == syathir::http::SfItem::Integer(3600)));
+    assert_eq!(
+        cs_list.items[0].item,
+        syathir::http::SfItem::Token("syathir-cache".into())
+    );
+    assert!(cs_list.items[0]
+        .parameters
+        .iter()
+        .any(|(k, v)| k == "hit" && *v == syathir::http::SfItem::Boolean(true)));
+    assert!(cs_list.items[0]
+        .parameters
+        .iter()
+        .any(|(k, v)| k == "ttl" && *v == syathir::http::SfItem::Integer(3600)));
 
     let (ps_st, ps_hdrs, _) = send_req(&router, get_req("/api/gateway-fail")).await;
     assert_eq!(ps_st, StatusCode::BAD_GATEWAY);
@@ -997,15 +1249,20 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
         .parse_list()
         .expect("Proxy-Status header must be a valid RFC 8941 SFV list");
     assert_eq!(ps_list.items.len(), 1);
-    assert_eq!(ps_list.items[0].item, syathir::http::SfItem::Token("syathir".into()));
+    assert_eq!(
+        ps_list.items[0].item,
+        syathir::http::SfItem::Token("syathir".into())
+    );
     assert!(ps_list.items[0]
         .parameters
         .iter()
-        .any(|(k, v)| k == "error" && *v == syathir::http::SfItem::Token("connection_refused".into())));
+        .any(|(k, v)| k == "error"
+            && *v == syathir::http::SfItem::Token("connection_refused".into())));
     assert!(ps_list.items[0]
         .parameters
         .iter()
-        .any(|(k, v)| k == "next-hop" && *v == syathir::http::SfItem::String("db-primary.internal:5432".into())));
+        .any(|(k, v)| k == "next-hop"
+            && *v == syathir::http::SfItem::String("db-primary.internal:5432".into())));
 
     // Reporting API, Health JSON, UUIDv7, security.txt, ACME, SFV (valid + malformed negative case)
     let (report_st, _, _) = send_req(
@@ -1038,10 +1295,14 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
         .contains("application/health+json"));
 
     let (u7_st, _, u7_bytes) = send_req(&router, get_req("/api/uuid7-demo")).await;
-    assert_eq!(&parse_json(u7_st, &u7_bytes)["id"].as_str().unwrap()[14..15], "7");
+    assert_eq!(
+        &parse_json(u7_st, &u7_bytes)["id"].as_str().unwrap()[14..15],
+        "7"
+    );
 
     // security.txt: validate dynamic RFC 3339 Expires timestamp (no hardcoded future year)
-    let (sec_txt_st, _, sec_txt_bytes) = send_req(&router, get_req("/.well-known/security.txt")).await;
+    let (sec_txt_st, _, sec_txt_bytes) =
+        send_req(&router, get_req("/.well-known/security.txt")).await;
     assert_eq!(sec_txt_st, StatusCode::OK);
     let sec_txt = String::from_utf8_lossy(&sec_txt_bytes);
     let expires_val = sec_txt
@@ -1063,7 +1324,10 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
         .to_string();
     let mut parser = syathir::http::SfParser::new(&serialized_sfv);
     let parsed_dict = parser.parse_dictionary().unwrap();
-    assert_eq!(parsed_dict.get("priority").unwrap().item, syathir::http::SfItem::Integer(1));
+    assert_eq!(
+        parsed_dict.get("priority").unwrap().item,
+        syathir::http::SfItem::Integer(1)
+    );
 
     // Negative SFV test: malformed client input must return Err
     let mut bad_sfv = syathir::http::SfParser::new("priority==\"unterminated");

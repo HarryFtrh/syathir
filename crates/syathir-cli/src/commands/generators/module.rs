@@ -283,9 +283,9 @@ export default function Index() {{
     let wired = wire_module_into_main(root, &slug, &type_name)?;
     println!("Added module {}", mod_dir.display());
     if wired {
-        println!("  Wired into src/main.rs (.module(&{type_name}))");
+        println!("  Wired into src/main.rs (.modules(&[&modules::{slug}::{type_name}]))");
     } else {
-        println!("  Mount manually: .module(&modules::{slug}::{type_name})");
+        println!("  Mount manually: .modules(&[&modules::{slug}::{type_name}])");
     }
     println!("  Import: use crate::modules::{slug}::api;");
     println!("  Split:  syathir split module {slug}");
@@ -298,18 +298,39 @@ pub(crate) fn wire_module_into_main(root: &Path, slug: &str, type_name: &str) ->
         return Ok(false);
     }
     let mut src = fs::read_to_string(&main_path)?;
-    let mount = format!(".module(&modules::{slug}::{type_name})");
+    let module_ref = format!("&modules::{slug}::{type_name}");
 
     if src.lines().any(|line| {
         let trimmed = line.trim();
-        !trimmed.starts_with("//") && trimmed.contains(&mount)
+        !trimmed.starts_with("//") && trimmed.contains(&module_ref)
     }) {
         return Ok(true);
     }
 
-    let scaffold_let_comment = format!("// let app = app.module(&modules::{slug}::{type_name});");
+    // Prefer appending into an existing `.modules(&[...])` slice so two-phase boot
+    // and dependency validation always run across all mounted modules.
+    if let Some(start) = src.find(".modules(&[") {
+        let after = start + ".modules(&[".len();
+        if let Some(rel_end) = src[after..].find("])") {
+            let end = after + rel_end;
+            let existing = src[after..end].trim();
+            let insertion = if existing.is_empty() {
+                module_ref.clone()
+            } else if existing.ends_with(',') {
+                format!(" {module_ref}")
+            } else {
+                format!(", {module_ref}")
+            };
+            src.insert_str(end, &insertion);
+            src = src.replace("::{config, routes};", "::{config, modules, routes};");
+            fs::write(&main_path, src)?;
+            return Ok(true);
+        }
+    }
+
+    let scaffold_let_comment = format!("// let app = app.module({module_ref});");
     let generic_let_comment = "// let app = app.module(&modules::example::ExampleModule);";
-    let live_let = format!("let app = app.module(&modules::{slug}::{type_name});");
+    let live_let = format!("let app = app.modules(&[{module_ref}]);");
     if src.contains(&scaffold_let_comment) {
         src = src.replace(&scaffold_let_comment, &live_let);
         fs::write(&main_path, src)?;
@@ -321,9 +342,9 @@ pub(crate) fn wire_module_into_main(root: &Path, slug: &str, type_name: &str) ->
         return Ok(true);
     }
 
-    let commented = format!("// .module(&modules::{slug}::{type_name})");
+    let commented = format!("// .module({module_ref})");
     let generic_comment = "// .module(&modules::example::ExampleModule)";
-    let live = format!(".module(&modules::{slug}::{type_name})");
+    let live = format!(".modules(&[{module_ref}])");
     if src.contains(&commented) {
         src = src.replace(&commented, &live);
         fs::write(&main_path, src)?;
@@ -339,14 +360,14 @@ pub(crate) fn wire_module_into_main(root: &Path, slug: &str, type_name: &str) ->
         .find("    app.run_cli()")
         .or_else(|| src.find("    app.serve()"))
     {
-        let insert = format!("    let app = app.module(&modules::{slug}::{type_name});\n");
+        let insert = format!("    let app = app.modules(&[{module_ref}]);\n");
         src.insert_str(pos, &insert);
         src = src.replace("::{config, routes};", "::{config, modules, routes};");
         fs::write(&main_path, src)?;
         return Ok(true);
     }
 
-    let insert = format!("        .module(&modules::{slug}::{type_name})\n");
+    let insert = format!("        .modules(&[{module_ref}])\n");
     if let Some(pos) = src.find(".with_auth(") {
         src.insert_str(pos, &insert);
         fs::write(&main_path, src)?;
@@ -360,4 +381,3 @@ pub(crate) fn wire_module_into_main(root: &Path, slug: &str, type_name: &str) ->
 
     Ok(false)
 }
-

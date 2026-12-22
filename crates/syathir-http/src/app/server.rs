@@ -53,7 +53,8 @@ async fn run_graceful_server(
     router: Router,
     drain_state: Option<ConnectionDrainState>,
 ) -> Result<()> {
-    let req_timeout_secs = syathir_core::env_parse("HTTP_REQUEST_TIMEOUT_SECS", 60u64).unwrap_or(60);
+    let req_timeout_secs =
+        syathir_core::env_parse("HTTP_REQUEST_TIMEOUT_SECS", 60u64).unwrap_or(60);
     let router = if req_timeout_secs > 0 {
         let dur = Duration::from_secs(req_timeout_secs);
         router.layer(axum::middleware::from_fn(
@@ -229,7 +230,10 @@ pub fn static_mime_for_ext(ext: &str) -> &'static str {
     }
 }
 
-pub(super) async fn serve_spa_fallback(public_dir: &std::path::Path, uri: axum::http::Uri) -> axum::response::Response {
+pub(super) async fn serve_spa_fallback(
+    public_dir: &std::path::Path,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
     use axum::http::{header, StatusCode};
     use axum::response::{Html, IntoResponse};
 
@@ -266,7 +270,10 @@ pub(super) async fn serve_spa_fallback(public_dir: &std::path::Path, uri: axum::
                         syathir_core::env_parse("SPA_MAX_STATIC_BYTES", 16 * 1024 * 1024u64)
                             .unwrap_or(16 * 1024 * 1024);
                     if meta.len() > max_bytes {
-                        return (StatusCode::PAYLOAD_TOO_LARGE, "Static asset exceeds size limit")
+                        return (
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "Static asset exceeds size limit",
+                        )
                             .into_response();
                     }
                     if let Ok(bytes) = tokio::fs::read(&canon_cand).await {

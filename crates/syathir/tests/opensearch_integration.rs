@@ -30,7 +30,10 @@ async fn live_opensearch_full_lifecycle_knn_alias_reindex_and_scope_isolation() 
     }
 
     os.ping().await.expect("opensearch ping");
-    let health = os.cluster_health().await.expect("opensearch cluster_health");
+    let health = os
+        .cluster_health()
+        .await
+        .expect("opensearch cluster_health");
     assert!(health.get("status").is_some());
 
     let idx = "syathir_ci_os_products";
@@ -108,7 +111,9 @@ async fn live_opensearch_full_lifecycle_knn_alias_reindex_and_scope_isolation() 
     assert_eq!(knn_hits.len(), 1);
     assert_eq!(knn_hits[0]["_id"], "p-1");
 
-    os.set_alias(idx, alias).await.expect("opensearch set_alias");
+    os.set_alias(idx, alias)
+        .await
+        .expect("opensearch set_alias");
     let alias_count = os.count(alias, None).await.expect("count via alias");
     assert_eq!(alias_count, 2);
 
@@ -128,7 +133,10 @@ async fn live_opensearch_full_lifecycle_knn_alias_reindex_and_scope_isolation() 
     let swapped_count = os.count(alias, None).await.expect("count after swap_alias");
     assert_eq!(swapped_count, 2);
 
-    let pit_id = os.create_pit(idx, "1m").await.expect("opensearch create_pit");
+    let pit_id = os
+        .create_pit(idx, "1m")
+        .await
+        .expect("opensearch create_pit");
     let page1 = os
         .search_after(
             &pit_id,
@@ -140,7 +148,10 @@ async fn live_opensearch_full_lifecycle_knn_alias_reindex_and_scope_isolation() 
         )
         .await
         .expect("pit search_after page 1");
-    let hits1 = page1.pointer("/hits/hits").and_then(|v| v.as_array()).unwrap();
+    let hits1 = page1
+        .pointer("/hits/hits")
+        .and_then(|v| v.as_array())
+        .unwrap();
     assert_eq!(hits1.len(), 1);
     let cursor = hits1[0]["sort"].as_array().cloned().unwrap();
     let page2 = os
@@ -154,7 +165,10 @@ async fn live_opensearch_full_lifecycle_knn_alias_reindex_and_scope_isolation() 
         )
         .await
         .expect("pit search_after page 2");
-    let hits2 = page2.pointer("/hits/hits").and_then(|v| v.as_array()).unwrap();
+    let hits2 = page2
+        .pointer("/hits/hits")
+        .and_then(|v| v.as_array())
+        .unwrap();
     assert_eq!(hits2.len(), 1);
     assert_ne!(hits1[0]["_id"], hits2[0]["_id"]);
     os.delete_pit(&pit_id).await.expect("opensearch delete_pit");
@@ -172,7 +186,10 @@ async fn live_opensearch_full_lifecycle_knn_alias_reindex_and_scope_isolation() 
         )
         .await
         .expect("opensearch hybrid_search");
-    let hybrid_hits = hybrid.pointer("/hits/hits").and_then(|v| v.as_array()).unwrap();
+    let hybrid_hits = hybrid
+        .pointer("/hits/hits")
+        .and_then(|v| v.as_array())
+        .unwrap();
     assert_eq!(hybrid_hits.len(), 1);
     assert_eq!(hybrid_hits[0]["_id"], "p-1");
 
@@ -191,7 +208,10 @@ async fn live_opensearch_full_lifecycle_knn_alias_reindex_and_scope_isolation() 
     os.delete_documents_scoped(idx, &["p-1".to_string()], Some("t2"))
         .await
         .expect("cross-tenant delete ignored");
-    assert_eq!(os.count(idx, None).await.expect("count after cross-tenant"), 2);
+    assert_eq!(
+        os.count(idx, None).await.expect("count after cross-tenant"),
+        2
+    );
 
     os.delete_index(idx).await.expect("cleanup idx");
     os.delete_index(idx_v2).await.expect("cleanup idx_v2");

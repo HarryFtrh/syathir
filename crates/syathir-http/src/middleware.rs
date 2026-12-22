@@ -16,7 +16,11 @@ pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
         .extensions()
         .get::<std::sync::Arc<syathir_core::AppState>>()
         .map(|s| s.app_config.security.clone())
-        .or_else(|| req.extensions().get::<syathir_core::SecurityConfig>().cloned())
+        .or_else(|| {
+            req.extensions()
+                .get::<syathir_core::SecurityConfig>()
+                .cloned()
+        })
         .unwrap_or_default();
 
     let mut response = next.run(req).await;
@@ -47,7 +51,10 @@ pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
     }
 
     let hsts_val = if sec_config.hsts_include_subdomains {
-        format!("max-age={}; includeSubDomains", sec_config.hsts_max_age_secs)
+        format!(
+            "max-age={}; includeSubDomains",
+            sec_config.hsts_max_age_secs
+        )
     } else {
         format!("max-age={}", sec_config.hsts_max_age_secs)
     };
@@ -94,10 +101,7 @@ pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
 
     if let Some(ref alt_svc) = sec_config.alt_svc {
         if let Ok(val) = axum::http::HeaderValue::from_str(alt_svc) {
-            headers.insert(
-                axum::http::header::HeaderName::from_static("alt-svc"),
-                val,
-            );
+            headers.insert(axum::http::header::HeaderName::from_static("alt-svc"), val);
         }
     }
 
@@ -170,7 +174,9 @@ mod tests {
 
     #[tokio::test]
     async fn w3c_trace_context_preserves_valid_incoming_traceparent() {
-        async fn handler(axum::Extension(w3c): axum::Extension<W3cTraceContext>) -> impl IntoResponse {
+        async fn handler(
+            axum::Extension(w3c): axum::Extension<W3cTraceContext>,
+        ) -> impl IntoResponse {
             assert_eq!(w3c.trace_id, "4bf92f3577b34da6a3ce929d0e0e4736");
             assert_eq!(w3c.parent_id.as_deref(), Some("00f067aa0ba902b7"));
             "ok"
@@ -221,7 +227,12 @@ mod tests {
 
         let res = app.oneshot(req).await.unwrap();
         assert_eq!(res.status(), axum::http::StatusCode::OK);
-        let csp = res.headers().get("content-security-policy").unwrap().to_str().unwrap();
+        let csp = res
+            .headers()
+            .get("content-security-policy")
+            .unwrap()
+            .to_str()
+            .unwrap();
         assert!(csp.contains("default-src 'self'"));
     }
 }

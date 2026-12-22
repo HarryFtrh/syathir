@@ -1,4 +1,6 @@
-use syathir::orm::{ConnectionTrait, DatabaseBackend, Db, GlobalScope, SqlExt, Statement, TransactionTrait};
+use syathir::orm::{
+    ConnectionTrait, DatabaseBackend, Db, GlobalScope, SqlExt, Statement, TransactionTrait,
+};
 
 #[tokio::test]
 async fn test_nested_savepoint_partial_rollback_keeps_outer_transaction() {
@@ -43,20 +45,31 @@ async fn test_nested_savepoint_partial_rollback_keeps_outer_transaction() {
 
     tx.commit().await.unwrap();
 
-    let notes: Vec<String> = db.table("ledger").order_asc("id").pluck("note").await.unwrap();
+    let notes: Vec<String> = db
+        .table("ledger")
+        .order_asc("id")
+        .pluck("note")
+        .await
+        .unwrap();
     assert_eq!(notes, vec!["outer-header", "good-line"]);
 }
 
 #[tokio::test]
 async fn test_keyset_chunk_by_id_processes_all_batches_without_offset() {
     let db = Db::memory().await.unwrap();
-    db.exec("CREATE TABLE events (id INTEGER PRIMARY KEY, label TEXT NOT NULL)", ())
+    db.exec(
+        "CREATE TABLE events (id INTEGER PRIMARY KEY, label TEXT NOT NULL)",
+        (),
+    )
+    .await
+    .unwrap();
+    for i in 1..=7_i64 {
+        db.exec(
+            "INSERT INTO events (id, label) VALUES (?, ?)",
+            (i, format!("ev-{i}")),
+        )
         .await
         .unwrap();
-    for i in 1..=7_i64 {
-        db.exec("INSERT INTO events (id, label) VALUES (?, ?)", (i, format!("ev-{i}")))
-            .await
-            .unwrap();
     }
 
     let mut seen = Vec::new();
@@ -88,12 +101,18 @@ async fn test_global_scope_isolation_and_without_global_scope_bypass() {
     )
     .await
     .unwrap();
-    db.exec("INSERT INTO orders (id, tenant_id, code) VALUES (1, 10, 'SO-1')", ())
-        .await
-        .unwrap();
-    db.exec("INSERT INTO orders (id, tenant_id, code) VALUES (2, 20, 'SO-2')", ())
-        .await
-        .unwrap();
+    db.exec(
+        "INSERT INTO orders (id, tenant_id, code) VALUES (1, 10, 'SO-1')",
+        (),
+    )
+    .await
+    .unwrap();
+    db.exec(
+        "INSERT INTO orders (id, tenant_id, code) VALUES (2, 20, 'SO-2')",
+        (),
+    )
+    .await
+    .unwrap();
 
     let count_t10 = db
         .table("orders")
@@ -122,10 +141,30 @@ async fn test_fluent_window_functions_running_balance_and_row_number() {
     )
     .await
     .unwrap();
-    db.exec("INSERT INTO stock_moves (id, sku, qty_delta) VALUES (1, 'A', 100)", ()).await.unwrap();
-    db.exec("INSERT INTO stock_moves (id, sku, qty_delta) VALUES (2, 'A', -30)", ()).await.unwrap();
-    db.exec("INSERT INTO stock_moves (id, sku, qty_delta) VALUES (3, 'A', 50)", ()).await.unwrap();
-    db.exec("INSERT INTO stock_moves (id, sku, qty_delta) VALUES (4, 'B', 20)", ()).await.unwrap();
+    db.exec(
+        "INSERT INTO stock_moves (id, sku, qty_delta) VALUES (1, 'A', 100)",
+        (),
+    )
+    .await
+    .unwrap();
+    db.exec(
+        "INSERT INTO stock_moves (id, sku, qty_delta) VALUES (2, 'A', -30)",
+        (),
+    )
+    .await
+    .unwrap();
+    db.exec(
+        "INSERT INTO stock_moves (id, sku, qty_delta) VALUES (3, 'A', 50)",
+        (),
+    )
+    .await
+    .unwrap();
+    db.exec(
+        "INSERT INTO stock_moves (id, sku, qty_delta) VALUES (4, 'B', 20)",
+        (),
+    )
+    .await
+    .unwrap();
 
     let rows = db
         .table("stock_moves")
@@ -138,7 +177,10 @@ async fn test_fluent_window_functions_running_balance_and_row_number() {
         .unwrap();
 
     assert_eq!(rows.len(), 3);
-    let balances: Vec<i64> = rows.iter().map(|r| r.try_get("", "running_qty").unwrap()).collect();
+    let balances: Vec<i64> = rows
+        .iter()
+        .map(|r| r.try_get("", "running_qty").unwrap())
+        .collect();
     let seqs: Vec<i64> = rows.iter().map(|r| r.try_get("", "seq").unwrap()).collect();
     assert_eq!(balances, vec![100, 70, 120]);
     assert_eq!(seqs, vec![1, 2, 3]);
@@ -177,17 +219,25 @@ fn test_postgres_partitioning_and_materialized_view_ddl() {
     )
     .to_sql(DatabaseBackend::Postgres)
     .unwrap();
-    assert!(mv_create[0].starts_with("CREATE MATERIALIZED VIEW IF NOT EXISTS mv_daily_sales AS SELECT"));
+    assert!(
+        mv_create[0].starts_with("CREATE MATERIALIZED VIEW IF NOT EXISTS mv_daily_sales AS SELECT")
+    );
 
     let mv_refresh = Schema::refresh_materialized_view("mv_daily_sales", true)
         .to_sql(DatabaseBackend::Postgres)
         .unwrap();
-    assert_eq!(mv_refresh[0], "REFRESH MATERIALIZED VIEW CONCURRENTLY mv_daily_sales");
+    assert_eq!(
+        mv_refresh[0],
+        "REFRESH MATERIALIZED VIEW CONCURRENTLY mv_daily_sales"
+    );
 
     let mv_drop = Schema::drop_materialized_view("mv_daily_sales")
         .to_sql(DatabaseBackend::Postgres)
         .unwrap();
-    assert_eq!(mv_drop[0], "DROP MATERIALIZED VIEW IF EXISTS mv_daily_sales");
+    assert_eq!(
+        mv_drop[0],
+        "DROP MATERIALIZED VIEW IF EXISTS mv_daily_sales"
+    );
 }
 
 #[tokio::test]

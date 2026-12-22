@@ -48,7 +48,11 @@ pub struct CatalogService {
 
 impl CatalogService {
     pub fn new(db: Db, cache: Cache, event_bus: EventBus) -> Self {
-        Self { db, cache, event_bus }
+        Self {
+            db,
+            cache,
+            event_bus,
+        }
     }
 
     pub async fn create_product(
@@ -70,10 +74,7 @@ impl CatalogService {
             stock: req.stock,
         };
 
-        let _ = self
-            .cache
-            .forget("catalog:all_products")
-            .await;
+        let _ = self.cache.forget("catalog:all_products").await;
 
         let _ = self
             .event_bus
@@ -88,25 +89,26 @@ impl CatalogService {
 
     pub async fn list_products(&self) -> syathir::core::Result<Vec<ProductRecord>> {
         self.cache
-            .remember("catalog:all_products", std::time::Duration::from_secs(30), {
-                let db = self.db.clone();
-                move || async move {
-                    let rows = entity::Model::query(&db)
-                        .order_asc("id")
-                        .get()
-                        .await?;
+            .remember(
+                "catalog:all_products",
+                std::time::Duration::from_secs(30),
+                {
+                    let db = self.db.clone();
+                    move || async move {
+                        let rows = entity::Model::query(&db).order_asc("id").get().await?;
 
-                    Ok(rows
-                        .into_iter()
-                        .map(|m| ProductRecord {
-                            id: m.id,
-                            name: m.name,
-                            price: m.price,
-                            stock: m.stock,
-                        })
-                        .collect())
-                }
-            })
+                        Ok(rows
+                            .into_iter()
+                            .map(|m| ProductRecord {
+                                id: m.id,
+                                name: m.name,
+                                price: m.price,
+                                stock: m.stock,
+                            })
+                            .collect())
+                    }
+                },
+            )
             .await
     }
 }
@@ -159,7 +161,9 @@ async fn handle_list_products(
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
 
-    Ok(Json(serde_json::json!({ "status": "success", "data": items })))
+    Ok(Json(
+        serde_json::json!({ "status": "success", "data": items }),
+    ))
 }
 
 #[derive(Default)]
@@ -183,7 +187,6 @@ impl Module for CatalogModule {
     }
 
     fn register(&self, app: &mut App) {
-
         let db: Db = app.require::<Db>().as_ref().clone();
         let cache: Cache = app.require::<Cache>().as_ref().clone();
         let event_bus: EventBus = app.require::<EventBus>().as_ref().clone();

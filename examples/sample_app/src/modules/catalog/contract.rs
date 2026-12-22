@@ -8,7 +8,6 @@ pub struct ProductSummary {
 
 #[async_trait::async_trait]
 pub trait CatalogContract: Send + Sync {
-
     async fn get_product(&self, id: i64) -> Option<ProductSummary>;
 
     async fn check_stock(&self, product_id: i64) -> i64;

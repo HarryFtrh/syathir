@@ -39,7 +39,6 @@ impl ServerTimingMetric {
             out.push_str(&format!(";dur={:.2}", dur));
         }
         if let Some(ref desc) = self.desc {
-
             let clean = desc.replace('"', "\\\"");
             out.push_str(&format!(";desc=\"{}\"", clean));
         }
@@ -144,7 +143,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_server_timing_middleware_in_response() {
-        async fn handler(axum::Extension(timing): axum::Extension<ServerTiming>) -> impl IntoResponse {
+        async fn handler(
+            axum::Extension(timing): axum::Extension<ServerTiming>,
+        ) -> impl IntoResponse {
             timing.record("db", 5.5, Some("SQL Fetch"));
             timing.record("auth", 1.2, None);
             "ok"

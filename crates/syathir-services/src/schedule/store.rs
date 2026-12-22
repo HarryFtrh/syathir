@@ -3,7 +3,9 @@ use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use syathir_core::{Result, SyathirError};
+use syathir_core::Result;
+#[cfg(feature = "database-schedule")]
+use syathir_core::SyathirError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -133,7 +135,7 @@ impl ScheduleStore for InMemoryScheduleStore {
         limit: u64,
     ) -> Result<Vec<ScheduleRunRecord>> {
         let runs = self.runs.read().unwrap_or_else(|e| e.into_inner());
-        let cap = limit.max(1) as usize;
+        let cap = usize::try_from(limit.max(1)).unwrap_or(usize::MAX);
         Ok(runs
             .iter()
             .rev()
@@ -146,7 +148,7 @@ impl ScheduleStore for InMemoryScheduleStore {
     async fn prune_runs(&self, older_than_ms: u64) -> Result<u64> {
         let mut runs = self.runs.write().unwrap_or_else(|e| e.into_inner());
         let before = runs.len();
-        let cutoff = older_than_ms as i64;
+        let cutoff = i64::try_from(older_than_ms).unwrap_or(i64::MAX);
         runs.retain(|r| r.started_at_ms > cutoff);
         Ok(before.saturating_sub(runs.len()) as u64)
     }
@@ -162,7 +164,7 @@ impl ScheduleStore for InMemoryScheduleStore {
 
     async fn list_dead_letters(&self, limit: u64) -> Result<Vec<ScheduleDeadLetter>> {
         let dlq = self.dead_letters.read().unwrap_or_else(|e| e.into_inner());
-        let cap = limit.max(1) as usize;
+        let cap = usize::try_from(limit.max(1)).unwrap_or(usize::MAX);
         Ok(dlq.iter().rev().take(cap).cloned().collect())
     }
 
@@ -185,7 +187,9 @@ impl ScheduleStore for InMemoryScheduleStore {
         let mut dlq = self.dead_letters.write().unwrap_or_else(|e| e.into_inner());
         let before = dlq.len();
         match older_than_ms {
-            Some(cutoff) => dlq.retain(|d| d.failed_at_ms > cutoff as i64),
+            Some(cutoff) => {
+                dlq.retain(|d| d.failed_at_ms > i64::try_from(cutoff).unwrap_or(i64::MAX))
+            }
             None => dlq.clear(),
         }
         Ok(before.saturating_sub(dlq.len()) as u64)
@@ -286,7 +290,9 @@ impl DatabaseScheduleStore {
             self.db
                 .execute(Statement::from_string(backend, sql))
                 .await
-                .map_err(|e| SyathirError::Database(format!("Failed to ensure schedule tables: {e}")))?;
+                .map_err(|e| {
+                    SyathirError::Database(format!("Failed to ensure schedule tables: {e}"))
+                })?;
         }
         Ok(())
     }
@@ -365,7 +371,7 @@ impl ScheduleStore for DatabaseScheduleStore {
         use syathir_orm::{ConnectionTrait, Statement};
         let runs = syathir_orm::validate_sql_ident(&self.runs_table)?;
         let backend = self.db.get_database_backend();
-        let cap = limit.max(1) as i64;
+        let cap = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
 
         let (sql, vals): (String, Vec<syathir_orm::Value>) = match task_name {
             Some(name) => (
@@ -402,7 +408,8 @@ impl ScheduleStore for DatabaseScheduleStore {
                     task_name: row.try_get("", "task_name").map_err(map_err)?,
                     attempt: row.try_get::<i64>("", "attempt").map_err(map_err)? as u32,
                     max_attempts: row.try_get::<i64>("", "max_attempts").map_err(map_err)? as u32,
-                    status: ScheduleRunStatus::parse(&status_str).unwrap_or(ScheduleRunStatus::Failed),
+                    status: ScheduleRunStatus::parse(&status_str)
+                        .unwrap_or(ScheduleRunStatus::Failed),
                     started_at_ms: row.try_get("", "started_at_ms").map_err(map_err)?,
                     finished_at_ms: row.try_get("", "finished_at_ms").map_err(map_err)?,
                     duration_ms: row.try_get("", "duration_ms").map_err(map_err)?,
@@ -428,7 +435,7 @@ impl ScheduleStore for DatabaseScheduleStore {
             .execute(Statement::from_sql_and_values(
                 backend,
                 &sql,
-                [(older_than_ms as i64).into()],
+                [i64::try_from(older_than_ms).unwrap_or(i64::MAX).into()],
             ))
             .await
             .map_err(|e| SyathirError::Database(format!("Failed to prune schedule runs: {e}")))?;
@@ -463,7 +470,9 @@ impl ScheduleStore for DatabaseScheduleStore {
                 ],
             ))
             .await
-            .map_err(|e| SyathirError::Database(format!("Failed to insert schedule dead letter: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Database(format!("Failed to insert schedule dead letter: {e}"))
+            })?;
         Ok(())
     }
 
@@ -481,10 +490,12 @@ impl ScheduleStore for DatabaseScheduleStore {
             .query_all(Statement::from_sql_and_values(
                 backend,
                 &sql,
-                [(limit.max(1) as i64).into()],
+                [i64::try_from(limit.max(1)).unwrap_or(i64::MAX).into()],
             ))
             .await
-            .map_err(|e| SyathirError::Database(format!("Failed to list schedule dead letters: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Database(format!("Failed to list schedule dead letters: {e}"))
+            })?;
 
         let map_err = |e: syathir_orm::DbErr| SyathirError::Database(e.to_string());
         rows.into_iter()
@@ -522,7 +533,9 @@ impl ScheduleStore for DatabaseScheduleStore {
                 [id.to_string().into()],
             ))
             .await
-            .map_err(|e| SyathirError::Database(format!("Failed to fetch schedule dead letter: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Database(format!("Failed to fetch schedule dead letter: {e}"))
+            })?;
 
         let map_err = |e: syathir_orm::DbErr| SyathirError::Database(e.to_string());
         row.map(|r| {
@@ -559,7 +572,9 @@ impl ScheduleStore for DatabaseScheduleStore {
                 [replayed_at_ms.into(), id.to_string().into()],
             ))
             .await
-            .map_err(|e| SyathirError::Database(format!("Failed to mark schedule DLQ replayed: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Database(format!("Failed to mark schedule DLQ replayed: {e}"))
+            })?;
         Ok(res.rows_affected() > 0)
     }
 
@@ -577,7 +592,7 @@ impl ScheduleStore for DatabaseScheduleStore {
                     .execute(Statement::from_sql_and_values(
                         backend,
                         &sql,
-                        [(cutoff as i64).into()],
+                        [i64::try_from(cutoff).unwrap_or(i64::MAX).into()],
                     ))
                     .await
             }
@@ -586,7 +601,9 @@ impl ScheduleStore for DatabaseScheduleStore {
                 self.db.execute(Statement::from_string(backend, sql)).await
             }
         }
-        .map_err(|e| SyathirError::Database(format!("Failed to purge schedule dead letters: {e}")))?;
+        .map_err(|e| {
+            SyathirError::Database(format!("Failed to purge schedule dead letters: {e}"))
+        })?;
         Ok(res.rows_affected())
     }
 }

@@ -24,7 +24,6 @@ fn validate_mailgun_domain(domain: &str) -> Result<String> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HttpMailProvider {
-
     Resend,
 
     Postmark,
@@ -62,8 +61,11 @@ impl HttpMailer {
                 "HttpMailer default_from address cannot be empty".into(),
             ));
         }
+        let timeout_secs = syathir_core::env_parse("MAIL_HTTP_TIMEOUT_SECS", 15u64)
+            .unwrap_or(15)
+            .max(1);
         let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(15))
+            .timeout(std::time::Duration::from_secs(timeout_secs))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| SyathirError::Internal(format!("HttpMailer client init failed: {e}")))?;
@@ -116,7 +118,11 @@ impl HttpMailer {
         default_from: impl Into<String>,
     ) -> Result<Self> {
         let dom = validate_mailgun_domain(&domain.into())?;
-        Self::build(HttpMailProvider::Mailgun { domain: dom }, api_key, default_from)
+        Self::build(
+            HttpMailProvider::Mailgun { domain: dom },
+            api_key,
+            default_from,
+        )
     }
 
     pub fn custom(
@@ -328,23 +334,25 @@ impl Mailer for HttpMailer {
                             .basic_auth("api", Some(&self.api_key))
                             .form(&fields)
                     } else {
-                        let boundary = format!("----SyathirMailgun{}", uuid::Uuid::new_v4().simple());
+                        let boundary =
+                            format!("----SyathirMailgun{}", uuid::Uuid::new_v4().simple());
                         let mut body = Vec::new();
                         for (k, v) in &fields {
                             body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
                             body.extend_from_slice(
-                                format!("Content-Disposition: form-data; name=\"{k}\"\r\n\r\n").as_bytes(),
+                                format!("Content-Disposition: form-data; name=\"{k}\"\r\n\r\n")
+                                    .as_bytes(),
                             );
                             body.extend_from_slice(v.as_bytes());
                             body.extend_from_slice(b"\r\n");
                         }
                         for att in &msg.attachments {
                             let safe_name = att.filename.replace(['"', '\r', '\n'], "_");
+                            let safe_content_type = att.content_type.replace(['\r', '\n'], "");
                             body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
                             body.extend_from_slice(
                                 format!(
-                                    "Content-Disposition: form-data; name=\"attachment\"; filename=\"{safe_name}\"\r\nContent-Type: {}\r\n\r\n",
-                                    att.content_type
+                                    "Content-Disposition: form-data; name=\"attachment\"; filename=\"{safe_name}\"\r\nContent-Type: {safe_content_type}\r\n\r\n"
                                 )
                                 .as_bytes(),
                             );
@@ -355,7 +363,10 @@ impl Mailer for HttpMailer {
                         self.client
                             .post(&url)
                             .basic_auth("api", Some(&self.api_key))
-                            .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
+                            .header(
+                                "Content-Type",
+                                format!("multipart/form-data; boundary={boundary}"),
+                            )
                             .body(body)
                     }
                 }
@@ -419,7 +430,10 @@ mod tests {
         assert_eq!(pp["Attachments"][0]["Name"], "inv.pdf");
 
         let mg = HttpMailer::mailgun("mg.example.com", "mg_key", "billing@example.com").unwrap();
-        assert_eq!(mg.endpoint(), "https://api.mailgun.net/v3/mg.example.com/messages");
+        assert_eq!(
+            mg.endpoint(),
+            "https://api.mailgun.net/v3/mg.example.com/messages"
+        );
     }
 
     #[tokio::test]
@@ -446,13 +460,19 @@ mod tests {
         mailer.client = reqwest::Client::builder().no_proxy().build().unwrap();
 
         mailer
-            .send(Message::to("alice@example.com").subject("Hello").body("World"))
+            .send(
+                Message::to("alice@example.com")
+                    .subject("Hello")
+                    .body("World"),
+            )
             .await
             .unwrap();
 
         let captured = server.await.unwrap();
         assert!(captured.contains("POST /emails HTTP/1.1"));
-        assert!(captured.to_ascii_lowercase().contains("authorization: bearer re_live_secret"));
+        assert!(captured
+            .to_ascii_lowercase()
+            .contains("authorization: bearer re_live_secret"));
         assert!(captured.contains("alice@example.com"));
     }
 

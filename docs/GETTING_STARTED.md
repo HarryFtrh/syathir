@@ -38,9 +38,7 @@ Run your app in development (hot-reload Rust + Vite):
 
 ```bash
 cd my_app
-cp .env.example .env
-syathir env key
-syathir db setup          # runs SQL migrations + SQL seeders
+syathir db setup          # runs SQL migrations + SQL seeders (.env is pre-generated with CSPRNG secrets)
 syathir dev               # add --with-worker to also run queue worker
 ```
 
@@ -125,21 +123,21 @@ csrf_header_name = "csrf-token"
 
 ### 6. Cargo Feature Flags (Lean Default vs Opt-In)
 
-Syathir v3.0 ships with a **lean PostgreSQL-first default** (12 core features) for fast compiles. Enable extra subsystems only when your app needs them:
+Syathir v3.0 ships with a **lean PostgreSQL-first default** (14 core features) for fast compiles. Enable extra subsystems only when your app needs them:
 
 | Bundle / Feature | Included Capabilities |
 |---|---|
-| `default` | `orm`, `postgres`, `auth`, `database-auth`, `validation`, `module`, `view`, `inertia`, `cache`, `limiter`, `telemetry`, `macros` |
-| `minimal` | `orm`, `sqlite`, `postgres`, `macros`, `validation`, `module` |
+| `default` | `orm`, `postgres`, `column-encryption`, `auth`, `database-auth`, `validation`, `module`, `rfc-extras`, `view`, `inertia`, `cache`, `limiter`, `telemetry`, `macros` |
+| `minimal` | `orm`, `postgres`, `macros`, `validation`, `module` |
 | `api-slim` | `minimal` + `auth`, `database-auth`, `storage`, `cache`, `database-cache`, `queue`, `database-queue`, `schedule`, `database-schedule`, `event`, `search`, `seeder`, `audit-sink` |
-| `api-full` | `api-slim` + `http-client`, `clickhouse`, `redis-cache`, `limiter`, `database-limiter`, `mail`, `notify`, `database-notification`, `feature`, `database-feature`, `i18n`, `telemetry`, `otlp` |
+| `api-full` | `api-slim` + `column-encryption`, `rfc-extras`, `http-client`, `clickhouse`, `redis-cache`, `limiter`, `database-limiter`, `mail`, `notify`, `database-notification`, `feature`, `database-feature`, `i18n`, `telemetry`, `otlp` |
 | `fullstack` | `api-full` + `view`, `inertia`, `ssr` |
-| `full` | Everything (including `production-drivers`, `oauth`, `testing`, `redis-*`, `sqlite`, `clickhouse`) |
+| `full` | Everything (including `production-drivers`, `oauth`, `passkey`, `ssr`, `otlp`, `testing`, `redis-*`, `sqlite`, `clickhouse`; `mysql` remains opt-in) |
 
 **Individual opt-in features:**
 - **DB:** `postgres` (default), `sqlite`, `mysql`, `clickhouse`, `seeder`
 - **HTTP/UI:** `http-client`, `ssr`, `otlp`, `i18n`
-- **Auth:** `oauth`, `redis-auth`
+- **Auth:** `oauth`, `passkey`, `redis-auth`
 - **Services:** `queue`, `database-queue`, `redis-queue`, `schedule`, `database-schedule`, `redis-schedule`, `event`, `mail`, `smtp`, `notify`, `database-notification`, `storage`, `s3`, `search`, `meilisearch`, `opensearch`, `elasticsearch`, `feature`, `database-feature`, `redis-feature`, `audit-sink`, `redis` (all Redis drivers), `production-drivers`
 - **Testing:** `testing` (typically in `[dev-dependencies]`)
 
@@ -189,9 +187,7 @@ Jalankan mode development (auto-reload Rust + Vite):
 
 ```bash
 cd my_app
-cp .env.example .env
-syathir env key
-syathir db setup          # jalankan migrasi SQL + SQL seeder
+syathir db setup          # jalankan migrasi SQL + SQL seeder (.env sudah otomatis dibuat dengan secret CSPRNG)
 syathir dev               # tambah --with-worker untuk menjalankan queue worker sekaligus
 ```
 
@@ -259,16 +255,16 @@ Urutan prioritas konfigurasi (paling atas menang):
 
 ### 6. Cargo Feature Flags (Default Ramping vs Opt-In)
 
-Syathir v3.0 memakai **default ramping berbasis PostgreSQL** (12 fitur inti) agar compile cepat. Aktifkan subsistem tambahan hanya saat aplikasi membutuhkannya:
+Syathir v3.0 memakai **default ramping berbasis PostgreSQL** (14 fitur inti) agar compile cepat. Aktifkan subsistem tambahan hanya saat aplikasi membutuhkannya:
 
 | Preset / Feature | Fitur yang Termasuk |
 |---|---|
-| `default` | `orm`, `postgres`, `auth`, `database-auth`, `validation`, `module`, `view`, `inertia`, `cache`, `limiter`, `telemetry`, `macros` |
-| `minimal` | `orm`, `sqlite`, `postgres`, `macros`, `validation`, `module` |
+| `default` | `orm`, `postgres`, `column-encryption`, `auth`, `database-auth`, `validation`, `module`, `rfc-extras`, `view`, `inertia`, `cache`, `limiter`, `telemetry`, `macros` |
+| `minimal` | `orm`, `postgres`, `macros`, `validation`, `module` |
 | `api-slim` | `minimal` + `auth`, `database-auth`, `storage`, `cache`, `database-cache`, `queue`, `database-queue`, `schedule`, `database-schedule`, `event`, `search`, `seeder`, `audit-sink` |
-| `api-full` | `api-slim` + `http-client`, `clickhouse`, `redis-cache`, `limiter`, `database-limiter`, `mail`, `notify`, `database-notification`, `feature`, `database-feature`, `i18n`, `telemetry`, `otlp` |
+| `api-full` | `api-slim` + `column-encryption`, `rfc-extras`, `http-client`, `clickhouse`, `redis-cache`, `limiter`, `database-limiter`, `mail`, `notify`, `database-notification`, `feature`, `database-feature`, `i18n`, `telemetry`, `otlp` |
 | `fullstack` | `api-full` + `view`, `inertia`, `ssr` |
-| `full` | Semua fitur (termasuk `production-drivers`, `oauth`, `testing`, `redis-*`, `sqlite`, `clickhouse`) |
+| `full` | Semua fitur (termasuk `production-drivers`, `oauth`, `passkey`, `ssr`, `otlp`, `testing`, `redis-*`, `sqlite`, `clickhouse`; `mysql` tetap opt-in) |
 
 Contoh aktifkan fitur tambahan di `Cargo.toml`:
 

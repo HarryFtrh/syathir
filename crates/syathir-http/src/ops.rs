@@ -47,7 +47,12 @@ impl OpsConfig {
     }
 
     pub fn with_bearer_token(mut self, token: impl Into<String>) -> Self {
-        self.bearer_token = Some(token.into());
+        let trimmed = token.into().trim().to_string();
+        self.bearer_token = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
         self
     }
 
@@ -63,8 +68,20 @@ impl OpsConfig {
 
     fn is_authorized(&self, headers: &HeaderMap) -> bool {
         let Some(ref expected) = self.bearer_token else {
-            return !syathir_core::is_production_like();
+            return std::env::var("APP_ENV")
+                .ok()
+                .map(|v| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "local" | "development" | "dev" | "testing" | "test"
+                    )
+                })
+                .unwrap_or(false);
         };
+        let expected = expected.trim();
+        if expected.is_empty() {
+            return false;
+        }
         let Some(raw) = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
@@ -72,7 +89,11 @@ impl OpsConfig {
         else {
             return false;
         };
-        let a = raw.trim().as_bytes();
+        let provided = raw.trim();
+        if provided.is_empty() {
+            return false;
+        }
+        let a = provided.as_bytes();
         let b = expected.as_bytes();
         a.len() == b.len() && bool::from(a.ct_eq(b))
     }
@@ -86,16 +107,30 @@ pub fn is_sensitive_env_key(key: &str) -> bool {
         "PASSWORD",
         "PASSWD",
         "_PASS",
+        "_PWD",
+        "_PW",
         "TOKEN",
+        "_KEY",
         "API_KEY",
         "APP_KEY",
+        "PREVIOUS_KEYS",
         "ACCESS_KEY",
         "MASTER_KEY",
         "SIGNING_KEY",
         "JWT_KEY",
         "ENCRYPTION_KEY",
+        "ENCRYPTION",
+        "STORAGE_KEY",
+        "QUEUE_KEY",
+        "SEARCH_KEY",
         "PRIVATE_KEY",
         "PRIVATE",
+        "_CERT",
+        "_PEM",
+        "_SALT",
+        "_HMAC",
+        "_COOKIE",
+        "_URI",
         "_URL",
         "_DSN",
         "AUTH",
@@ -104,6 +139,24 @@ pub fn is_sensitive_env_key(key: &str) -> bool {
     ]
     .iter()
     .any(|needle| upper.contains(needle))
+}
+
+/// Returns `true` when an environment variable value contains a URL authority with embedded
+/// credentials (e.g., `scheme://user:pass@host` or `scheme://token@host`).
+fn value_has_embedded_credentials(value: &str) -> bool {
+    let mut rest = value;
+    while let Some(idx) = rest.find("://") {
+        let after_scheme = &rest[idx + 3..];
+        let authority_end = after_scheme
+            .find(['/', '?', '#', ',', ';', ' ', '\t', '\r', '\n'])
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..authority_end];
+        if authority.contains('@') {
+            return true;
+        }
+        rest = &after_scheme[authority_end..];
+    }
+    false
 }
 
 /// Build an Axum router with `/ui`, `/info`, `/env`, `/health`, and `/routes` operational endpoints.
@@ -117,10 +170,7 @@ pub fn ops_router(config: OpsConfig) -> Router {
         .with_state(config)
 }
 
-async fn ops_ui(State(cfg): State<OpsConfig>, headers: HeaderMap) -> Response {
-    if !cfg.is_authorized(&headers) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn ops_ui() -> Response {
     Html(
         r#"<!doctype html>
 <html lang="en">
@@ -130,17 +180,26 @@ async fn ops_ui(State(cfg): State<OpsConfig>, headers: HeaderMap) -> Response {
   <title>Syathir Runtime Ops</title>
   <style>
     body{font-family:system-ui,sans-serif;background:#090d16;color:#e2e8f0;margin:0;padding:24px}
+    .bar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+    .auth{display:flex;gap:8px;align-items:center}
+    input{background:#020617;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:8px 12px;font-size:13px}
     .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-top:16px}
     .card{background:#111827;border:1px solid #1f2937;border-radius:12px;padding:16px}
     h1{margin:0;font-size:20px} h2{margin:0 0 10px;font-size:14px;color:#93c5fd;text-transform:uppercase}
     pre{background:#020617;border-radius:8px;padding:12px;overflow:auto;font-size:12px;max-height:320px}
     button{background:#4f46e5;color:#fff;border:0;border-radius:8px;padding:8px 14px;cursor:pointer;font-weight:600}
+    button.secondary{background:#334155}
   </style>
 </head>
 <body>
-  <div style="display:flex;justify-content:space-between;align-items:center">
+  <div class="bar">
     <h1>Syathir Runtime Ops Dashboard</h1>
-    <button onclick="refreshAll()">Refresh</button>
+    <div class="auth">
+      <input id="ops-token" type="password" placeholder="OPS_TOKEN (Bearer)" autocomplete="off" />
+      <button onclick="saveToken()">Set Token</button>
+      <button class="secondary" onclick="clearToken()">Clear</button>
+      <button onclick="refreshAll()">Refresh</button>
+    </div>
   </div>
   <div class="grid">
     <div class="card"><h2>Runtime Info</h2><pre id="info">Loading...</pre></div>
@@ -149,10 +208,28 @@ async fn ops_ui(State(cfg): State<OpsConfig>, headers: HeaderMap) -> Response {
     <div class="card"><h2>Redacted Environment</h2><pre id="env">Loading...</pre></div>
   </div>
   <script>
+    function authHeaders() {
+      const tok = sessionStorage.getItem('syathir_ops_token');
+      return tok ? { 'Authorization': 'Bearer ' + tok } : {};
+    }
+    function saveToken() {
+      const input = document.getElementById('ops-token');
+      const val = (input.value || '').trim();
+      if (val) { sessionStorage.setItem('syathir_ops_token', val); input.value = ''; }
+      refreshAll();
+    }
+    function clearToken() {
+      sessionStorage.removeItem('syathir_ops_token');
+      refreshAll();
+    }
     async function load(ep, el){
       try {
         const base = location.pathname.replace(/\/ui\/?$/, '');
-        const r = await fetch(base + '/' + ep, { credentials: 'same-origin' });
+        const r = await fetch(base + '/' + ep, { credentials: 'same-origin', headers: authHeaders() });
+        if (r.status === 401) {
+          document.getElementById(el).textContent = '401 Unauthorized — enter OPS_TOKEN above and click Set Token.';
+          return;
+        }
         document.getElementById(el).textContent = JSON.stringify(await r.json(), null, 2);
       } catch(e) { document.getElementById(el).textContent = String(e); }
     }
@@ -204,7 +281,7 @@ async fn ops_env(State(cfg): State<OpsConfig>, headers: HeaderMap) -> Response {
         if !relevant {
             continue;
         }
-        if is_sensitive_env_key(&k) {
+        if is_sensitive_env_key(&k) || value_has_embedded_credentials(&v) {
             vars.insert(k, json!("***REDACTED***"));
         } else {
             vars.insert(k, json!(v));
@@ -250,10 +327,74 @@ mod tests {
     fn sensitive_env_keys_are_redacted() {
         assert!(is_sensitive_env_key("APP_KEY"));
         assert!(is_sensitive_env_key("DATABASE_URL"));
+        assert!(is_sensitive_env_key("DATABASE_URI"));
+        assert!(is_sensitive_env_key("CUSTOM_KEY"));
+        assert!(is_sensitive_env_key("SERVICE_PW"));
+        assert!(is_sensitive_env_key("TLS_CERT"));
+        assert!(is_sensitive_env_key("TLS_PEM"));
+        assert!(is_sensitive_env_key("HASH_SALT"));
+        assert!(is_sensitive_env_key("WEBHOOK_HMAC"));
+        assert!(is_sensitive_env_key("SESSION_COOKIE"));
         assert!(is_sensitive_env_key("REDIS_PASSWORD"));
+        assert!(is_sensitive_env_key("MAIL_PWD"));
+        assert!(is_sensitive_env_key("MAIL_PASS"));
+        assert!(is_sensitive_env_key("SENTRY_DSN"));
+        assert!(is_sensitive_env_key("CLOUD_CREDENTIALS"));
         assert!(is_sensitive_env_key("OPS_TOKEN"));
         assert!(!is_sensitive_env_key("APP_PORT"));
         assert!(!is_sensitive_env_key("LOG_LEVEL"));
+    }
+
+    #[test]
+    fn embedded_credential_values_are_detected() {
+        assert!(value_has_embedded_credentials(
+            "postgres://alice:s3cr3t@db.internal:5432/app"
+        ));
+        assert!(value_has_embedded_credentials("redis://:pw@cache:6379/0"));
+        assert!(value_has_embedded_credentials(
+            "https://token@api.example.com/v1"
+        ));
+        assert!(value_has_embedded_credentials(
+            "https://ok.example.com,https://u:p@bad.example.com/x"
+        ));
+        assert!(!value_has_embedded_credentials(
+            "https://example.com/@alice"
+        ));
+        assert!(!value_has_embedded_credentials(
+            "https://example.com/search?email=a@b.com"
+        ));
+        assert!(!value_has_embedded_credentials("info"));
+    }
+
+    #[test]
+    fn empty_or_whitespace_bearer_token_is_rejected() {
+        assert!(OpsConfig::new()
+            .with_bearer_token("")
+            .bearer_token
+            .is_none());
+        assert!(OpsConfig::new()
+            .with_bearer_token("   \t  ")
+            .bearer_token
+            .is_none());
+
+        let mut blank_expected = OpsConfig::new();
+        blank_expected.bearer_token = Some("   ".to_string());
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, "Bearer    ".parse().unwrap());
+        assert!(!blank_expected.is_authorized(&headers));
+
+        let mut empty_expected = OpsConfig::new();
+        empty_expected.bearer_token = Some(String::new());
+        let mut empty_headers = HeaderMap::new();
+        empty_headers.insert(header::AUTHORIZATION, "Bearer ".parse().unwrap());
+        assert!(!empty_expected.is_authorized(&empty_headers));
+
+        let valid = OpsConfig::new().with_bearer_token("  ops-valid  ");
+        assert_eq!(valid.bearer_token.as_deref(), Some("ops-valid"));
+        assert!(!valid.is_authorized(&empty_headers));
+        let mut ok_headers = HeaderMap::new();
+        ok_headers.insert(header::AUTHORIZATION, "Bearer ops-valid".parse().unwrap());
+        assert!(valid.is_authorized(&ok_headers));
     }
 
     #[tokio::test]
@@ -264,12 +405,32 @@ mod tests {
                 .with_routes(vec!["GET /health".into(), "POST /auth/login".into()]),
         );
 
+        let ui_res = router
+            .clone()
+            .oneshot(Request::builder().uri("/ui").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(ui_res.status(), StatusCode::OK);
+        let ui_body = axum::body::to_bytes(ui_res.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let ui_html = String::from_utf8_lossy(&ui_body);
+        assert!(ui_html.contains("Syathir Runtime Ops Dashboard"));
+        assert!(!ui_html.contains("ops-secret-123"));
+
         let unauth = router
             .clone()
             .oneshot(Request::builder().uri("/info").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        let unauth_env = router
+            .clone()
+            .oneshot(Request::builder().uri("/env").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(unauth_env.status(), StatusCode::UNAUTHORIZED);
 
         let ok_res = router
             .oneshot(

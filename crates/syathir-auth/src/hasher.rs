@@ -7,7 +7,6 @@ use syathir_core::{Result, SyathirError};
 use crate::provider::constant_time_compare;
 
 pub trait Hasher: Send + Sync {
-
     fn hash(&self, password: &str) -> Result<String>;
 
     fn verify(&self, hash_or_plain: &str, password: &str) -> bool;

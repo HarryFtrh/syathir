@@ -1,8 +1,6 @@
 [advisories]
 version = 2
-ignore = [
-    { id = "RUSTSEC-2023-0071", reason = "Transitive via optional sqlx-mysql feature only; not compiled in default PostgreSQL builds" },
-]
+ignore = []
 
 [licenses]
 version = 2

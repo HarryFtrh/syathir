@@ -24,7 +24,9 @@ pub(crate) fn dir_fingerprint(dir: &Path) -> u64 {
     use std::hash::{Hash, Hasher};
 
     fn walk(p: &Path, h: &mut DefaultHasher) {
-        let Ok(entries) = std::fs::read_dir(p) else { return };
+        let Ok(entries) = std::fs::read_dir(p) else {
+            return;
+        };
         let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         paths.sort();
         for path in paths {
@@ -75,7 +77,11 @@ pub(crate) fn dev_watch_cmd(
     } else if base.join("backend/Cargo.toml").exists() {
         base.join("backend")
     } else {
-        bail!("no Cargo.toml in {} or {}/backend", base.display(), base.display());
+        bail!(
+            "no Cargo.toml in {} or {}/backend",
+            base.display(),
+            base.display()
+        );
     };
     let _ = dotenvy::from_path(root.join(".env"));
     crate::check::enforce_module_boundaries(&root)?;
@@ -87,7 +93,26 @@ pub(crate) fn dev_watch_cmd(
         with_frontend
     );
 
-    let _frontend_child: Option<std::process::Child> = if with_frontend {
+    struct ChildGuard(Option<std::process::Child>);
+    impl ChildGuard {
+        fn replace(&mut self, next: Option<std::process::Child>) {
+            self.kill_and_wait();
+            self.0 = next;
+        }
+        fn kill_and_wait(&mut self) {
+            if let Some(mut c) = self.0.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            self.kill_and_wait();
+        }
+    }
+
+    let _frontend_child = ChildGuard(if with_frontend {
         let fe_dir = if base.join("frontend/package.json").exists() {
             Some(base.join("frontend"))
         } else if base.join("package.json").exists() {
@@ -96,35 +121,36 @@ pub(crate) fn dev_watch_cmd(
             None
         };
         if let Some(dir) = fe_dir {
-            println!("[syathir dev] starting Vite frontend @ {}...", dir.display());
+            println!(
+                "[syathir dev] starting Vite frontend @ {}...",
+                dir.display()
+            );
             std::process::Command::new("npm")
                 .args(["run", "dev"])
                 .current_dir(&dir)
                 .spawn()
-                .map_err(|e| eprintln!("[syathir dev] failed to start frontend (`npm run dev`): {e}"))
+                .map_err(|e| {
+                    eprintln!("[syathir dev] failed to start frontend (`npm run dev`): {e}")
+                })
                 .ok()
         } else {
             None
         }
     } else {
         None
-    };
+    });
 
-    let mut child: Option<std::process::Child> = None;
-    let mut worker_child: Option<std::process::Child> = None;
+    let mut child = ChildGuard(None);
+    let mut worker_child = ChildGuard(None);
     let mut last_fp: u64 = 0;
 
     loop {
         let fp = dir_fingerprint(&root);
         if fp != last_fp {
-            if let Some(mut w) = worker_child.take() {
-                let _ = w.kill();
-                let _ = w.wait();
-            }
-            if let Some(mut c) = child.take() {
+            worker_child.kill_and_wait();
+            if child.0.is_some() {
                 println!("\n[syathir dev] change detected — restarting server...");
-                let _ = c.kill();
-                let _ = c.wait();
+                child.kill_and_wait();
             } else {
                 println!("[syathir dev] building & starting server...");
             }
@@ -144,7 +170,7 @@ pub(crate) fn dev_watch_cmd(
                 }
                 cmd.current_dir(&root);
                 match cmd.spawn() {
-                    Ok(c) => child = Some(c),
+                    Ok(c) => child.replace(Some(c)),
                     Err(e) => eprintln!("[syathir dev] failed to spawn server: {e}"),
                 }
 
@@ -155,7 +181,7 @@ pub(crate) fn dev_watch_cmd(
                         .current_dir(&root)
                         .spawn()
                     {
-                        Ok(w) => worker_child = Some(w),
+                        Ok(w) => worker_child.replace(Some(w)),
                         Err(e) => eprintln!("[syathir dev] failed to spawn worker: {e}"),
                     }
                 }
@@ -205,7 +231,9 @@ pub(crate) async fn auth_create_admin_cmd(
     role: String,
     path: PathBuf,
 ) -> Result<()> {
-    use syathir_auth::{hash_password, rbac::DatabaseRbacStore, DatabaseUserProvider, UserProvider};
+    use syathir_auth::{
+        hash_password, rbac::DatabaseRbacStore, DatabaseUserProvider, UserProvider,
+    };
     use syathir_orm::{resolve_database_url, Db};
 
     let email = email.trim().to_lowercase();
@@ -239,7 +267,10 @@ pub(crate) async fn auth_create_admin_cmd(
             .update_password(&email, &password_hash)
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-        println!("✓ Updated existing admin password for {}", existing.user.email);
+        println!(
+            "✓ Updated existing admin password for {}",
+            existing.user.email
+        );
         existing.user
     } else {
         let created = users
@@ -262,7 +293,9 @@ pub(crate) async fn auth_create_admin_cmd(
             .await
             .is_ok()
     {
-        let _ = rbac.assign_role(user.id, &role).await;
+        rbac.assign_role(user.id, &role)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         println!("✓ Assigned RBAC role `{role}` to user id={}", user.id);
     }
 
@@ -278,7 +311,10 @@ pub(crate) fn db_init_system_cmd(path: &Path) -> Result<PathBuf> {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             if name.ends_with("_init_syathir_system_tables.sql") {
-                println!("System migration already exists: {}", entry.path().display());
+                println!(
+                    "System migration already exists: {}",
+                    entry.path().display()
+                );
                 return Ok(entry.path());
             }
         }
@@ -439,51 +475,84 @@ DROP TABLE IF EXISTS users;
 "#;
 
     fs::write(&file_path, ddl)?;
-    println!("✓ Generated official PostgreSQL system migration: {}", file_path.display());
+    println!(
+        "✓ Generated official PostgreSQL system migration: {}",
+        file_path.display()
+    );
     println!("  Run 'syathir db migrate' (or 'syathir db setup') to apply.");
     Ok(file_path)
 }
 
+fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut opts = fs::OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(path)
+        .with_context(|| format!("Failed to open private file {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("Failed to enforce 0600 permissions on {}", path.display()))?;
+    }
+    file.write_all(bytes)
+        .with_context(|| format!("Failed to write private file {}", path.display()))?;
+    Ok(())
+}
+
 pub(crate) fn key_generate_cmd(path: &Path) -> Result<()> {
     use base64::Engine;
+    use zeroize::Zeroizing;
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let env_path = root.join(".env");
     if !env_path.exists() {
         bail!(".env file not found in {}", root.display());
     }
 
-    let mut raw_bytes = [0u8; 32];
-    getrandom::fill(&mut raw_bytes)
+    let mut raw_bytes = Zeroizing::new([0u8; 32]);
+    getrandom::fill(&mut *raw_bytes)
         .map_err(|e| anyhow::anyhow!("Failed to sample CSPRNG entropy for APP_KEY: {e}"))?;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(raw_bytes);
-    let key_val = format!("base64:{encoded}");
+    let encoded = Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(*raw_bytes));
+    let key_val = Zeroizing::new(format!("base64:{}", encoded.as_str()));
 
-    let content = fs::read_to_string(&env_path)?;
+    let content = Zeroizing::new(fs::read_to_string(&env_path)?);
     let mut replaced = false;
     let new_lines: Vec<String> = content
         .lines()
         .map(|line| {
             if line.starts_with("APP_KEY=") {
                 replaced = true;
-                format!("APP_KEY={key_val}")
+                format!("APP_KEY={}", key_val.as_str())
             } else {
                 line.to_string()
             }
         })
         .collect();
 
-    let new_content = if replaced {
+    let new_content = Zeroizing::new(if replaced {
         new_lines.join("\n") + "\n"
     } else {
-        format!("{content}\nAPP_KEY={key_val}\n")
-    };
+        format!("{}\nAPP_KEY={}\n", content.as_str(), key_val.as_str())
+    });
 
-    fs::write(&env_path, new_content)?;
-    println!("Application key [{key_val}] set successfully.");
+    write_private_file(&env_path, new_content.as_bytes())?;
+    println!("Application key [{}] set successfully.", key_val.as_str());
     Ok(())
 }
 
-pub(crate) fn env_encrypt_cmd(path: &Path, env_file: &Path, output: &Path, key: Option<String>) -> Result<()> {
+pub(crate) fn env_encrypt_cmd(
+    path: &Path,
+    env_file: &Path,
+    output: &Path,
+    key: Option<String>,
+) -> Result<()> {
+    use zeroize::{Zeroize, Zeroizing};
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let in_path = if env_file.is_absolute() {
         env_file.to_path_buf()
@@ -500,25 +569,41 @@ pub(crate) fn env_encrypt_cmd(path: &Path, env_file: &Path, output: &Path, key: 
         bail!("Environment file not found: {}", in_path.display());
     }
 
-    let resolved_key = match key {
-        Some(k) if !k.trim().is_empty() => k,
+    let (mut resolved_key, was_generated) = match key {
+        Some(k) if !k.trim().is_empty() => (Zeroizing::new(k), false),
         _ => match std::env::var("APP_KEY") {
-            Ok(k) if !k.trim().is_empty() => k,
+            Ok(k) if !k.trim().is_empty() => (Zeroizing::new(k), false),
             _ => {
                 use base64::Engine;
-                let mut raw_bytes = [0u8; 32];
-                getrandom::fill(&mut raw_bytes)
+                let mut raw_bytes = Zeroizing::new([0u8; 32]);
+                getrandom::fill(&mut *raw_bytes)
                     .map_err(|e| anyhow::anyhow!("Failed to sample CSPRNG entropy for key: {e}"))?;
-                let encoded = base64::engine::general_purpose::STANDARD.encode(raw_bytes);
-                format!("base64:{encoded}")
+                let encoded =
+                    Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(*raw_bytes));
+                (Zeroizing::new(format!("base64:{}", encoded.as_str())), true)
             }
         },
     };
 
-    env_crypto::encrypt_env_file(&in_path, &out_path, &resolved_key)?;
-    println!("✓ Encrypted [{}] -> [{}]", in_path.display(), out_path.display());
-    println!("  Encryption Key: {}", resolved_key);
-    println!("  IMPORTANT: Save this key securely or set APP_KEY in your deployment environment!");
+    let enc_res = env_crypto::encrypt_env_file(&in_path, &out_path, resolved_key.as_str());
+    if enc_res.is_err() {
+        resolved_key.zeroize();
+        return enc_res;
+    }
+    println!(
+        "✓ Encrypted [{}] -> [{}]",
+        in_path.display(),
+        out_path.display()
+    );
+    if was_generated {
+        println!("  Encryption Key: {}", resolved_key.as_str());
+        println!(
+            "  IMPORTANT: Save this key securely or set APP_KEY in your deployment environment!"
+        );
+    } else {
+        println!("  Encryption Key: [using provided --key / APP_KEY]");
+    }
+    resolved_key.zeroize();
     Ok(())
 }
 
@@ -529,6 +614,7 @@ pub(crate) fn env_decrypt_cmd(
     key: Option<String>,
     force: bool,
 ) -> Result<()> {
+    use zeroize::Zeroizing;
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let in_path = if env_file.is_absolute() {
         env_file.to_path_buf()
@@ -542,7 +628,10 @@ pub(crate) fn env_decrypt_cmd(
     };
 
     if !in_path.exists() {
-        bail!("Encrypted environment file not found: {}", in_path.display());
+        bail!(
+            "Encrypted environment file not found: {}",
+            in_path.display()
+        );
     }
 
     if out_path.exists() && !force {
@@ -552,13 +641,13 @@ pub(crate) fn env_decrypt_cmd(
         );
     }
 
-    let resolved_key = match key {
+    let resolved_key = Zeroizing::new(match key {
         Some(k) if !k.trim().is_empty() => k,
         _ => std::env::var("APP_KEY")
             .context("APP_KEY environment variable is not set. Provide --key <KEY>.")?,
-    };
+    });
 
-    env_crypto::decrypt_env_file(&in_path, &out_path, &resolved_key)?;
+    env_crypto::decrypt_env_file(&in_path, &out_path, resolved_key.as_str())?;
     println!(
         "✓ Decrypted [{}] -> [{}] successfully.",
         in_path.display(),
@@ -590,7 +679,8 @@ pub(crate) fn down_cmd(
         "secret": secret,
     });
 
-    fs::write(&down_path, serde_json::to_string_pretty(&payload)?)?;
+    let down_json = zeroize::Zeroizing::new(serde_json::to_string_pretty(&payload)?);
+    write_private_file(&down_path, down_json.as_bytes())?;
     println!("✓ Application is now in maintenance mode.");
     if let Some(sec) = payload["secret"].as_str() {
         println!("  Secret bypass URL: /{}", sec);
@@ -661,13 +751,13 @@ pub(crate) fn up_cmd(path: &Path) -> Result<()> {
 }
 
 pub(crate) async fn db_wipe_cmd(path: PathBuf, force: bool) -> Result<()> {
-    use syathir_orm::{ConnectionTrait, DatabaseBackend, Db, Statement, resolve_database_url};
+    use syathir_orm::{resolve_database_url, ConnectionTrait, DatabaseBackend, Db, Statement};
 
     let root = path.canonicalize().unwrap_or_else(|_| path.clone());
 
     let _ = dotenvy::from_path(root.join(".env"));
 
-    let env_is_prod = syathir_core::is_production();
+    let env_is_prod = syathir_core::is_production_like();
 
     if env_is_prod && !force {
         anyhow::bail!("Refusing to wipe database in production without the `--force` flag!");
@@ -676,7 +766,9 @@ pub(crate) async fn db_wipe_cmd(path: PathBuf, force: bool) -> Result<()> {
     let url = resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
     let redacted_url = syathir_orm::redact_database_url(&url);
     println!("Database: {redacted_url}");
-    let db = Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db = Db::connect(&url)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     let backend = db.conn.get_database_backend();
     match backend {
@@ -690,10 +782,17 @@ pub(crate) async fn db_wipe_cmd(path: PathBuf, force: bool) -> Result<()> {
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
 
-            let _ = db.conn.execute_unprepared("PRAGMA foreign_keys = OFF;").await;
+            let _ = db
+                .conn
+                .execute_unprepared("PRAGMA foreign_keys = OFF;")
+                .await;
             for row in rows {
-                let name: String = row.try_get("", "name").map_err(|e| anyhow::anyhow!("{e}"))?;
-                let kind: String = row.try_get("", "type").map_err(|e| anyhow::anyhow!("{e}"))?;
+                let name: String = row
+                    .try_get("", "name")
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                let kind: String = row
+                    .try_get("", "type")
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
                 let safe_name = name.replace('"', "\"\"");
                 if kind == "view" {
                     db.conn
@@ -708,7 +807,10 @@ pub(crate) async fn db_wipe_cmd(path: PathBuf, force: bool) -> Result<()> {
                 }
                 println!("Dropped {kind}: {name}");
             }
-            let _ = db.conn.execute_unprepared("PRAGMA foreign_keys = ON;").await;
+            let _ = db
+                .conn
+                .execute_unprepared("PRAGMA foreign_keys = ON;")
+                .await;
         }
         DatabaseBackend::Postgres => {
             db.conn
@@ -718,7 +820,10 @@ pub(crate) async fn db_wipe_cmd(path: PathBuf, force: bool) -> Result<()> {
             println!("Dropped and recreated PostgreSQL public schema.");
         }
         DatabaseBackend::MySql => {
-            let _ = db.conn.execute_unprepared("SET FOREIGN_KEY_CHECKS = 0;").await;
+            let _ = db
+                .conn
+                .execute_unprepared("SET FOREIGN_KEY_CHECKS = 0;")
+                .await;
             let rows = db
                 .conn
                 .query_all(Statement::from_string(
@@ -729,7 +834,9 @@ pub(crate) async fn db_wipe_cmd(path: PathBuf, force: bool) -> Result<()> {
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
 
             for row in rows {
-                let name: String = row.try_get("", "table_name").map_err(|e| anyhow::anyhow!("{e}"))?;
+                let name: String = row
+                    .try_get("", "table_name")
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
                 let safe_name = name.replace('`', "``");
                 db.conn
                     .execute_unprepared(&format!("DROP TABLE IF EXISTS `{safe_name}`;"))
@@ -737,7 +844,10 @@ pub(crate) async fn db_wipe_cmd(path: PathBuf, force: bool) -> Result<()> {
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
                 println!("Dropped table: {name}");
             }
-            let _ = db.conn.execute_unprepared("SET FOREIGN_KEY_CHECKS = 1;").await;
+            let _ = db
+                .conn
+                .execute_unprepared("SET FOREIGN_KEY_CHECKS = 1;")
+                .await;
         }
     }
 
@@ -745,9 +855,15 @@ pub(crate) async fn db_wipe_cmd(path: PathBuf, force: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn migrate_fresh_cmd(path: PathBuf, seed: bool) -> Result<()> {
-    use syathir_orm::{resolve_database_url, Db};
+pub(crate) async fn migrate_fresh_cmd(path: PathBuf, seed: bool, force: bool) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.clone());
+    let _ = dotenvy::from_path(root.join(".env"));
+    if syathir_core::is_production_like() && !force {
+        anyhow::bail!(
+            "Refusing to run `syathir db fresh` in production/staging without `--force`."
+        );
+    }
+    use syathir_orm::{resolve_database_url, Db};
     let url = resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
     println!("Database: {}", redact_database_url(&url));
     let db = Db::connect(&url)
@@ -777,6 +893,23 @@ pub(crate) async fn migrate_fresh_cmd(path: PathBuf, seed: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn validate_windows_mklink_path(path: &Path) -> Result<()> {
+    let raw = path.to_string_lossy();
+    if raw.chars().any(|ch| {
+        matches!(
+            ch,
+            '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"' | ';' | '(' | ')' | '\n' | '\r'
+        )
+    }) {
+        bail!(
+            "Refusing to invoke `cmd /c mklink` with unsafe metacharacters in path: {}",
+            raw
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn storage_link_cmd(path: &Path) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let target = root.join("storage/app/public");
@@ -797,8 +930,16 @@ pub(crate) fn storage_link_cmd(path: &Path) -> Result<()> {
     #[cfg(windows)]
     {
         if std::os::windows::fs::symlink_dir(&target, &link).is_err() {
+            validate_windows_mklink_path(&link)?;
+            validate_windows_mklink_path(&target)?;
             let status = std::process::Command::new("cmd")
-                .args(["/c", "mklink", "/J", &link.to_string_lossy(), &target.to_string_lossy()])
+                .args([
+                    "/c",
+                    "mklink",
+                    "/J",
+                    &link.to_string_lossy(),
+                    &target.to_string_lossy(),
+                ])
                 .status();
             let success = status.map(|s| s.success()).unwrap_or(false);
             if !success {
@@ -819,7 +960,10 @@ pub(crate) fn cache_clear_cmd(path: &Path) -> Result<()> {
             .with_context(|| format!("failed to remove {}", cache_dir.display()))?;
         fs::create_dir_all(&cache_dir)
             .with_context(|| format!("failed to recreate {}", cache_dir.display()))?;
-        println!("Cleared filesystem cache directory ({}).", cache_dir.display());
+        println!(
+            "Cleared filesystem cache directory ({}).",
+            cache_dir.display()
+        );
     } else {
         println!("No filesystem cache directory at {}.", cache_dir.display());
     }
@@ -877,3 +1021,33 @@ pub(crate) fn to_pascal(s: &str) -> String {
         .collect()
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_windows_mklink_path_rejects_cmd_metacharacters() {
+        assert!(validate_windows_mklink_path(Path::new(r"C:\apps\syathir\public\storage")).is_ok());
+        assert!(validate_windows_mklink_path(Path::new("/tmp/syathir/public/storage")).is_ok());
+
+        for bad in [
+            r"C:\app&whoami",
+            r"C:\app|calc",
+            r"C:\app<in",
+            r"C:\app>out",
+            r"C:\app^x",
+            r"C:\app%PATH%",
+            r"C:\app!VAR!",
+            "C:\\app\"quoted",
+            r"C:\app;dir",
+            r"C:\Program Files (x86)\app",
+            "C:\\app\nwhoami",
+            "C:\\app\rwhoami",
+        ] {
+            assert!(
+                validate_windows_mklink_path(Path::new(bad)).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+    }
+}

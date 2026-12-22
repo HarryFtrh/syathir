@@ -14,7 +14,6 @@ impl Default for CsvBuilder {
 }
 
 impl CsvBuilder {
-
     pub fn new() -> Self {
         Self {
             buf: String::new(),

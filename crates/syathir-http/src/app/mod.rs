@@ -9,13 +9,34 @@ use tower::Service;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
-type ShutdownHook = Box<
-    dyn FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send,
->;
+type ShutdownHook =
+    Box<dyn FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send>;
 
 pub type CliCommandFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>;
 
 type CliCommand = Arc<dyn Fn(Arc<AppState>, Vec<String>) -> CliCommandFuture + Send + Sync>;
+
+fn boot_logging_for_state(state: &AppState) {
+    #[cfg(feature = "telemetry")]
+    {
+        // Defer subscriber initialization when an OTLP endpoint is configured so
+        // `syathir_http::telemetry::init_subscriber` can attach `OtlpLayer`.
+        let otlp_configured = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty());
+        if otlp_configured {
+            return;
+        }
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+            tracing_subscriber::EnvFilter::new(&state.app_config.server.log_level)
+        });
+        let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+    }
+    #[cfg(not(feature = "telemetry"))]
+    {
+        let _ = state;
+    }
+}
 
 pub struct App {
     state: Arc<AppState>,
@@ -59,7 +80,7 @@ impl App {
 
     pub fn with_app_config(config: AppConfig) -> Self {
         let state = Arc::new(AppState::with_app_config(config));
-        state.boot_logging();
+        boot_logging_for_state(&state);
         Self {
             state,
             router: Router::new(),
@@ -209,8 +230,10 @@ impl App {
     }
 
     pub fn routes(mut self, group: RouteGroup) -> Self {
-        self.openapi_entries.extend(group.openapi_entries().iter().cloned());
-        self.public_routes.extend(group.public_routes().iter().cloned());
+        self.openapi_entries
+            .extend(group.openapi_entries().iter().cloned());
+        self.public_routes
+            .extend(group.public_routes().iter().cloned());
         for (name, schema) in group.openapi_schemas() {
             if !self.openapi_schemas.iter().any(|(n, _)| n == name) {
                 self.openapi_schemas.push((name.clone(), schema.clone()));
@@ -223,7 +246,8 @@ impl App {
     }
 
     pub fn public_route(mut self, method: &str, path: &str) -> Self {
-        self.public_routes.push((method.to_ascii_lowercase(), path.to_string()));
+        self.public_routes
+            .push((method.to_ascii_lowercase(), path.to_string()));
         self
     }
 
@@ -280,8 +304,10 @@ impl App {
     }
 
     pub fn routes_mut(&mut self, group: RouteGroup) -> &mut Self {
-        self.openapi_entries.extend(group.openapi_entries().iter().cloned());
-        self.public_routes.extend(group.public_routes().iter().cloned());
+        self.openapi_entries
+            .extend(group.openapi_entries().iter().cloned());
+        self.public_routes
+            .extend(group.public_routes().iter().cloned());
         for (name, schema) in group.openapi_schemas() {
             if !self.openapi_schemas.iter().any(|(n, _)| n == name) {
                 self.openapi_schemas.push((name.clone(), schema.clone()));
@@ -351,9 +377,10 @@ impl App {
                 .summary
                 .clone()
                 .unwrap_or_else(|| format!("{} {}", entry.method.to_ascii_uppercase(), entry.path));
-            let is_public = self.public_routes.iter().any(|(pm, pp)| {
-                pm.eq_ignore_ascii_case(&entry.method) && pp == &entry.path
-            });
+            let is_public = self
+                .public_routes
+                .iter()
+                .any(|(pm, pp)| pm.eq_ignore_ascii_case(&entry.method) && pp == &entry.path);
             let mut op = crate::openapi_ui::OpenApiOperation::new(summary);
             if !is_public {
                 op = op.bearer_secured();
@@ -370,9 +397,11 @@ impl App {
                     op = op.path_param(param, "string", format!("Path parameter {param}"));
                 }
             }
-            if let Some((_, _, req_s, resp_s)) = self.openapi_route_schemas.iter().find(|(m, p, _, _)| {
-                m.eq_ignore_ascii_case(&entry.method) && p == &entry.path
-            }) {
+            if let Some((_, _, req_s, resp_s)) = self
+                .openapi_route_schemas
+                .iter()
+                .find(|(m, p, _, _)| m.eq_ignore_ascii_case(&entry.method) && p == &entry.path)
+            {
                 if let Some(ref rs) = req_s {
                     op = op.json_body_ref(rs);
                 }
@@ -395,7 +424,8 @@ impl App {
         L: tower::Layer<axum::routing::Route> + Clone + Send + Sync + 'static,
         L::Service: tower::Service<axum::extract::Request> + Clone + Send + Sync + 'static,
         <L::Service as tower::Service<axum::extract::Request>>::Response: IntoResponse + 'static,
-        <L::Service as tower::Service<axum::extract::Request>>::Error: Into<std::convert::Infallible> + 'static,
+        <L::Service as tower::Service<axum::extract::Request>>::Error:
+            Into<std::convert::Infallible> + 'static,
         <L::Service as tower::Service<axum::extract::Request>>::Future: Send + 'static,
     {
         self.middleware_stack
@@ -539,7 +569,12 @@ impl App {
     pub fn with_swr(self, fresh_seconds: u32, stale_seconds: u32) -> Self {
         self.layer(axum::middleware::from_fn(
             move |req: axum::extract::Request, next: axum::middleware::Next| {
-                crate::cache_control::swr_cache_control_middleware(req, next, fresh_seconds, stale_seconds)
+                crate::cache_control::swr_cache_control_middleware(
+                    req,
+                    next,
+                    fresh_seconds,
+                    stale_seconds,
+                )
             },
         ))
     }
@@ -572,7 +607,6 @@ type ReadinessFn = dyn Fn() -> ReadinessFuture + Send + Sync;
 #[derive(Clone)]
 struct ReadinessProbes(Vec<(String, Arc<ReadinessFn>)>);
 
-
 mod routing;
 
 impl Default for App {
@@ -581,10 +615,9 @@ impl Default for App {
     }
 }
 
-
 mod server;
+use server::serve_spa_fallback;
 pub use server::{
     origin_matches_pattern, serve_router, serve_router_on, serve_router_on_with_drain,
     serve_router_with_drain, static_mime_for_ext,
 };
-use server::serve_spa_fallback;

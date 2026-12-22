@@ -17,13 +17,13 @@ Every service below is modular and opt-in (except `cache`, `limiter`, and `telem
 use std::time::Duration;
 use syathir::prelude::*;
 
-pub async fn get_stats(Extension(cache): Extension<Cache>) -> ApiResult<Json<Value>> {
-    let val: Value = cache
+pub async fn get_stats(Extension(cache): Extension<Cache>) -> ApiResult<serde_json::Value> {
+    let val: serde_json::Value = cache
         .remember("dashboard:stats", Duration::from_secs(60), || async {
             Ok(json!({ "orders": 120 }))
         })
         .await?;
-    Ok(ok(val))
+    ok(val)
 }
 ```
 
@@ -35,6 +35,8 @@ Also includes `TaggedCache`, `SingleFlight` (stampede protection), `swr_cache_co
 - **Middleware**: `rate_limit_middleware` & `tiered_rate_limit_middleware` (`TieredLimiter`, `RateLimitTier`).
 
 ```rust
+use syathir::prelude::*;
+
 let app = syathir::boot().await?.with_limiter(Limiter::per_minute(100));
 ```
 
@@ -60,7 +62,7 @@ impl SendInvoiceJob {
 }
 
 // Dispatch:
-SendInvoiceJob { invoice_id: 42 }.dispatch(&queue).await?;
+SendInvoiceJob { invoice_id: 42 }.dispatch_to(&queue).await?;
 ```
 
 Run worker via CLI:
@@ -79,10 +81,13 @@ Also includes `JobBatch`, `JobChain`, `WithoutOverlapping`, `ThrottlesExceptions
 - **CLI**: `syathir schedule list`, `syathir schedule work`, `syathir schedule run`, `syathir schedule history`, `syathir schedule failed`, `syathir schedule retry <id>`, `syathir schedule prune --days 30`.
 
 ```rust
-let mut schedule = Schedule::new();
-schedule.add(Task::cron("cleanup-tokens", "0 0 3 * * *", job(|| async {
-    Ok(())
-})));
+use syathir::prelude::*;
+
+let schedule = Schedule::new().task(Task::cron(
+    "cleanup-tokens",
+    "0 0 3 * * *",
+    job(|| async { Ok(()) }),
+));
 ```
 
 ### 5. Event Bus & Transactional Outbox (`event`, `database-queue`)
@@ -93,13 +98,12 @@ schedule.add(Task::cron("cleanup-tokens", "0 0 3 * * *", job(|| async {
 ### 6. Mail & SMTP (`mail`, `smtp`, `http-client`)
 
 - **Drivers**: `SmtpMailer` (via `smtp`), `HttpMailer` (`HttpMailProvider` via `http-client`), plus queued mail (`SendQueuedMailJob`).
-- **Env**: `MAIL_DRIVER=smtp|log`, `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_FROM_ADDRESS`.
+- **Env**: `MAIL_DRIVER=log|memory|smtp|resend|postmark|mailgun|http`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` / `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME`, `SMTP_STARTTLS`.
 
 ```rust
 use syathir::prelude::*;
 
-let msg = Message::new()
-    .to("user@example.com")
+let msg = Message::to("user@example.com")
     .subject("Welcome to Syathir")
     .html("<h1>Hello!</h1>");
 
@@ -128,7 +132,7 @@ Includes `SecureUpload`, `detect_magic_kind` (MIME magic-byte validation), and `
 ### 9. Full-Text Search (`search`, `meilisearch`, `opensearch`, `elasticsearch`)
 
 - **Engines**: `DatabaseEngine` (built-in PostgreSQL FTS), `MemoryEngine`, `MeilisearchEngine`, `OpenSearchEngine`, `ElasticsearchEngine`, `SearchFake`.
-- **Env**: `SEARCH_DRIVER=database|meilisearch|opensearch|elasticsearch`, `MEILISEARCH_HOST`, `OPENSEARCH_URL`, `ELASTICSEARCH_URL`.
+- **Env**: `SEARCH_DRIVER=memory|database|meilisearch|opensearch|elasticsearch`, `MEILISEARCH_HOST` (or `MEILISEARCH_URL`), `OPENSEARCH_URL`, `ELASTICSEARCH_URL`.
 - **CLI**: `syathir search index <name>`, `syathir search flush <name>`.
 
 ### 10. Feature Flags (`feature`, `database-feature`, `redis-feature`)
@@ -136,7 +140,10 @@ Includes `SecureUpload`, `detect_magic_kind` (MIME magic-byte validation), and `
 - **Drivers**: `MemoryFeatureDriver`, `DatabaseFeatureDriver`, `RedisFeatureDriver`, `FeatureFake`.
 
 ```rust
-if feature.active_for("new_checkout", &user.id.to_string()).await {
+use syathir::prelude::*;
+
+let user_key = user.id.to_string();
+if feature.active_for("new_checkout", user_key.as_str()).await {
     // serve new checkout
 }
 ```
@@ -177,13 +184,13 @@ Semua service di bawah ini bersifat modular dan opt-in (kecuali `cache`, `limite
 use std::time::Duration;
 use syathir::prelude::*;
 
-pub async fn get_stats(Extension(cache): Extension<Cache>) -> ApiResult<Json<Value>> {
-    let val: Value = cache
+pub async fn get_stats(Extension(cache): Extension<Cache>) -> ApiResult<serde_json::Value> {
+    let val: serde_json::Value = cache
         .remember("dashboard:stats", Duration::from_secs(60), || async {
             Ok(json!({ "orders": 120 }))
         })
         .await?;
-    Ok(ok(val))
+    ok(val)
 }
 ```
 
@@ -195,6 +202,8 @@ Tersedia juga `TaggedCache`, `SingleFlight` (anti cache-stampede), `swr_cache_co
 - **Middleware**: `rate_limit_middleware` & `tiered_rate_limit_middleware` (`TieredLimiter`, `RateLimitTier`).
 
 ```rust
+use syathir::prelude::*;
+
 let app = syathir::boot().await?.with_limiter(Limiter::per_minute(100));
 ```
 
@@ -220,7 +229,7 @@ impl SendInvoiceJob {
 }
 
 // Kirim ke antrean:
-SendInvoiceJob { invoice_id: 42 }.dispatch(&queue).await?;
+SendInvoiceJob { invoice_id: 42 }.dispatch_to(&queue).await?;
 ```
 
 Jalankan worker lewat CLI:
@@ -246,7 +255,7 @@ Mendukung `JobBatch`, `JobChain`, `WithoutOverlapping`, `ThrottlesExceptions`, `
 ### 6. Mail & SMTP (`mail`, `smtp`, `http-client`)
 
 - **Driver**: `SmtpMailer` (`smtp`), `HttpMailer` (`http-client`), serta antrean email (`SendQueuedMailJob`).
-- **Env**: `MAIL_DRIVER=smtp|log`, `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_FROM_ADDRESS`.
+- **Env**: `MAIL_DRIVER=log|memory|smtp|resend|postmark|mailgun|http`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` / `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME`, `SMTP_STARTTLS`.
 
 ### 7. Notifikasi (`notify`, `database-notification`, `http-client`)
 
@@ -264,7 +273,7 @@ Notifikasi multi-channel lewat `Notifier`:
 ### 9. Full-Text Search (`search`, `meilisearch`, `opensearch`, `elasticsearch`)
 
 - **Engine**: `DatabaseEngine` (FTS PostgreSQL bawaan), `MemoryEngine`, `MeilisearchEngine`, `OpenSearchEngine`, `ElasticsearchEngine`, `SearchFake`.
-- **Env**: `SEARCH_DRIVER=database|meilisearch|opensearch|elasticsearch`, `MEILISEARCH_HOST`, `OPENSEARCH_URL`, `ELASTICSEARCH_URL`.
+- **Env**: `SEARCH_DRIVER=memory|database|meilisearch|opensearch|elasticsearch`, `MEILISEARCH_HOST` (atau `MEILISEARCH_URL`), `OPENSEARCH_URL`, `ELASTICSEARCH_URL`.
 - **CLI**: `syathir search index <name>`, `syathir search flush <name>`.
 
 ### 10. Feature Flags (`feature`, `database-feature`, `redis-feature`)

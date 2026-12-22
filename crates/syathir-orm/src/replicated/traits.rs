@@ -1,19 +1,11 @@
-use async_trait::async_trait;
 use crate::driver::{ConnectionTrait, DatabaseBackend, DbErr, ExecResult, QueryResult, Statement};
+use async_trait::async_trait;
 
 use crate::replicated::db::ReplicatedDb;
 use crate::replicated::router::{classify_statement, QueryIntent};
 
 fn is_replica_connectivity_error(err: &DbErr) -> bool {
-    let msg = err.to_string().to_ascii_lowercase();
-    msg.contains("connection")
-        || msg.contains("broken pipe")
-        || msg.contains("eof")
-        || msg.contains("refused")
-        || msg.contains("reset by peer")
-        || msg.contains("pool")
-        || msg.contains("closed")
-        || msg.contains("unreachable")
+    crate::replicated::db::is_transient_replica_error_msg(&err.to_string())
 }
 
 macro_rules! route_replicated {

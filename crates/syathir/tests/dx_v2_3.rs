@@ -41,11 +41,31 @@ async fn v2_3_controller_auto_crud_and_scalable_pagination() {
     .unwrap();
 
     let seed = vec![
-        Tag { id: 0, name: "t1".into(), created_day: "2026-12-01".into() },
-        Tag { id: 0, name: "t2".into(), created_day: "2026-12-02".into() },
-        Tag { id: 0, name: "t3".into(), created_day: "2026-12-03".into() },
-        Tag { id: 0, name: "t4".into(), created_day: "2026-12-04".into() },
-        Tag { id: 0, name: "t5".into(), created_day: "2026-12-05".into() },
+        Tag {
+            id: 0,
+            name: "t1".into(),
+            created_day: "2026-12-01".into(),
+        },
+        Tag {
+            id: 0,
+            name: "t2".into(),
+            created_day: "2026-12-02".into(),
+        },
+        Tag {
+            id: 0,
+            name: "t3".into(),
+            created_day: "2026-12-03".into(),
+        },
+        Tag {
+            id: 0,
+            name: "t4".into(),
+            created_day: "2026-12-04".into(),
+        },
+        Tag {
+            id: 0,
+            name: "t5".into(),
+            created_day: "2026-12-05".into(),
+        },
     ];
     Tag::insert_many(&db, &seed).await.unwrap();
 
@@ -56,11 +76,18 @@ async fn v2_3_controller_auto_crud_and_scalable_pagination() {
         .unwrap();
     assert_eq!(ranged.len(), 3);
 
-    let sp = Tag::query(&db).order_asc("id").simple_paginate(1, 2).await.unwrap();
+    let sp = Tag::query(&db)
+        .order_asc("id")
+        .simple_paginate(1, 2)
+        .await
+        .unwrap();
     assert_eq!(sp.items.len(), 2);
     assert!(sp.has_more);
 
-    let c1 = Tag::query(&db).cursor_paginate("id", None, 2, |t| t.id).await.unwrap();
+    let c1 = Tag::query(&db)
+        .cursor_paginate("id", None, 2, |t| t.id)
+        .await
+        .unwrap();
     assert_eq!(c1.items.len(), 2);
     assert!(c1.has_more);
     assert_eq!(c1.items[0].name, "t5");
@@ -144,7 +171,6 @@ struct CatalogItem {
 
 #[tokio::test]
 async fn v2_3_safe_search_prefix_fulltext_escape_and_searchable_auto_crud() {
-
     let pg_ddls = Schema::create("catalog_items", |t| {
         t.id();
         t.big_integer("tenant_id");
@@ -154,9 +180,9 @@ async fn v2_3_safe_search_prefix_fulltext_escape_and_searchable_auto_crud() {
     })
     .to_sql(DatabaseBackend::Postgres)
     .unwrap();
-    assert!(pg_ddls
-        .iter()
-        .any(|s| s.contains("USING gin(to_tsvector('simple', coalesce(sku, '') || ' ' || coalesce(name, '')))")));
+    assert!(pg_ddls.iter().any(|s| s.contains(
+        "USING gin(to_tsvector('simple', coalesce(sku, '') || ' ' || coalesce(name, '')))"
+    )));
 
     let db = Db::memory().await.unwrap();
     Schema::create("catalog_items", |t| {
@@ -173,9 +199,24 @@ async fn v2_3_safe_search_prefix_fulltext_escape_and_searchable_auto_crud() {
     CatalogItem::insert_many(
         &db,
         &[
-            CatalogItem { id: 0, tenant_id: 1, sku: "WDG_48".into(), name: "Widget Clear 50% Promo".into() },
-            CatalogItem { id: 0, tenant_id: 1, sku: "WDG-90".into(), name: "Widget Brown 500m".into() },
-            CatalogItem { id: 0, tenant_id: 2, sku: "WDG-99".into(), name: "Widget Clear Other Tenant".into() },
+            CatalogItem {
+                id: 0,
+                tenant_id: 1,
+                sku: "WDG_48".into(),
+                name: "Widget Clear 50% Promo".into(),
+            },
+            CatalogItem {
+                id: 0,
+                tenant_id: 1,
+                sku: "WDG-90".into(),
+                name: "Widget Brown 500m".into(),
+            },
+            CatalogItem {
+                id: 0,
+                tenant_id: 2,
+                sku: "WDG-99".into(),
+                name: "Widget Clear Other Tenant".into(),
+            },
         ],
     )
     .await

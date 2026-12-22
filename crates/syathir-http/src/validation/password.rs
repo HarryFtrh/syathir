@@ -14,7 +14,7 @@ pub struct Password {
 impl Default for Password {
     fn default() -> Self {
         Self {
-            min_length: crate::config::DEFAULT_AUTH_MIN_PASSWORD_LENGTH,
+            min_length: syathir_core::config::DEFAULT_AUTH_MIN_PASSWORD_LENGTH,
             max_length: Some(128),
             require_uppercase: false,
             require_lowercase: false,
@@ -25,13 +25,12 @@ impl Default for Password {
 }
 
 impl Password {
-
     pub fn new() -> Self {
         Self::default()
     }
 
     pub fn from_env() -> Self {
-        let min_length = crate::config::AuthConfig::default().min_password_length;
+        let min_length = syathir_core::config::AuthConfig::from_env().min_password_length;
         Self {
             min_length,
             ..Self::default()
@@ -88,25 +87,37 @@ impl Password {
 
         if self.require_uppercase && !password.chars().any(|c| c.is_uppercase()) {
             let mut err = ValidationError::new("password_missing_uppercase");
-            err.message = Some(Cow::Borrowed("Password must contain at least one uppercase letter"));
+            err.message = Some(Cow::Borrowed(
+                "Password must contain at least one uppercase letter",
+            ));
             return Err(err);
         }
 
         if self.require_lowercase && !password.chars().any(|c| c.is_lowercase()) {
             let mut err = ValidationError::new("password_missing_lowercase");
-            err.message = Some(Cow::Borrowed("Password must contain at least one lowercase letter"));
+            err.message = Some(Cow::Borrowed(
+                "Password must contain at least one lowercase letter",
+            ));
             return Err(err);
         }
 
         if self.require_numbers && !password.chars().any(|c| c.is_numeric()) {
             let mut err = ValidationError::new("password_missing_number");
-            err.message = Some(Cow::Borrowed("Password must contain at least one numeric digit"));
+            err.message = Some(Cow::Borrowed(
+                "Password must contain at least one numeric digit",
+            ));
             return Err(err);
         }
 
-        if self.require_symbols && !password.chars().any(|c| c.is_ascii_punctuation() || (!c.is_alphanumeric() && !c.is_whitespace())) {
+        if self.require_symbols
+            && !password
+                .chars()
+                .any(|c| c.is_ascii_punctuation() || (!c.is_alphanumeric() && !c.is_whitespace()))
+        {
             let mut err = ValidationError::new("password_missing_symbol");
-            err.message = Some(Cow::Borrowed("Password must contain at least one symbol or special character"));
+            err.message = Some(Cow::Borrowed(
+                "Password must contain at least one symbol or special character",
+            ));
             return Err(err);
         }
 
@@ -146,5 +157,31 @@ mod tests {
         let rule = Password::new().max(16);
         assert!(rule.validate("short_pass").is_ok());
         assert!(rule.validate("extremely_long_password_over_16").is_err());
+    }
+
+    #[test]
+    fn test_password_from_env_honors_auth_min_password_length() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        struct EnvGuard {
+            prev: Option<String>,
+        }
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                match &self.prev {
+                    Some(v) => std::env::set_var("AUTH_MIN_PASSWORD_LENGTH", v),
+                    None => std::env::remove_var("AUTH_MIN_PASSWORD_LENGTH"),
+                }
+            }
+        }
+
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = EnvGuard {
+            prev: std::env::var("AUTH_MIN_PASSWORD_LENGTH").ok(),
+        };
+        std::env::set_var("AUTH_MIN_PASSWORD_LENGTH", "14");
+
+        let rule = Password::from_env();
+        assert!(rule.validate("1234567890123").is_err());
+        assert!(rule.validate("12345678901234").is_ok());
     }
 }

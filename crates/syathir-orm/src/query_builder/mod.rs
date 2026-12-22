@@ -1,4 +1,6 @@
 mod exec;
+mod exec_insert;
+mod exec_update;
 mod sql_gen;
 pub(crate) mod types;
 mod where_group;
@@ -7,8 +9,8 @@ mod where_group;
 mod tests;
 
 pub use types::{
-    max_per_page_limit, KeysetPage, Page, SimplePage, MAX_PER_PAGE, MAX_SEARCH_CHARS,
-    MAX_SEARCH_TOKENS,
+    max_per_page_limit, max_search_chars, max_search_tokens, KeysetPage, Page, SimplePage,
+    MAX_PER_PAGE, MAX_SEARCH_CHARS, MAX_SEARCH_TOKENS,
 };
 pub use where_group::WhereGroup;
 
@@ -21,8 +23,8 @@ use syathir_core::{Result, SyathirError};
 
 use types::{
     escape_like_literal, rewrite_raw_placeholders, sanitize_search_query, validate_col_op,
-    validate_expr_or_alias, validate_ident, CteClause, HavingClause, JoinClause,
-    LateralJoinClause, LockMode, UnionClause, WhereClause, WindowClause,
+    validate_ident_for_backend, CteClause, HavingClause, JoinClause, LateralJoinClause, LockMode,
+    UnionClause, WhereClause, WindowClause,
 };
 
 #[derive(Clone, Copy)]
@@ -190,6 +192,7 @@ pub struct QueryBuilder<'a> {
     offset_val: Option<u64>,
     lock_mode: Option<LockMode>,
     pub(crate) scope_error: Option<String>,
+    pub(crate) validation_error: Option<String>,
 }
 
 impl<'a> QueryBuilder<'a> {
@@ -219,7 +222,47 @@ impl<'a> QueryBuilder<'a> {
             offset_val: None,
             lock_mode: None,
             scope_error: None,
+            validation_error: None,
         }
+    }
+
+    pub(super) fn clone_with_conn<'b>(&self, conn: QueryConn<'b>) -> QueryBuilder<'b> {
+        QueryBuilder {
+            conn,
+            table: self.table.clone(),
+            ctes: self.ctes.clone(),
+            distinct_flag: self.distinct_flag,
+            columns: self.columns.clone(),
+            raw_selects: self.raw_selects.clone(),
+            window_selects: self.window_selects.clone(),
+            joins: self.joins.clone(),
+            lateral_joins: self.lateral_joins.clone(),
+            wheres: self.wheres.clone(),
+            global_scopes: self.global_scopes.clone(),
+            group_bys: self.group_bys.clone(),
+            havings: self.havings.clone(),
+            unions: self.unions.clone(),
+            orders: self.orders.clone(),
+            raw_orders: self.raw_orders.clone(),
+            limit_val: self.limit_val,
+            offset_val: self.offset_val,
+            lock_mode: self.lock_mode,
+            scope_error: self.scope_error.clone(),
+            validation_error: self.validation_error.clone(),
+        }
+    }
+
+    pub(crate) fn record_validation_error(&mut self, err: SyathirError) {
+        if self.validation_error.is_none() {
+            self.validation_error = Some(err.to_string());
+        }
+    }
+
+    pub(crate) fn check_validation_error(&self) -> Result<()> {
+        if let Some(ref msg) = self.validation_error {
+            return Err(SyathirError::Validation(msg.clone()));
+        }
+        Ok(())
     }
 
     pub(crate) fn with_scope_error(mut self, message: impl Into<String>) -> Self {
@@ -461,12 +504,7 @@ impl<'a> QueryBuilder<'a> {
     }
 
     /// Add an `INNER JOIN LATERAL (<subquery_sql>) AS <alias> ON TRUE` clause (PostgreSQL / MySQL 8+).
-    pub fn join_lateral(
-        mut self,
-        subquery_sql: &str,
-        alias: &str,
-        params: Vec<Value>,
-    ) -> Self {
+    pub fn join_lateral(mut self, subquery_sql: &str, alias: &str, params: Vec<Value>) -> Self {
         self.lateral_joins.push(LateralJoinClause {
             kind: "JOIN LATERAL",
             sql: subquery_sql.to_string(),
@@ -492,28 +530,98 @@ impl<'a> QueryBuilder<'a> {
         self
     }
 
-    pub fn with_count(
+    /// Build correlated equality predicates (`AND <rt>.<col> = <base>.<col>`) for all
+    /// mandatory locked equality scopes so subqueries on tenant-scoped child tables
+    /// cannot leak cross-tenant rows.
+    fn locked_subquery_correlated_predicates(&self, rt: &str, base: &str) -> Result<String> {
+        let backend = self.conn.backend();
+        let mut extra = String::new();
+        for (scol, _) in self.locked_eq_scopes() {
+            let col = validate_ident_for_backend(scol, backend)?;
+            extra.push_str(&format!(" AND {rt}.{col} = {base}.{col}"));
+        }
+        Ok(extra)
+    }
+
+    /// Build parameterized equality predicates (`AND <rt>.<col> = ?`) and bind values
+    /// for all mandatory locked equality scopes on `EXISTS` / `NOT EXISTS` subqueries.
+    fn locked_subquery_param_predicates(&self, rt: &str) -> Result<(String, Vec<Value>)> {
+        let backend = self.conn.backend();
+        let locked = self.locked_eq_scopes();
+        let mut extra = String::new();
+        let mut params = Vec::with_capacity(locked.len());
+        for (scol, val) in locked {
+            let col = validate_ident_for_backend(scol, backend)?;
+            extra.push_str(&format!(" AND {rt}.{col} = ?"));
+            params.push(val.clone());
+        }
+        Ok((extra, params))
+    }
+
+    fn with_count_inner(
         mut self,
         related_table: &str,
         fk_col: &str,
         owner_col: &str,
         alias: &str,
+        propagate_scopes: bool,
     ) -> Self {
-        if let (Ok(rt), Ok(fk), Ok(oc), Ok(al), Ok(base)) = (
-            validate_ident(related_table),
-            validate_ident(fk_col),
-            validate_ident(owner_col),
-            validate_ident(alias),
-            validate_ident(&self.table),
-        ) {
-            if self.columns.is_empty() && self.raw_selects.is_empty() {
-                self.columns.push(format!("{base}.*"));
+        let backend = self.conn.backend();
+        let resolved = (|| -> Result<(String, String, String, String, String, String)> {
+            let rt = validate_ident_for_backend(related_table, backend)?;
+            let fk = validate_ident_for_backend(fk_col, backend)?;
+            let oc = validate_ident_for_backend(owner_col, backend)?;
+            let al = validate_ident_for_backend(alias, backend)?;
+            let base = self.table_qualifier()?;
+            let scope_sql = if propagate_scopes {
+                self.locked_subquery_correlated_predicates(&rt, &base)?
+            } else {
+                String::new()
+            };
+            Ok((rt, fk, oc, al, base, scope_sql))
+        })();
+        match resolved {
+            Ok((rt, fk, oc, al, base, scope_sql)) => {
+                if self.columns.is_empty() && self.raw_selects.is_empty() {
+                    self.columns.push(format!("{base}.*"));
+                }
+                self.raw_selects.push(format!(
+                    "(SELECT COUNT(*) FROM {rt} WHERE {rt}.{fk} = {base}.{oc}{scope_sql}) AS {al}"
+                ));
             }
-            self.raw_selects.push(format!(
-                "(SELECT COUNT(*) FROM {rt} WHERE {rt}.{fk} = {base}.{oc}) AS {al}"
-            ));
+            Err(err) => {
+                self.record_validation_error(err);
+            }
         }
         self
+    }
+
+    /// Add a correlated `COUNT(*)` subquery column for `related_table`.
+    ///
+    /// When this query carries mandatory locked isolation scopes (e.g. from `ScopedDb`),
+    /// those scope columns are automatically propagated to `related_table` to prevent
+    /// cross-tenant count leakage. Use [`Self::with_count_unscoped`] if `related_table`
+    /// is a shared lookup table that does not carry the parent's scope column.
+    pub fn with_count(
+        self,
+        related_table: &str,
+        fk_col: &str,
+        owner_col: &str,
+        alias: &str,
+    ) -> Self {
+        self.with_count_inner(related_table, fk_col, owner_col, alias, true)
+    }
+
+    /// Add a correlated `COUNT(*)` subquery column without propagating parent locked
+    /// scopes onto `related_table` (for shared/unscoped related tables).
+    pub fn with_count_unscoped(
+        self,
+        related_table: &str,
+        fk_col: &str,
+        owner_col: &str,
+        alias: &str,
+    ) -> Self {
+        self.with_count_inner(related_table, fk_col, owner_col, alias, false)
     }
 
     pub fn with_global_scope(mut self, scope: GlobalScope) -> Self {
@@ -532,7 +640,8 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub fn without_global_scope(mut self, column: &str) -> Self {
-        self.global_scopes.retain(|s| s.locked || s.column != column);
+        self.global_scopes
+            .retain(|s| s.locked || s.column != column);
         self
     }
 
@@ -541,17 +650,23 @@ impl<'a> QueryBuilder<'a> {
         self
     }
 
-    fn format_window_over(partition_by: &[&str], order_by: &[(&str, &str)]) -> Option<String> {
+    fn format_window_over(
+        backend: DatabaseBackend,
+        partition_by: &[&str],
+        order_by: &[(&str, &str)],
+    ) -> Result<String> {
         let mut parts = Vec::new();
         if !partition_by.is_empty() {
-            let cols: std::result::Result<Vec<_>, _> =
-                partition_by.iter().map(|c| validate_ident(c)).collect();
-            parts.push(format!("PARTITION BY {}", cols.ok()?.join(", ")));
+            let cols: Result<Vec<_>> = partition_by
+                .iter()
+                .map(|c| validate_ident_for_backend(c, backend))
+                .collect();
+            parts.push(format!("PARTITION BY {}", cols?.join(", ")));
         }
         if !order_by.is_empty() {
             let mut ord = Vec::with_capacity(order_by.len());
             for (col, dir) in order_by {
-                let c = validate_ident(col).ok()?;
+                let c = validate_ident_for_backend(col, backend)?;
                 let d = if dir.eq_ignore_ascii_case("DESC") {
                     "DESC"
                 } else {
@@ -561,12 +676,12 @@ impl<'a> QueryBuilder<'a> {
             }
             parts.push(format!("ORDER BY {}", ord.join(", ")));
         }
-        Some(parts.join(" "))
+        Ok(parts.join(" "))
     }
 
     fn preserve_base_star(&mut self) {
         if self.columns.is_empty() && self.raw_selects.is_empty() {
-            if let Ok(base) = validate_ident(&self.table) {
+            if let Ok(base) = self.table_qualifier() {
                 self.columns.push(format!("{base}.*"));
             }
         }
@@ -578,9 +693,19 @@ impl<'a> QueryBuilder<'a> {
         order_by: &[(&str, &str)],
         alias: &str,
     ) -> Self {
-        if let (Some(over), Ok(al)) = (Self::format_window_over(partition_by, order_by), validate_ident(alias)) {
-            self.preserve_base_star();
-            self.raw_selects.push(format!("ROW_NUMBER() OVER ({over}) AS {al}"));
+        let backend = self.conn.backend();
+        match (
+            Self::format_window_over(backend, partition_by, order_by),
+            validate_ident_for_backend(alias, backend),
+        ) {
+            (Ok(over), Ok(al)) => {
+                self.preserve_base_star();
+                self.raw_selects
+                    .push(format!("ROW_NUMBER() OVER ({over}) AS {al}"));
+            }
+            (Err(err), _) | (_, Err(err)) => {
+                self.record_validation_error(err);
+            }
         }
         self
     }
@@ -591,9 +716,19 @@ impl<'a> QueryBuilder<'a> {
         order_by: &[(&str, &str)],
         alias: &str,
     ) -> Self {
-        if let (Some(over), Ok(al)) = (Self::format_window_over(partition_by, order_by), validate_ident(alias)) {
-            self.preserve_base_star();
-            self.raw_selects.push(format!("RANK() OVER ({over}) AS {al}"));
+        let backend = self.conn.backend();
+        match (
+            Self::format_window_over(backend, partition_by, order_by),
+            validate_ident_for_backend(alias, backend),
+        ) {
+            (Ok(over), Ok(al)) => {
+                self.preserve_base_star();
+                self.raw_selects
+                    .push(format!("RANK() OVER ({over}) AS {al}"));
+            }
+            (Err(err), _) | (_, Err(err)) => {
+                self.record_validation_error(err);
+            }
         }
         self
     }
@@ -605,13 +740,20 @@ impl<'a> QueryBuilder<'a> {
         order_by: &[(&str, &str)],
         alias: &str,
     ) -> Self {
-        if let (Ok(c), Some(over), Ok(al)) = (
-            validate_ident(col),
-            Self::format_window_over(partition_by, order_by),
-            validate_ident(alias),
+        let backend = self.conn.backend();
+        match (
+            validate_ident_for_backend(col, backend),
+            Self::format_window_over(backend, partition_by, order_by),
+            validate_ident_for_backend(alias, backend),
         ) {
-            self.preserve_base_star();
-            self.raw_selects.push(format!("SUM({c}) OVER ({over}) AS {al}"));
+            (Ok(c), Ok(over), Ok(al)) => {
+                self.preserve_base_star();
+                self.raw_selects
+                    .push(format!("SUM({c}) OVER ({over}) AS {al}"));
+            }
+            (Err(err), _, _) | (_, Err(err), _) | (_, _, Err(err)) => {
+                self.record_validation_error(err);
+            }
         }
         self
     }
@@ -773,7 +915,7 @@ impl<'a> QueryBuilder<'a> {
             DatabaseBackend::Postgres => "ILIKE",
             _ => "LIKE",
         };
-        for token in clean.split_whitespace().take(MAX_SEARCH_TOKENS) {
+        for token in clean.split_whitespace().take(max_search_tokens()) {
             let pat = format!("%{}%", escape_like_literal(token));
             let mut group = Vec::with_capacity(cols.len());
             for (i, c) in cols.iter().enumerate() {
@@ -852,12 +994,7 @@ impl<'a> QueryBuilder<'a> {
         self
     }
 
-    pub fn where_between(
-        mut self,
-        col: &str,
-        min: impl IntoParam,
-        max: impl IntoParam,
-    ) -> Self {
+    pub fn where_between(mut self, col: &str, min: impl IntoParam, max: impl IntoParam) -> Self {
         self.wheres.push(WhereClause::Between {
             or: false,
             col: col.to_string(),
@@ -1039,54 +1176,81 @@ impl<'a> QueryBuilder<'a> {
             [_, kw, alias] if kw.eq_ignore_ascii_case("AS") => *alias,
             _ => trimmed,
         };
-        validate_ident(candidate)
+        validate_ident_for_backend(candidate, self.conn.backend())
     }
 
-    pub fn where_has(mut self, related_table: &str, fk_col: &str, owner_col: &str) -> Self {
-        if let (Ok(rt), Ok(fk), Ok(oc), Ok(base)) = (
-            validate_ident(related_table),
-            validate_ident(fk_col),
-            validate_ident(owner_col),
-            self.table_qualifier(),
-        ) {
-            self.wheres.push(WhereClause::Exists {
-                or: false,
-                negated: false,
-                subquery_sql: format!("SELECT 1 FROM {rt} WHERE {rt}.{fk} = {base}.{oc}"),
-                params: Vec::new(),
-            });
-        } else {
-
-            self.wheres.push(WhereClause::Raw {
-                or: false,
-                sql: "1 = 0".to_string(),
-                params: Vec::new(),
-            });
+    fn where_has_inner(
+        mut self,
+        related_table: &str,
+        fk_col: &str,
+        owner_col: &str,
+        negated: bool,
+        propagate_scopes: bool,
+    ) -> Self {
+        let backend = self.conn.backend();
+        let resolved = (|| -> Result<(String, String, String, String, String, Vec<Value>)> {
+            let rt = validate_ident_for_backend(related_table, backend)?;
+            let fk = validate_ident_for_backend(fk_col, backend)?;
+            let oc = validate_ident_for_backend(owner_col, backend)?;
+            let base = self.table_qualifier()?;
+            let (scope_sql, params) = if propagate_scopes {
+                self.locked_subquery_param_predicates(&rt)?
+            } else {
+                (String::new(), Vec::new())
+            };
+            Ok((rt, fk, oc, base, scope_sql, params))
+        })();
+        match resolved {
+            Ok((rt, fk, oc, base, scope_sql, params)) => {
+                self.wheres.push(WhereClause::Exists {
+                    or: false,
+                    negated,
+                    subquery_sql: format!(
+                        "SELECT 1 FROM {rt} WHERE {rt}.{fk} = {base}.{oc}{scope_sql}"
+                    ),
+                    params,
+                });
+            }
+            Err(err) => {
+                self.record_validation_error(err);
+            }
         }
         self
     }
 
-    pub fn where_doesnt_have(mut self, related_table: &str, fk_col: &str, owner_col: &str) -> Self {
-        if let (Ok(rt), Ok(fk), Ok(oc), Ok(base)) = (
-            validate_ident(related_table),
-            validate_ident(fk_col),
-            validate_ident(owner_col),
-            self.table_qualifier(),
-        ) {
-            self.wheres.push(WhereClause::Exists {
-                or: false,
-                negated: true,
-                subquery_sql: format!("SELECT 1 FROM {rt} WHERE {rt}.{fk} = {base}.{oc}"),
-                params: Vec::new(),
-            });
-        } else {
-            self.wheres.push(WhereClause::Raw {
-                or: false,
-                sql: "1 = 0".to_string(),
-                params: Vec::new(),
-            });
-        }
-        self
+    /// Filter rows that have at least one matching row in `related_table`.
+    ///
+    /// Automatically propagates mandatory locked isolation scopes (e.g. from `ScopedDb`)
+    /// into the `EXISTS` subquery. Use [`Self::where_has_unscoped`] for shared child tables
+    /// that do not carry the parent's scope column.
+    pub fn where_has(self, related_table: &str, fk_col: &str, owner_col: &str) -> Self {
+        self.where_has_inner(related_table, fk_col, owner_col, false, true)
+    }
+
+    /// Like [`Self::where_has`], but opts out of propagating parent locked scopes into
+    /// `related_table` (for shared/unscoped child tables).
+    pub fn where_has_unscoped(self, related_table: &str, fk_col: &str, owner_col: &str) -> Self {
+        self.where_has_inner(related_table, fk_col, owner_col, false, false)
+    }
+
+    /// Filter rows that have no matching row in `related_table`.
+    ///
+    /// Automatically propagates mandatory locked isolation scopes (e.g. from `ScopedDb`)
+    /// into the `NOT EXISTS` subquery. Use [`Self::where_doesnt_have_unscoped`] for shared
+    /// child tables that do not carry the parent's scope column.
+    pub fn where_doesnt_have(self, related_table: &str, fk_col: &str, owner_col: &str) -> Self {
+        self.where_has_inner(related_table, fk_col, owner_col, true, true)
+    }
+
+    /// Like [`Self::where_doesnt_have`], but opts out of propagating parent locked scopes
+    /// into `related_table` (for shared/unscoped child tables).
+    pub fn where_doesnt_have_unscoped(
+        self,
+        related_table: &str,
+        fk_col: &str,
+        owner_col: &str,
+    ) -> Self {
+        self.where_has_inner(related_table, fk_col, owner_col, true, false)
     }
 
     pub fn where_json_eq(mut self, col: &str, key_path: &str, val: impl IntoParam) -> Self {
@@ -1179,5 +1343,4 @@ impl<'a> QueryBuilder<'a> {
         self.offset_val = Some(n);
         self
     }
-
 }

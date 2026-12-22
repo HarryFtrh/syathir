@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use crate::storage::{Disk, MemoryDisk};
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct StorageFake {

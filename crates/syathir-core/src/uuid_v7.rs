@@ -4,7 +4,6 @@ use uuid::Uuid;
 pub struct UuidV7;
 
 impl UuidV7 {
-
     #[allow(clippy::new_ret_no_self)]
     pub fn new() -> Uuid {
         let ts = SystemTime::now()
@@ -16,7 +15,6 @@ impl UuidV7 {
     }
 
     pub fn from_timestamp_ms(ts_ms: u64) -> Uuid {
-
         let mut bytes = *Uuid::new_v4().as_bytes();
 
         bytes[0] = (ts_ms >> 40) as u8;
@@ -81,7 +79,10 @@ mod tests {
         let u1 = UuidV7::from_timestamp_ms(t1);
         let u2 = UuidV7::from_timestamp_ms(t2);
 
-        assert!(u1 < u2, "Earlier UUIDv7 must be strictly less than later UUIDv7");
+        assert!(
+            u1 < u2,
+            "Earlier UUIDv7 must be strictly less than later UUIDv7"
+        );
         assert_eq!(UuidV7::extract_timestamp_ms(&u1), t1);
         assert_eq!(UuidV7::extract_timestamp_ms(&u2), t2);
     }

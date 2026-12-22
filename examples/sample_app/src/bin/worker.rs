@@ -28,12 +28,18 @@ async fn main() -> Result<()> {
         "redis" => {
             let redis_url =
                 std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string());
-            println!("Connecting worker to Redis queue: {redis_url} (channel: {queue_name})");
+            println!(
+                "Connecting worker to Redis queue: {} (channel: {queue_name})",
+                syathir::orm::redact_database_url(&redis_url)
+            );
             Arc::new(syathir::queue::RedisQueue::connect(&redis_url)?.with_queue(&queue_name))
         }
         "database" => {
             let db_url = config.database.url.as_deref().unwrap_or("sqlite::memory:");
-            println!("Connecting worker to Database queue on '{db_url}' (queue: '{queue_name}')");
+            println!(
+                "Connecting worker to Database queue on '{}' (queue: '{queue_name}')",
+                syathir::orm::redact_database_url(db_url)
+            );
             let db = syathir::orm::Db::connect(db_url).await?;
             let q = syathir::queue::DatabaseQueue::new(db.conn.clone()).with_queue(&queue_name);
             q.ensure_table().await?;

@@ -73,10 +73,7 @@ fn is_reserved_sql_keyword(seg: &str) -> bool {
     )
 }
 
-pub(super) fn validate_ident_for_backend(
-    ident: &str,
-    backend: DatabaseBackend,
-) -> Result<String> {
+pub(super) fn validate_ident_for_backend(ident: &str, backend: DatabaseBackend) -> Result<String> {
     let trimmed = ident.trim();
     if trimmed.is_empty()
         || !trimmed
@@ -104,10 +101,6 @@ pub(super) fn validate_ident_for_backend(
         .collect::<Vec<_>>()
         .join(".");
     Ok(quoted)
-}
-
-pub(super) fn validate_ident(ident: &str) -> Result<String> {
-    validate_ident_for_backend(ident, DatabaseBackend::Postgres)
 }
 
 pub(super) fn validate_json_key(key: &str) -> Result<String> {
@@ -139,7 +132,11 @@ pub(super) fn validate_col_op(op: &str) -> Result<&'static str> {
     }
 }
 
-pub(super) fn rewrite_raw_placeholders(raw: &str, backend: DatabaseBackend, idx: &mut usize) -> String {
+pub(super) fn rewrite_raw_placeholders(
+    raw: &str,
+    backend: DatabaseBackend,
+    idx: &mut usize,
+) -> String {
     let mut out = String::with_capacity(raw.len() + 8);
     let bytes = raw.as_bytes();
     let len = bytes.len();
@@ -301,9 +298,9 @@ fn is_allowed_cast_type(ty_lower: &str) -> bool {
     )
 }
 
-fn validate_ident_or_cast(expr: &str) -> Result<String> {
+fn validate_ident_or_cast_for_backend(expr: &str, backend: DatabaseBackend) -> Result<String> {
     if let Some((col, ty)) = expr.split_once("::") {
-        let c = validate_ident(col)?;
+        let c = validate_ident_for_backend(col, backend)?;
         let ty_lower = ty.trim().to_ascii_lowercase();
         if !is_allowed_cast_type(&ty_lower) {
             return Err(SyathirError::Validation(format!(
@@ -312,28 +309,34 @@ fn validate_ident_or_cast(expr: &str) -> Result<String> {
         }
         return Ok(format!("{c}::{ty_lower}"));
     }
-    Ok(validate_ident(expr)?.to_string())
+    validate_ident_for_backend(expr, backend)
 }
 
-pub(super) fn validate_expr_or_alias(expr: &str) -> Result<String> {
+pub(super) fn validate_expr_or_alias_for_backend(
+    expr: &str,
+    backend: DatabaseBackend,
+) -> Result<String> {
     let trimmed = expr.trim();
     if trimmed == "*" {
         return Ok("*".to_string());
     }
     if let Some(prefix) = trimmed.strip_suffix(".*") {
-        let p = validate_ident(prefix)?;
+        let p = validate_ident_for_backend(prefix, backend)?;
         return Ok(format!("{p}.*"));
     }
 
     // Support ANSI `CAST(col AS type)` and `CAST(col AS type) AS alias` (used by `#[cast(...)]` on SQLite/MySQL)
-    if trimmed.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("CAST(")) {
+    if trimmed
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("CAST("))
+    {
         if let Some(close_idx) = trimmed.find(')') {
             let inner = trimmed[5..close_idx].trim();
             let rest = trimmed[close_idx + 1..].trim();
             let inner_parts: Vec<&str> = inner.split_whitespace().collect();
             if let [col, as_kw, ty] = inner_parts.as_slice() {
                 if as_kw.eq_ignore_ascii_case("AS") {
-                    let c = validate_ident(col)?;
+                    let c = validate_ident_for_backend(col, backend)?;
                     let ty_lower = ty.trim().to_ascii_lowercase();
                     if !is_allowed_cast_type(&ty_lower) {
                         return Err(SyathirError::Validation(format!(
@@ -347,7 +350,7 @@ pub(super) fn validate_expr_or_alias(expr: &str) -> Result<String> {
                     let rest_parts: Vec<&str> = rest.split_whitespace().collect();
                     if let [kw, alias] = rest_parts.as_slice() {
                         if kw.eq_ignore_ascii_case("AS") {
-                            let a = validate_ident(alias)?;
+                            let a = validate_ident_for_backend(alias, backend)?;
                             return Ok(format!("{cast_sql} AS {a}"));
                         }
                     }
@@ -358,10 +361,10 @@ pub(super) fn validate_expr_or_alias(expr: &str) -> Result<String> {
 
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
     match parts.as_slice() {
-        [col] => validate_ident_or_cast(col),
+        [col] => validate_ident_or_cast_for_backend(col, backend),
         [col, kw, alias] if kw.eq_ignore_ascii_case("AS") => {
-            let c = validate_ident_or_cast(col)?;
-            let a = validate_ident(alias)?;
+            let c = validate_ident_or_cast_for_backend(col, backend)?;
+            let a = validate_ident_for_backend(alias, backend)?;
             Ok(format!("{c} AS {a}"))
         }
         _ => Err(SyathirError::Validation(format!(
@@ -379,6 +382,18 @@ pub const MAX_SEARCH_TOKENS: usize = 8;
 pub fn max_per_page_limit() -> u64 {
     syathir_core::env_parse("ORM_MAX_PER_PAGE", MAX_PER_PAGE)
         .unwrap_or(MAX_PER_PAGE)
+        .max(1)
+}
+
+pub fn max_search_chars() -> usize {
+    syathir_core::env_parse("ORM_MAX_SEARCH_CHARS", MAX_SEARCH_CHARS)
+        .unwrap_or(MAX_SEARCH_CHARS)
+        .max(1)
+}
+
+pub fn max_search_tokens() -> usize {
+    syathir_core::env_parse("ORM_MAX_SEARCH_TOKENS", MAX_SEARCH_TOKENS)
+        .unwrap_or(MAX_SEARCH_TOKENS)
         .max(1)
 }
 
@@ -403,7 +418,7 @@ pub(super) fn sanitize_search_query(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let truncated: String = trimmed.chars().take(MAX_SEARCH_CHARS).collect();
+    let truncated: String = trimmed.chars().take(max_search_chars()).collect();
     if truncated.trim().is_empty() {
         None
     } else {
@@ -425,7 +440,13 @@ impl<T> Page<T> {
         Self::new_with_max(items, total, page, per_page, max_per_page_limit())
     }
 
-    pub fn new_with_max(items: Vec<T>, total: i64, page: u64, per_page: u64, max_per_page: u64) -> Self {
+    pub fn new_with_max(
+        items: Vec<T>,
+        total: i64,
+        page: u64,
+        per_page: u64,
+        max_per_page: u64,
+    ) -> Self {
         let safe_per_page = per_page.clamp(1, max_per_page.max(1));
         let total_u64 = total.max(0) as u64;
         let last_page = if total_u64 == 0 {

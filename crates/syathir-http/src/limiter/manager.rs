@@ -9,8 +9,7 @@ use syathir_core::{IsolationScopes, Result};
 use crate::limiter::driver::{LimiterDriver, RateLimitStatus};
 use crate::limiter::drivers::MemoryLimiter;
 
-pub const DEFAULT_FALLBACK_CLIENT_KEY: &str =
-    syathir_core::config::DEFAULT_RATE_LIMIT_FALLBACK_KEY;
+pub const DEFAULT_FALLBACK_CLIENT_KEY: &str = syathir_core::config::DEFAULT_RATE_LIMIT_FALLBACK_KEY;
 
 pub const DEFAULT_FALLBACK_HEADER_KEY: &str = "anonymous";
 
@@ -30,7 +29,6 @@ pub struct Limiter {
 }
 
 impl Limiter {
-
     pub fn new(limit: u64, window: Duration) -> Self {
         let trusted = syathir_core::default_trusted_proxies();
         Self {
@@ -43,10 +41,7 @@ impl Limiter {
     }
 
     pub fn from_config(config: &syathir_core::config::LimiterConfig) -> Self {
-        let limiter = Self::new(
-            config.max as u64,
-            Duration::from_secs(config.window_secs),
-        );
+        let limiter = Self::new(config.max as u64, Duration::from_secs(config.window_secs));
         limiter.with_key_strategy(&config.key_by)
     }
 
@@ -93,7 +88,11 @@ impl Limiter {
                     return verified.0.clone();
                 }
             }
-            if req.extensions().get::<syathir_core::AuthEvaluated>().is_some() {
+            if req
+                .extensions()
+                .get::<syathir_core::AuthEvaluated>()
+                .is_some()
+            {
                 return DEFAULT_FALLBACK_HEADER_KEY.to_string();
             }
             extract_session_cookie_token(req)
@@ -193,15 +192,15 @@ impl Limiter {
     /// and proxy header trust from `TRUST_PROXY_HEADERS` (false by default).
     pub fn from_env_limits(limit: u64, window: Duration) -> Self {
         let trust = syathir_core::env_bool("TRUST_PROXY_HEADERS", false);
-        let fallback = syathir_core::env_or(
-            "RATE_LIMIT_FALLBACK_KEY",
-            DEFAULT_FALLBACK_CLIENT_KEY,
-        );
+        let fallback = syathir_core::env_or("RATE_LIMIT_FALLBACK_KEY", DEFAULT_FALLBACK_CLIENT_KEY);
         let strategy = std::env::var("LIMITER_KEY")
             .or_else(|_| std::env::var("RATE_LIMIT_KEY"))
             .unwrap_or_else(|_| syathir_core::config::DEFAULT_RATE_LIMIT_KEY_BY.to_string());
         let mut limiter = Self::new(limit, window);
-        if matches!(strategy.trim().to_ascii_lowercase().as_str(), "identity_or_ip" | "ip") {
+        if matches!(
+            strategy.trim().to_ascii_lowercase().as_str(),
+            "identity_or_ip" | "ip"
+        ) {
             let ip_fallback = make_peer_or_forwarded_extractor(trust, fallback);
             limiter.key_extractor = if strategy.trim().eq_ignore_ascii_case("ip") {
                 ip_fallback
@@ -239,11 +238,19 @@ fn extract_header_token(req: &Request, name: &str) -> Option<String> {
 }
 
 fn extract_auth_token(req: &Request) -> Option<String> {
-    let raw = req.headers().get(header::AUTHORIZATION)?.to_str().ok()?.trim();
+    let raw = req
+        .headers()
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .trim();
     if raw.is_empty() {
         return None;
     }
-    if let Some(rest) = raw.strip_prefix("Bearer ").or_else(|| raw.strip_prefix("bearer ")) {
+    if let Some(rest) = raw
+        .strip_prefix("Bearer ")
+        .or_else(|| raw.strip_prefix("bearer "))
+    {
         let token = rest.trim();
         return (!token.is_empty()).then(|| token.to_string());
     }
@@ -289,8 +296,7 @@ fn extract_request_identity_key(req: &Request) -> Option<String> {
 
 fn make_identity_extractor() -> KeyExtractor {
     Arc::new(|req: &Request| {
-        extract_request_identity_key(req)
-            .unwrap_or_else(|| DEFAULT_FALLBACK_HEADER_KEY.to_string())
+        extract_request_identity_key(req).unwrap_or_else(|| DEFAULT_FALLBACK_HEADER_KEY.to_string())
     })
 }
 
@@ -300,7 +306,10 @@ fn make_identity_or_fallback_extractor(fallback: KeyExtractor) -> KeyExtractor {
     })
 }
 
-fn make_peer_or_forwarded_extractor(trust_forwarded_headers: bool, fallback: String) -> KeyExtractor {
+fn make_peer_or_forwarded_extractor(
+    trust_forwarded_headers: bool,
+    fallback: String,
+) -> KeyExtractor {
     Arc::new(move |req: &Request| {
         let peer_ip = req
             .extensions()
@@ -345,7 +354,9 @@ fn make_peer_or_forwarded_extractor(trust_forwarded_headers: bool, fallback: Str
                 &fallback,
             )
         } else {
-            peer_ip.map(|ip| ip.to_string()).unwrap_or_else(|| fallback.clone())
+            peer_ip
+                .map(|ip| ip.to_string())
+                .unwrap_or_else(|| fallback.clone())
         }
     })
 }

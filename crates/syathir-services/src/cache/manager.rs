@@ -24,7 +24,6 @@ pub struct Cache {
 }
 
 impl Cache {
-
     pub fn new(driver: Arc<dyn CacheDriver>) -> Self {
         Self {
             driver,
@@ -78,7 +77,9 @@ impl Cache {
             #[cfg(feature = "redis-cache")]
             "redis" => {
                 let url = config.redis_url.as_deref().ok_or_else(|| {
-                    SyathirError::Config("Cache driver is set to redis but REDIS_URL is not configured".into())
+                    SyathirError::Config(
+                        "Cache driver is set to redis but REDIS_URL is not configured".into(),
+                    )
                 })?;
                 let driver = RedisDriver::connect(url)?.with_prefix("");
                 Self::new(Arc::new(driver))
@@ -176,12 +177,7 @@ impl Cache {
         }
     }
 
-    pub async fn remember_secs<T, F, Fut>(
-        &self,
-        key: &str,
-        secs: u64,
-        fetcher: F,
-    ) -> Result<T>
+    pub async fn remember_secs<T, F, Fut>(&self, key: &str, secs: u64, fetcher: F) -> Result<T>
     where
         T: Serialize + DeserializeOwned + Send + Sync + 'static,
         F: FnOnce() -> Fut + Send + 'static,
@@ -191,7 +187,11 @@ impl Cache {
     }
 
     pub async fn has(&self, key: &str) -> bool {
-        self.get::<serde_json::Value>(key).await.ok().flatten().is_some()
+        self.get::<serde_json::Value>(key)
+            .await
+            .ok()
+            .flatten()
+            .is_some()
     }
 
     pub async fn add<T>(&self, key: &str, value: &T, ttl: Duration) -> Result<bool>
@@ -445,10 +445,15 @@ mod tests {
         let acme = cache.for_tenant("acme");
         let globex = cache.for_tenant("globex");
 
-        acme.put_secs("otp", &"123456".to_string(), 60).await.unwrap();
+        acme.put_secs("otp", &"123456".to_string(), 60)
+            .await
+            .unwrap();
         assert_eq!(globex.get::<String>("otp").await.unwrap(), None);
 
-        assert_eq!(acme.pull::<String>("otp").await.unwrap(), Some("123456".to_string()));
+        assert_eq!(
+            acme.pull::<String>("otp").await.unwrap(),
+            Some("123456".to_string())
+        );
         assert_eq!(acme.get::<String>("otp").await.unwrap(), None);
 
         let val = acme

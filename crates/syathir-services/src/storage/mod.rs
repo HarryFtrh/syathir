@@ -19,6 +19,12 @@ use async_trait::async_trait;
 use syathir_core::{Result, SyathirError};
 use tokio::fs;
 
+pub(crate) fn max_stream_bytes() -> u64 {
+    syathir_core::env_parse("STORAGE_MAX_STREAM_BYTES", 100u64 * 1024 * 1024)
+        .unwrap_or(100 * 1024 * 1024)
+        .max(1024)
+}
+
 #[async_trait]
 pub trait Driver: Send + Sync {
     async fn put(&self, path: &str, bytes: &[u8]) -> Result<()>;
@@ -31,9 +37,7 @@ pub trait Driver: Send + Sync {
         path: &str,
         reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
     ) -> Result<()> {
-        let max_bytes = syathir_core::env_parse("STORAGE_MAX_STREAM_BYTES", 100u64 * 1024 * 1024)
-            .unwrap_or(100 * 1024 * 1024)
-            .max(1024);
+        let max_bytes = max_stream_bytes();
         let mut buf = Vec::new();
         let mut limited = tokio::io::AsyncReadExt::take(reader, max_bytes.saturating_add(1));
         tokio::io::AsyncReadExt::read_to_end(&mut limited, &mut buf).await?;
@@ -45,10 +49,7 @@ pub trait Driver: Send + Sync {
         self.put(path, &buf).await
     }
 
-    async fn get_stream(
-        &self,
-        path: &str,
-    ) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {
+    async fn get_stream(&self, path: &str) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {
         let bytes = self.get(path).await?;
         Ok(Box::new(std::io::Cursor::new(bytes)))
     }
@@ -71,10 +72,16 @@ pub trait Driver: Send + Sync {
             .unwrap_or(0);
         let secret = resolve_storage_secret()?;
         let signature = compute_hmac_signature(clean, expires, &secret);
-        Ok(format!("/storage/{clean}?expires={expires}&signature={signature}"))
+        Ok(format!(
+            "/storage/{clean}?expires={expires}&signature={signature}"
+        ))
     }
 
-    async fn temporary_upload_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
+    async fn temporary_upload_url(
+        &self,
+        path: &str,
+        expires_in: std::time::Duration,
+    ) -> Result<String> {
         let clean = validate_relative_path(path)?;
         let expires = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -82,7 +89,9 @@ pub trait Driver: Send + Sync {
             .unwrap_or(0);
         let secret = resolve_storage_secret()?;
         let signature = compute_hmac_upload_signature(clean, expires, &secret);
-        Ok(format!("/storage/upload/{clean}?expires={expires}&signature={signature}"))
+        Ok(format!(
+            "/storage/upload/{clean}?expires={expires}&signature={signature}"
+        ))
     }
 
     /// Copies an object from `from` to `to`.
@@ -167,7 +176,12 @@ pub fn verify_temporary_url(path: &str, expires: u64, signature: &str, secret: &
     verify_hmac_url_sig("download", path, expires, signature, secret)
 }
 
-pub fn verify_temporary_upload_url(path: &str, expires: u64, signature: &str, secret: &str) -> bool {
+pub fn verify_temporary_upload_url(
+    path: &str,
+    expires: u64,
+    signature: &str,
+    secret: &str,
+) -> bool {
     verify_hmac_url_sig("upload", path, expires, signature, secret)
 }
 
@@ -222,6 +236,24 @@ fn validate_relative_path(path: &str) -> Result<&str> {
     Ok(path)
 }
 
+#[cfg(target_os = "linux")]
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+const O_NOFOLLOW: i32 = 0o100000;
+#[cfg(target_os = "linux")]
+#[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
+const O_NOFOLLOW: i32 = 0o400000;
+
+fn map_open_error(e: std::io::Error, path: &str) -> SyathirError {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        return SyathirError::NotFound(format!("File not found: '{path}'"));
+    }
+    #[cfg(target_os = "linux")]
+    if e.raw_os_error() == Some(40) {
+        return SyathirError::Validation("Symlink escape detected in storage path".into());
+    }
+    SyathirError::Io(e)
+}
+
 pub struct LocalDisk {
     root: PathBuf,
     base_url: String,
@@ -235,7 +267,11 @@ impl LocalDisk {
             .to_string();
         Self {
             root: root.into(),
-            base_url: if base_url.is_empty() { "/storage".to_string() } else { base_url },
+            base_url: if base_url.is_empty() {
+                "/storage".to_string()
+            } else {
+                base_url
+            },
             secret_key: None,
         }
     }
@@ -275,7 +311,9 @@ impl LocalDisk {
                 if let Ok(meta) = fs::symlink_metadata(&cur).await {
                     if meta.file_type().is_symlink() {
                         let target = fs::canonicalize(&cur).await.map_err(|_| {
-                            SyathirError::Validation("Symlink escape detected in storage path".into())
+                            SyathirError::Validation(
+                                "Symlink escape detected in storage path".into(),
+                            )
                         })?;
                         if !target.starts_with(&canon_root) {
                             return Err(SyathirError::Validation(
@@ -303,6 +341,92 @@ impl LocalDisk {
         }
         resolve_storage_secret()
     }
+
+    async fn open_for_read(&self, full: &Path, path: &str) -> Result<fs::File> {
+        let mut std_opts = std::fs::OpenOptions::new();
+        std_opts.read(true);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std_opts.custom_flags(O_NOFOLLOW);
+        }
+        fs::OpenOptions::from(std_opts)
+            .open(full)
+            .await
+            .map_err(|e| map_open_error(e, path))
+    }
+
+    async fn open_for_write(&self, full: &Path) -> Result<fs::File> {
+        let mut std_opts = std::fs::OpenOptions::new();
+        std_opts.write(true).create(true).truncate(true);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std_opts.custom_flags(O_NOFOLLOW);
+        }
+        fs::OpenOptions::from(std_opts)
+            .open(full)
+            .await
+            .map_err(|e| {
+                #[cfg(target_os = "linux")]
+                if e.raw_os_error() == Some(40) {
+                    return SyathirError::Validation(
+                        "Symlink escape detected in storage path".into(),
+                    );
+                }
+                SyathirError::Io(e)
+            })
+    }
+    pub(crate) async fn put_stream_with_limit(
+        &self,
+        path: &str,
+        reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        max_bytes: u64,
+    ) -> Result<()> {
+        let full = self.resolve(path)?;
+        fs::create_dir_all(&self.root).await?;
+        self.ensure_within_root(&full).await?;
+        let parent = full
+            .parent()
+            .ok_or_else(|| SyathirError::Validation("Invalid storage target path".into()))?;
+        fs::create_dir_all(parent).await?;
+        self.ensure_within_root(&full).await?;
+
+        let mut rand_id = [0u8; 16];
+        getrandom::fill(&mut rand_id)
+            .map_err(|e| SyathirError::Internal(format!("CSPRNG failure: {e}")))?;
+        let hex_id: String = rand_id.iter().map(|b| format!("{b:02x}")).collect();
+        let tmp_path = parent.join(format!(".syathir_stream_{hex_id}.tmp"));
+
+        let mut file = self.open_for_write(&tmp_path).await?;
+        let mut limited = tokio::io::AsyncReadExt::take(reader, max_bytes.saturating_add(1));
+        let copied = match tokio::io::copy(&mut limited, &mut file).await {
+            Ok(n) => n,
+            Err(e) => {
+                drop(file);
+                let _ = fs::remove_file(&tmp_path).await;
+                return Err(e.into());
+            }
+        };
+        if copied > max_bytes {
+            drop(file);
+            let _ = fs::remove_file(&tmp_path).await;
+            return Err(SyathirError::Validation(format!(
+                "Upload stream exceeds maximum allowed size ({max_bytes} bytes)"
+            )));
+        }
+        if let Err(e) = tokio::io::AsyncWriteExt::flush(&mut file).await {
+            drop(file);
+            let _ = fs::remove_file(&tmp_path).await;
+            return Err(e.into());
+        }
+        drop(file);
+        if let Err(e) = fs::rename(&tmp_path, &full).await {
+            let _ = fs::remove_file(&tmp_path).await;
+            return Err(e.into());
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -316,20 +440,19 @@ impl Driver for LocalDisk {
             fs::create_dir_all(parent).await?;
         }
         self.ensure_within_root(&full).await?;
-        fs::write(full, bytes).await?;
+        let mut file = self.open_for_write(&full).await?;
+        tokio::io::AsyncWriteExt::write_all(&mut file, bytes).await?;
+        tokio::io::AsyncWriteExt::flush(&mut file).await?;
         Ok(())
     }
 
     async fn get(&self, path: &str) -> Result<Vec<u8>> {
         let full = self.resolve(path)?;
         self.ensure_within_root(&full).await?;
-        match fs::read(full).await {
-            Ok(bytes) => Ok(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                Err(SyathirError::NotFound(format!("File not found: '{path}'")))
-            }
-            Err(e) => Err(e.into()),
-        }
+        let mut file = self.open_for_read(&full, path).await?;
+        let mut bytes = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut file, &mut bytes).await?;
+        Ok(bytes)
     }
 
     async fn delete(&self, path: &str) -> Result<()> {
@@ -359,46 +482,25 @@ impl Driver for LocalDisk {
     async fn put_stream(
         &self,
         path: &str,
-        mut reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
     ) -> Result<()> {
-        let full = self.resolve(path)?;
-        fs::create_dir_all(&self.root).await?;
-        self.ensure_within_root(&full).await?;
-        if let Some(parent) = full.parent() {
-            fs::create_dir_all(parent).await?;
-        }
-        self.ensure_within_root(&full).await?;
-        let mut file = fs::File::create(&full).await?;
-        tokio::io::copy(&mut reader, &mut file).await?;
-        tokio::io::AsyncWriteExt::flush(&mut file).await?;
-        Ok(())
+        self.put_stream_with_limit(path, reader, max_stream_bytes())
+            .await
     }
 
-    async fn get_stream(
-        &self,
-        path: &str,
-    ) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {
+    async fn get_stream(&self, path: &str) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {
         let full = self.resolve(path)?;
         self.ensure_within_root(&full).await?;
-        match fs::File::open(full).await {
-            Ok(file) => Ok(Box::new(file)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                Err(SyathirError::NotFound(format!("File not found: '{path}'")))
-            }
-            Err(e) => Err(e.into()),
-        }
+        let file = self.open_for_read(&full, path).await?;
+        Ok(Box::new(file))
     }
 
     async fn size(&self, path: &str) -> Result<u64> {
         let full = self.resolve(path)?;
         self.ensure_within_root(&full).await?;
-        match fs::metadata(full).await {
-            Ok(meta) => Ok(meta.len()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                Err(SyathirError::NotFound(format!("File not found: '{path}'")))
-            }
-            Err(e) => Err(e.into()),
-        }
+        let file = self.open_for_read(&full, path).await?;
+        let meta = file.metadata().await?;
+        Ok(meta.len())
     }
 
     fn url(&self, path: &str) -> Result<String> {
@@ -414,10 +516,17 @@ impl Driver for LocalDisk {
             .unwrap_or(0);
         let secret = self.resolve_secret().await?;
         let signature = compute_hmac_signature(clean, expires, &secret);
-        Ok(format!("{}/{}?expires={expires}&signature={signature}", self.base_url, clean))
+        Ok(format!(
+            "{}/{}?expires={expires}&signature={signature}",
+            self.base_url, clean
+        ))
     }
 
-    async fn temporary_upload_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
+    async fn temporary_upload_url(
+        &self,
+        path: &str,
+        expires_in: std::time::Duration,
+    ) -> Result<String> {
         let clean = Self::validate_relative_path(path)?;
         let expires = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -425,7 +534,10 @@ impl Driver for LocalDisk {
             .unwrap_or(0);
         let secret = self.resolve_secret().await?;
         let signature = compute_hmac_upload_signature(clean, expires, &secret);
-        Ok(format!("{}/upload/{}?expires={expires}&signature={signature}", self.base_url, clean))
+        Ok(format!(
+            "{}/upload/{}?expires={expires}&signature={signature}",
+            self.base_url, clean
+        ))
     }
 
     async fn list(&self, prefix: &str) -> Result<Vec<String>> {
@@ -434,13 +546,13 @@ impl Driver for LocalDisk {
             self.root.clone()
         } else {
             let full = self.resolve(trimmed)?;
-            if !full.exists() {
+            if !fs::try_exists(&full).await.unwrap_or(false) {
                 return Ok(Vec::new());
             }
             self.ensure_within_root(&full).await?;
             full
         };
-        if !start_dir.exists() {
+        if !fs::try_exists(&start_dir).await.unwrap_or(false) {
             return Ok(Vec::new());
         }
         let canon_root = fs::canonicalize(&self.root).await?;
@@ -530,9 +642,7 @@ impl Driver for MemoryDisk {
         let mut matched: Vec<String> = files
             .keys()
             .filter(|k| {
-                trimmed.is_empty()
-                    || *k == trimmed
-                    || k.starts_with(&format!("{trimmed}/"))
+                trimmed.is_empty() || *k == trimmed || k.starts_with(&format!("{trimmed}/"))
             })
             .cloned()
             .collect();
@@ -542,7 +652,6 @@ impl Driver for MemoryDisk {
 }
 
 impl MemoryDisk {
-
     pub async fn len(&self) -> usize {
         self.files.read().await.len()
     }
@@ -645,11 +754,19 @@ impl Disk {
         self.driver.exists(path).await
     }
 
-    pub async fn temporary_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
+    pub async fn temporary_url(
+        &self,
+        path: &str,
+        expires_in: std::time::Duration,
+    ) -> Result<String> {
         self.driver.temporary_url(path, expires_in).await
     }
 
-    pub async fn temporary_upload_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
+    pub async fn temporary_upload_url(
+        &self,
+        path: &str,
+        expires_in: std::time::Duration,
+    ) -> Result<String> {
         self.driver.temporary_upload_url(path, expires_in).await
     }
 
@@ -765,12 +882,22 @@ impl Storage {
         self.default_disk()?.url(path)
     }
 
-    pub async fn temporary_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
+    pub async fn temporary_url(
+        &self,
+        path: &str,
+        expires_in: std::time::Duration,
+    ) -> Result<String> {
         self.default_disk()?.temporary_url(path, expires_in).await
     }
 
-    pub async fn temporary_upload_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
-        self.default_disk()?.temporary_upload_url(path, expires_in).await
+    pub async fn temporary_upload_url(
+        &self,
+        path: &str,
+        expires_in: std::time::Duration,
+    ) -> Result<String> {
+        self.default_disk()?
+            .temporary_upload_url(path, expires_in)
+            .await
     }
 
     pub async fn copy(&self, from: &str, to: &str) -> Result<()> {

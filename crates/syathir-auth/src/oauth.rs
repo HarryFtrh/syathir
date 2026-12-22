@@ -50,7 +50,7 @@ enum OAuthStateBackend {
     },
     #[cfg(feature = "redis")]
     Redis {
-        conn: crate::redis_conn::SharedRedisConn,
+        conn: syathir_redis::SharedRedisConn,
         prefix: String,
     },
 }
@@ -83,7 +83,7 @@ impl OAuthStateStore {
         let store = Self {
             backend: OAuthStateBackend::Database {
                 db,
-                table_name: "auth_oauth_states".to_string(),
+                table_name: syathir_core::env_or("AUTH_OAUTH_STATES_TABLE", "auth_oauth_states"),
             },
         };
         store.ensure_table().await?;
@@ -96,10 +96,11 @@ impl OAuthStateStore {
         let client = redis::Client::open(url).map_err(|e| {
             SyathirError::Config(format!("Invalid Redis URL for OAuthStateStore: {e}"))
         })?;
-        let prefix = syathir_core::env_or("AUTH_OAUTH_STATE_REDIS_PREFIX", "syathir:auth:oauth_state");
+        let prefix =
+            syathir_core::env_or("AUTH_OAUTH_STATE_REDIS_PREFIX", "syathir:auth:oauth_state");
         Ok(Self {
             backend: OAuthStateBackend::Redis {
-                conn: crate::redis_conn::SharedRedisConn::new(client),
+                conn: syathir_redis::SharedRedisConn::new(client),
                 prefix,
             },
         })
@@ -138,12 +139,14 @@ impl OAuthStateStore {
         let ttl = ttl_secs.max(60);
         match &self.backend {
             OAuthStateBackend::Memory(entries) => {
-                const MAX_OAUTH_STATES: usize = 10_000;
+                let max_states = syathir_core::env_parse("AUTH_OAUTH_MAX_STATES", 10_000usize)
+                    .unwrap_or(10_000)
+                    .max(16);
                 let now = std::time::Instant::now();
                 let mut map = entries.write().await;
                 map.retain(|_, (_, exp)| *exp > now);
-                if map.len() >= MAX_OAUTH_STATES {
-                    let evict_count = (MAX_OAUTH_STATES / 10).max(1);
+                if map.len() >= max_states {
+                    let evict_count = (max_states / 10).max(1);
                     let mut by_exp: Vec<(String, std::time::Instant)> =
                         map.iter().map(|(k, (_, exp))| (k.clone(), *exp)).collect();
                     by_exp.sort_unstable_by_key(|(_, exp)| *exp);
@@ -175,7 +178,11 @@ impl OAuthStateStore {
                 };
                 let del_exp = format!("DELETE FROM {tbl} WHERE expires_at_ms <= {p1}");
                 let _ = db
-                    .execute(Statement::from_sql_and_values(backend, del_exp, vec![now_ms.into()]))
+                    .execute(Statement::from_sql_and_values(
+                        backend,
+                        del_exp,
+                        vec![now_ms.into()],
+                    ))
                     .await;
                 let sql = match backend {
                     syathir_orm::DatabaseBackend::MySql => format!(
@@ -190,7 +197,11 @@ impl OAuthStateStore {
                     .execute(Statement::from_sql_and_values(
                         backend,
                         sql,
-                        vec![state.to_string().into(), code_verifier.to_string().into(), exp_ms.into()],
+                        vec![
+                            state.to_string().into(),
+                            code_verifier.to_string().into(),
+                            exp_ms.into(),
+                        ],
                     ))
                     .await;
             }
@@ -203,6 +214,58 @@ impl OAuthStateStore {
                         if e.is_io_error() || e.is_connection_dropped() {
                             conn.invalidate().await;
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Peek the value associated with an unexpired state key without consuming it.
+    pub async fn peek(&self, state: &str) -> Option<String> {
+        match &self.backend {
+            OAuthStateBackend::Memory(entries) => {
+                let now = std::time::Instant::now();
+                let map = entries.read().await;
+                map.get(state)
+                    .filter(|(_, exp)| *exp > now)
+                    .map(|(verifier, _)| verifier.clone())
+            }
+            #[cfg(feature = "database")]
+            OAuthStateBackend::Database { db, table_name } => {
+                use syathir_orm::{ConnectionTrait, Statement};
+                let tbl = syathir_orm::validate_sql_ident(table_name).ok()?;
+                let backend = db.get_database_backend();
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let p1 = backend.placeholder(1);
+                let p2 = backend.placeholder(2);
+                let sel_sql = format!(
+                    "SELECT code_verifier FROM {tbl} WHERE state_key = {p1} AND expires_at_ms > {p2}"
+                );
+                let row = db
+                    .query_one(Statement::from_sql_and_values(
+                        backend,
+                        sel_sql,
+                        vec![state.to_string().into(), now_ms.into()],
+                    ))
+                    .await
+                    .ok()??;
+                row.try_get::<String>("", "code_verifier").ok()
+            }
+            #[cfg(feature = "redis")]
+            OAuthStateBackend::Redis { conn, prefix } => {
+                let mut c = conn.get().await.ok()?;
+                let key = format!("{prefix}:{state}");
+                match redis::cmd("GET")
+                    .arg(&key)
+                    .query_async::<Option<String>>(&mut c)
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(e) => {
+                        if e.is_io_error() || e.is_connection_dropped() {
+                            conn.invalidate().await;
+                        }
+                        None
                     }
                 }
             }
@@ -314,30 +377,30 @@ impl reqwest::dns::Resolve for SafeOAuthDnsResolver {
 }
 
 impl OAuth {
-
-    pub fn new(
+    pub fn try_new(
         provider: SocialProvider,
         client_id: impl Into<String>,
         client_secret: impl Into<String>,
         redirect_uri: impl Into<String>,
         scopes: Vec<String>,
-    ) -> Self {
+    ) -> Result<Self> {
+        #[cfg(feature = "oauth")]
+        let timeout_secs = syathir_core::env_parse("OAUTH_HTTP_TIMEOUT_SECS", 10u64)
+            .unwrap_or(10)
+            .max(1);
         #[cfg(feature = "oauth")]
         let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(timeout_secs))
             .dns_resolver(std::sync::Arc::new(SafeOAuthDnsResolver))
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .unwrap_or_else(|err| {
-                tracing::error!(error = %err, "Failed to build SafeOAuthDnsResolver client; falling back to no-redirect client");
-                reqwest::Client::builder()
-                    .timeout(std::time::Duration::from_secs(10))
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
-                    .unwrap_or_default()
-            });
+            .map_err(|e| {
+                SyathirError::Internal(format!(
+                    "failed to build SSRF-hardened OAuth reqwest::Client: {e}"
+                ))
+            })?;
 
-        Self {
+        Ok(Self {
             provider,
             client_id: client_id.into(),
             client_secret: client_secret.into(),
@@ -346,7 +409,20 @@ impl OAuth {
             user_agent: "Syathir-OAuth".to_string(),
             #[cfg(feature = "oauth")]
             client,
-        }
+        })
+    }
+
+    /// Panicking convenience wrapper around [`Self::try_new`].
+    /// Prefer [`Self::try_new`] in production code so HTTP client errors return `Err`.
+    pub fn new(
+        provider: SocialProvider,
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+        redirect_uri: impl Into<String>,
+        scopes: Vec<String>,
+    ) -> Self {
+        Self::try_new(provider, client_id, client_secret, redirect_uri, scopes)
+            .expect("failed to build SSRF-hardened OAuth reqwest::Client")
     }
 
     #[cfg_attr(not(feature = "oauth"), allow(unused_mut, unused_variables))]
@@ -450,8 +526,13 @@ impl OAuth {
         client_secret: impl Into<String>,
         redirect_uri: impl Into<String>,
     ) -> Self {
-        let t = tenant.as_ref().trim();
-        let t = if t.is_empty() { "common" } else { t };
+        let raw_t = tenant.as_ref().trim();
+        let valid_tenant = !raw_t.is_empty()
+            && !raw_t.contains("..")
+            && raw_t
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        let t = if valid_tenant { raw_t } else { "common" };
         Self::custom(
             client_id,
             client_secret,
@@ -527,7 +608,13 @@ impl OAuth {
                         "OIDC discovery document missing required '{field}'"
                     ))
                 })?;
-            if !raw.starts_with("https://") && !raw.starts_with("http://") {
+            if syathir_core::is_production_like() {
+                if !raw.starts_with("https://") {
+                    return Err(SyathirError::Config(format!(
+                        "OIDC discovery '{field}' must use https:// in production/staging"
+                    )));
+                }
+            } else if !raw.starts_with("https://") && !raw.starts_with("http://") {
                 return Err(SyathirError::Config(format!(
                     "OIDC discovery '{field}' must be an http(s):// URL"
                 )));
@@ -539,14 +626,14 @@ impl OAuth {
         let token_url = extract_url("token_endpoint")?;
         let userinfo_url = extract_url("userinfo_endpoint")?;
 
-        Ok(Self::custom(
+        Self::try_custom(
             client_id,
             client_secret,
             redirect_uri,
             auth_url,
             token_url,
             userinfo_url,
-        ))
+        )
     }
 
     /// Automatically discover OAuth2/OIDC endpoints by fetching
@@ -581,27 +668,35 @@ impl OAuth {
             format!("{issuer}/.well-known/openid-configuration")
         };
         syathir_core::proxy::validate_outbound_url(&discovery_url)?;
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .dns_resolver(std::sync::Arc::new(SafeOAuthDnsResolver))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| SyathirError::Internal(format!("OIDC HTTP client init failed: {e}")))?;
-        let resp = client
-            .get(&discovery_url)
-            .send()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("OIDC discovery request failed: {e}")))?;
+        static OIDC_HTTP_CLIENT: std::sync::OnceLock<Option<reqwest::Client>> =
+            std::sync::OnceLock::new();
+        let client = OIDC_HTTP_CLIENT
+            .get_or_init(|| {
+                let timeout_secs = syathir_core::env_parse("OAUTH_HTTP_TIMEOUT_SECS", 10u64)
+                    .unwrap_or(10)
+                    .max(1);
+                reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(timeout_secs))
+                    .dns_resolver(std::sync::Arc::new(SafeOAuthDnsResolver))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .ok()
+            })
+            .clone()
+            .ok_or_else(|| SyathirError::Internal("OIDC HTTP client init failed".into()))?;
+        let resp =
+            client.get(&discovery_url).send().await.map_err(|e| {
+                SyathirError::Internal(format!("OIDC discovery request failed: {e}"))
+            })?;
         if !resp.status().is_success() {
             return Err(SyathirError::Config(format!(
                 "OIDC discovery endpoint returned HTTP {}",
                 resp.status().as_u16()
             )));
         }
-        let doc: Value = resp
-            .json()
+        let doc: Value = read_oauth_json_bounded(resp, "OIDC discovery JSON")
             .await
-            .map_err(|e| SyathirError::Config(format!("Invalid OIDC discovery JSON: {e}")))?;
+            .map_err(|e| SyathirError::Config(e.to_string()))?;
         let doc_issuer = doc
             .get("issuer")
             .and_then(|v| v.as_str())
@@ -615,6 +710,31 @@ impl OAuth {
             )));
         }
         Self::from_oidc_discovery_doc(&doc, client_id, client_secret, redirect_uri)
+    }
+
+    pub fn try_custom(
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+        redirect_uri: impl Into<String>,
+        auth_url: impl Into<String>,
+        token_url: impl Into<String>,
+        userinfo_url: impl Into<String>,
+    ) -> Result<Self> {
+        Self::try_new(
+            SocialProvider::Custom {
+                auth_url: auth_url.into(),
+                token_url: token_url.into(),
+                userinfo_url: userinfo_url.into(),
+            },
+            client_id,
+            client_secret,
+            redirect_uri,
+            vec![
+                "openid".to_string(),
+                "email".to_string(),
+                "profile".to_string(),
+            ],
+        )
     }
 
     pub fn custom(
@@ -712,7 +832,8 @@ impl OAuth {
         code: &str,
         code_verifier: &str,
     ) -> Result<SocialUser> {
-        self.user_from_code_internal(code, Some(code_verifier)).await
+        self.user_from_code_internal(code, Some(code_verifier))
+            .await
     }
 
     #[cfg(feature = "oauth")]
@@ -759,30 +880,35 @@ impl OAuth {
             params.push(("code_verifier", verifier));
         }
 
-        let token_resp = http
+        let token_raw = http
             .post(token_url)
             .form(&params)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("OAuth2 token exchange network error: {}", e.without_url())))?
-            .json::<Value>()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Failed to parse token response JSON: {}", e.without_url())))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!(
+                    "OAuth2 token exchange network error: {}",
+                    e.without_url()
+                ))
+            })?;
+        let token_resp: Value =
+            read_oauth_json_bounded(token_raw, "Failed to parse token response JSON").await?;
 
         let access_token = token_resp["access_token"]
             .as_str()
             .ok_or_else(|| SyathirError::Unauthorized)?
             .to_string();
 
-        let profile = http
+        let profile_raw = http
             .get(userinfo_url)
             .bearer_auth(&access_token)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("OAuth2 userinfo fetch error: {}", e.without_url())))?
-            .json::<Value>()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Failed to parse userinfo JSON: {}", e.without_url())))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!("OAuth2 userinfo fetch error: {}", e.without_url()))
+            })?;
+        let profile: Value =
+            read_oauth_json_bounded(profile_raw, "Failed to parse userinfo JSON").await?;
 
         let id = extract_profile_id(&profile)?;
         let name = profile["name"].as_str().map(|s| s.to_string());
@@ -830,30 +956,35 @@ impl OAuth {
             params.push(("code_verifier", verifier));
         }
 
-        let token_resp = http
+        let token_raw = http
             .post("https://oauth2.googleapis.com/token")
             .form(&params)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Google token exchange network error: {}", e.without_url())))?
-            .json::<Value>()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Failed to parse Google token JSON: {}", e.without_url())))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!(
+                    "Google token exchange network error: {}",
+                    e.without_url()
+                ))
+            })?;
+        let token_resp: Value =
+            read_oauth_json_bounded(token_raw, "Failed to parse Google token JSON").await?;
 
         let access_token = token_resp["access_token"]
             .as_str()
             .ok_or_else(|| SyathirError::Unauthorized)?
             .to_string();
 
-        let profile = http
+        let profile_raw = http
             .get("https://www.googleapis.com/oauth2/v3/userinfo")
             .bearer_auth(&access_token)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Google profile fetch error: {}", e.without_url())))?
-            .json::<Value>()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Failed to parse Google profile JSON: {}", e.without_url())))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!("Google profile fetch error: {}", e.without_url()))
+            })?;
+        let profile: Value =
+            read_oauth_json_bounded(profile_raw, "Failed to parse Google profile JSON").await?;
 
         let id = extract_profile_id(&profile)?;
         let name = profile["name"].as_str().map(|s| s.to_string());
@@ -894,32 +1025,37 @@ impl OAuth {
             params.push(("code_verifier", verifier));
         }
 
-        let token_resp = http
+        let token_raw = http
             .post("https://github.com/login/oauth/access_token")
             .header("Accept", "application/json")
             .form(&params)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("GitHub token exchange network error: {}", e.without_url())))?
-            .json::<Value>()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Failed to parse GitHub token JSON: {}", e.without_url())))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!(
+                    "GitHub token exchange network error: {}",
+                    e.without_url()
+                ))
+            })?;
+        let token_resp: Value =
+            read_oauth_json_bounded(token_raw, "Failed to parse GitHub token JSON").await?;
 
         let access_token = token_resp["access_token"]
             .as_str()
             .ok_or_else(|| SyathirError::Unauthorized)?
             .to_string();
 
-        let profile = http
+        let profile_raw = http
             .get("https://api.github.com/user")
             .header("User-Agent", &self.user_agent)
             .bearer_auth(&access_token)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("GitHub profile fetch error: {}", e.without_url())))?
-            .json::<Value>()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Failed to parse GitHub profile JSON: {}", e.without_url())))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!("GitHub profile fetch error: {}", e.without_url()))
+            })?;
+        let profile: Value =
+            read_oauth_json_bounded(profile_raw, "Failed to parse GitHub profile JSON").await?;
 
         let id = extract_profile_id(&profile)?;
         let name = profile["name"].as_str().map(|s| s.to_string());
@@ -933,7 +1069,10 @@ impl OAuth {
             .send()
             .await
         {
-            if let Ok(emails) = resp.json::<Vec<Value>>().await {
+            if let Ok(emails) =
+                read_oauth_json_bounded::<Vec<Value>>(resp, "Failed to parse GitHub emails JSON")
+                    .await
+            {
                 email = emails
                     .iter()
                     .find(|e| {
@@ -964,6 +1103,37 @@ impl OAuth {
     }
 }
 
+#[cfg(feature = "oauth")]
+const MAX_OAUTH_RESPONSE_BYTES: usize = 1024 * 1024;
+
+#[cfg(feature = "oauth")]
+async fn read_oauth_json_bounded<T: serde::de::DeserializeOwned>(
+    mut resp: reqwest::Response,
+    context: &str,
+) -> Result<T> {
+    if let Some(len) = resp.content_length() {
+        if len > MAX_OAUTH_RESPONSE_BYTES as u64 {
+            return Err(SyathirError::Internal(format!(
+                "{context}: response exceeds {MAX_OAUTH_RESPONSE_BYTES} bytes"
+            )));
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| SyathirError::Internal(format!("{context}: {}", e.without_url())))?
+    {
+        if buf.len().saturating_add(chunk.len()) > MAX_OAUTH_RESPONSE_BYTES {
+            return Err(SyathirError::Internal(format!(
+                "{context}: response exceeds {MAX_OAUTH_RESPONSE_BYTES} bytes"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&buf).map_err(|e| SyathirError::Internal(format!("{context}: {e}")))
+}
+
 pub fn extract_profile_id(profile: &Value) -> Result<String> {
     let raw_id = if let Some(s) = profile["sub"].as_str() {
         s.trim().to_string()
@@ -991,7 +1161,11 @@ mod tests {
 
     #[test]
     fn test_google_redirect_url() {
-        let social = OAuth::google("client-123", "secret", "https://app.com/auth/google/callback");
+        let social = OAuth::google(
+            "client-123",
+            "secret",
+            "https://app.com/auth/google/callback",
+        );
         let url = social.redirect_url("state-xyz");
         assert!(url.starts_with("https://accounts.google.com/o/oauth2/v2/auth"));
         assert!(url.contains("client_id=client-123"));
@@ -1001,7 +1175,11 @@ mod tests {
 
     #[test]
     fn test_github_redirect_url() {
-        let social = OAuth::github("gh-client", "gh-sec", "https://app.com/auth/github/callback");
+        let social = OAuth::github(
+            "gh-client",
+            "gh-sec",
+            "https://app.com/auth/github/callback",
+        );
         let url = social.redirect_url("random-state-token");
         assert!(url.starts_with("https://github.com/login/oauth/authorize"));
         assert!(url.contains("client_id=gh-client"));
@@ -1029,10 +1207,17 @@ mod tests {
     fn test_microsoft_gitlab_discord_and_oidc_discovery_doc() {
         let ms = OAuth::microsoft("common", "ms-id", "ms-sec", "https://app.test/cb");
         let ms_url = ms.redirect_url("st1");
-        assert!(ms_url.starts_with("https://login.microsoftonline.com/common/oauth2/v2.0/authorize"));
+        assert!(
+            ms_url.starts_with("https://login.microsoftonline.com/common/oauth2/v2.0/authorize")
+        );
         assert!(ms_url.contains("client_id=ms-id"));
 
-        let gl = OAuth::gitlab("https://git.corp.local/", "gl-id", "gl-sec", "https://app.test/cb");
+        let gl = OAuth::gitlab(
+            "https://git.corp.local/",
+            "gl-id",
+            "gl-sec",
+            "https://app.test/cb",
+        );
         let gl_url = gl.redirect_url("st2");
         assert!(gl_url.starts_with("https://git.corp.local/oauth/authorize"));
         assert!(gl_url.contains("read_user"));
@@ -1053,8 +1238,12 @@ mod tests {
             .redirect_url("st4")
             .starts_with("https://auth.example.com/realms/main/protocol/openid-connect/auth?"));
 
-        let bad_doc = serde_json::json!({ "authorization_endpoint": "https://auth.example.com/auth" });
-        assert!(OAuth::from_oidc_discovery_doc(&bad_doc, "kc-id", "kc-sec", "https://app.test/cb").is_err());
+        let bad_doc =
+            serde_json::json!({ "authorization_endpoint": "https://auth.example.com/auth" });
+        assert!(
+            OAuth::from_oidc_discovery_doc(&bad_doc, "kc-id", "kc-sec", "https://app.test/cb")
+                .is_err()
+        );
     }
 
     #[test]
@@ -1085,5 +1274,31 @@ mod tests {
             extract_profile_id(&serde_json::json!({"sub": "google-sub-1"})).unwrap(),
             "google-sub-1"
         );
+    }
+
+    #[test]
+    fn test_oauth_try_new_and_try_custom() {
+        let oauth = OAuth::try_new(
+            SocialProvider::Google,
+            "cid",
+            "csec",
+            "https://app.test/callback",
+            vec!["openid".to_string()],
+        )
+        .unwrap();
+        assert!(oauth.redirect_url("st").contains("client_id=cid"));
+
+        let custom = OAuth::try_custom(
+            "cid",
+            "csec",
+            "https://app.test/callback",
+            "https://idp.test/auth",
+            "https://idp.test/token",
+            "https://idp.test/userinfo",
+        )
+        .unwrap();
+        assert!(custom
+            .redirect_url("st")
+            .starts_with("https://idp.test/auth?"));
     }
 }

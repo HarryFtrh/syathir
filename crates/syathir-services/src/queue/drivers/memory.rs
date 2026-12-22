@@ -167,7 +167,8 @@ impl MemoryQueue {
                             envelope.metadata.attempts,
                             envelope.job.base_backoff_ms(),
                         );
-                        envelope.metadata.available_at_ms = current_timestamp_ms().saturating_add(delay_ms);
+                        envelope.metadata.available_at_ms =
+                            current_timestamp_ms().saturating_add(delay_ms);
 
                         tracing::warn!(
                             job_id = %envelope.metadata.job_id,
@@ -452,7 +453,10 @@ impl Queue for MemoryQueue {
 
     async fn retry_failed(&self, job_id: &str) -> Result<bool> {
         let mut dlq = self.dlq.lock().await;
-        if let Some(idx) = dlq.iter().position(|f| f.failed_job.metadata.job_id == job_id) {
+        if let Some(idx) = dlq
+            .iter()
+            .position(|f| f.failed_job.metadata.job_id == job_id)
+        {
             let Some(item) = dlq.remove(idx) else {
                 return Ok(false);
             };

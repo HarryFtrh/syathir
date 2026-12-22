@@ -52,10 +52,16 @@ async fn orm_record_save_blocks_cross_tenant_pk_takeover() {
         tenant_id: 2,
         title: "Hijacked By Tenant 2".into(),
     };
-    let err = hijack.save(&t2).await.expect_err("cross-tenant PK save must fail");
+    let err = hijack
+        .save(&t2)
+        .await
+        .expect_err("cross-tenant PK save must fail");
     assert!(matches!(err, syathir::SyathirError::Forbidden));
 
-    let still_t1 = ScopedDoc::find(&t1, 1).await.unwrap().expect("row must still belong to tenant 1");
+    let still_t1 = ScopedDoc::find(&t1, 1)
+        .await
+        .unwrap()
+        .expect("row must still belong to tenant 1");
     assert_eq!(still_t1.tenant_id, 1);
     assert_eq!(still_t1.title, "Tenant 1 Secret");
 }
@@ -84,9 +90,15 @@ async fn orm_record_update_blocks_cross_tenant_scope_mutation() {
         title: "Moved".into(),
     };
     let res = mutated.update(&t1).await;
-    assert!(res.is_err(), "updating scope column to another tenant must be rejected");
+    assert!(
+        res.is_err(),
+        "updating scope column to another tenant must be rejected"
+    );
 
-    let after = ScopedDoc::find(&t1, 10).await.unwrap().expect("row stays in tenant 1");
+    let after = ScopedDoc::find(&t1, 10)
+        .await
+        .unwrap()
+        .expect("row stays in tenant 1");
     assert_eq!(after.tenant_id, 1);
     assert_eq!(after.title, "Original");
 }
@@ -203,7 +215,9 @@ async fn ws_hub_concurrent_disconnect_and_broadcast_no_deadlock() {
         let h = hub.clone();
         handles.push(tokio::spawn(async move {
             for _ in 0..200 {
-                let _ = h.broadcast_local("room-1", WsMessage::Text("ping".into())).await;
+                let _ = h
+                    .broadcast_local("room-1", WsMessage::Text("ping".into()))
+                    .await;
             }
         }));
     }
@@ -231,8 +245,14 @@ async fn sse_replay_buffer_handles_high_cardinality_channels_bounded() {
 #[tokio::test]
 async fn storage_encrypted_disk_rejects_presigned_urls() {
     let disk = EncryptedDisk::new(MemoryDisk::default(), [7u8; 32]);
-    assert!(disk.temporary_url("secret.pdf", Duration::from_secs(60)).await.is_err());
-    assert!(disk.temporary_upload_url("secret.pdf", Duration::from_secs(60)).await.is_err());
+    assert!(disk
+        .temporary_url("secret.pdf", Duration::from_secs(60))
+        .await
+        .is_err());
+    assert!(disk
+        .temporary_upload_url("secret.pdf", Duration::from_secs(60))
+        .await
+        .is_err());
 }
 
 #[tokio::test]
@@ -244,7 +264,8 @@ async fn workflow_failed_status_short_circuits_without_replaying() {
     let first: syathir::Result<WorkflowOutcome<String>> = runner
         .run("wf-fail-once", "order_flow", move |ctx| async move {
             r1.fetch_add(1, Ordering::SeqCst);
-            ctx.step("charge", || async { Ok("charged".to_string()) }).await?;
+            ctx.step("charge", || async { Ok("charged".to_string()) })
+                .await?;
             Err(syathir::SyathirError::Internal("downstream failed".into()))
         })
         .await;
@@ -273,7 +294,11 @@ async fn boot_accepts_feature_driver_memory() {
     cfg.database.url = None;
     let app = App::boot_with_config(cfg).await;
     std::env::remove_var("FEATURE_DRIVER");
-    assert!(app.is_ok(), "FEATURE_DRIVER=memory must boot cleanly: {:?}", app.err());
+    assert!(
+        app.is_ok(),
+        "FEATURE_DRIVER=memory must boot cleanly: {:?}",
+        app.err()
+    );
 }
 
 #[derive(OpenApiSchema)]
@@ -290,7 +315,10 @@ struct SampleDto {
 fn openapi_schema_emits_nullable_and_standard_formats() {
     let schema = SampleDto::json_schema();
     assert_eq!(schema["properties"]["id"]["format"], "uuid");
-    assert_eq!(schema["properties"]["note"]["nullable"], true);
+    assert_eq!(
+        schema["properties"]["note"]["type"],
+        serde_json::json!(["string", "null"])
+    );
     assert_eq!(schema["properties"]["created_at"]["format"], "date-time");
     assert_eq!(schema["properties"]["due_date"]["format"], "date");
     assert_eq!(schema["properties"]["amount"]["type"], "string");
@@ -420,7 +448,10 @@ async fn http_default_fallback_returns_problem_json_without_html() {
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    assert!(ct.contains("application/problem+json"), "unexpected content-type: {ct}");
+    assert!(
+        ct.contains("application/problem+json"),
+        "unexpected content-type: {ct}"
+    );
     let bytes = syathir::http::axum::body::to_bytes(resp.into_body(), 1024 * 64)
         .await
         .unwrap();
@@ -470,7 +501,10 @@ async fn workflow_database_store_save_preserves_concurrently_delivered_signals()
     store.save(&stale).await.unwrap();
 
     let loaded = store.load("wf-sig-merge").await.unwrap().unwrap();
-    assert_eq!(loaded.signals.get("mgr_ok"), Some(&json!({ "approved": true })));
+    assert_eq!(
+        loaded.signals.get("mgr_ok"),
+        Some(&json!({ "approved": true }))
+    );
 }
 
 #[tokio::test]
@@ -599,10 +633,14 @@ async fn auth_change_password_revokes_existing_bearer_sessions() {
 
 #[tokio::test]
 async fn http_csrf_rejects_cross_origin_even_with_matching_cookie_and_header() {
-    use syathir::http::csrf_middleware;
+    use syathir::http::{csrf_middleware, CsrfProtection};
+
+    let csrf = CsrfProtection::new();
+    let signed_token = csrf.generate_token();
 
     let router = App::new()
         .post("/mutate", || async { "ok" })
+        .layer(syathir::http::Extension(csrf))
         .layer(syathir::http::axum::middleware::from_fn(csrf_middleware))
         .into_router();
 
@@ -614,8 +652,8 @@ async fn http_csrf_rejects_cross_origin_even_with_matching_cookie_and_header() {
                 .uri("/mutate")
                 .header("host", "app.example.com")
                 .header("origin", "https://evil.example.com")
-                .header("cookie", "_syathir_csrf=tok123")
-                .header("x-csrf-token", "tok123")
+                .header("cookie", format!("_syathir_csrf={signed_token}"))
+                .header("x-csrf-token", &signed_token)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -623,7 +661,8 @@ async fn http_csrf_rejects_cross_origin_even_with_matching_cookie_and_header() {
         .unwrap();
     assert_eq!(evil_resp.status(), StatusCode::FORBIDDEN);
 
-    let same_origin_resp = router
+    let forged_resp = router
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -632,6 +671,22 @@ async fn http_csrf_rejects_cross_origin_even_with_matching_cookie_and_header() {
                 .header("origin", "https://app.example.com")
                 .header("cookie", "_syathir_csrf=tok123")
                 .header("x-csrf-token", "tok123")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(forged_resp.status(), StatusCode::FORBIDDEN);
+
+    let same_origin_resp = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mutate")
+                .header("host", "app.example.com")
+                .header("origin", "https://app.example.com")
+                .header("cookie", format!("_syathir_csrf={signed_token}"))
+                .header("x-csrf-token", &signed_token)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -678,7 +733,10 @@ async fn services_database_limiter_and_search_fail_closed_and_outbox_lease() {
     let outbox = DatabaseOutbox::from_db(&db);
     outbox.ensure_table().await.unwrap();
     let tx = db.begin().await.unwrap();
-    outbox.record_in_tx(&tx, "invoice.paid", &json!({ "id": 99 })).await.unwrap();
+    outbox
+        .record_in_tx(&tx, "invoice.paid", &json!({ "id": 99 }))
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
 
     let first = outbox
@@ -689,7 +747,10 @@ async fn services_database_limiter_and_search_fail_closed_and_outbox_lease() {
         .unwrap();
     assert_eq!(first.retried, 1);
 
-    let immediate_second = outbox.poll_and_dispatch(10, |_m| async { Ok(()) }).await.unwrap();
+    let immediate_second = outbox
+        .poll_and_dispatch(10, |_m| async { Ok(()) })
+        .await
+        .unwrap();
     assert_eq!(
         immediate_second.dispatched, 0,
         "backoff/lease must prevent immediate duplicate dispatch"
@@ -748,12 +809,28 @@ async fn orm_db_rule_scoped_enforces_tenant_isolation_and_fails_closed() {
     .unwrap();
 
     // Unscoped Db must fail closed with Forbidden when scope_cols are required.
-    assert!(DbRule::exists_scoped(&db, "items", "sku", "SKU-A", &["tenant_id"]).await.is_err());
+    assert!(
+        DbRule::exists_scoped(&db, "items", "sku", "SKU-A", &["tenant_id"])
+            .await
+            .is_err()
+    );
 
     let t10 = db.scoped(&[("tenant_id", "10")]).unwrap();
-    assert!(DbRule::exists_scoped(&t10, "items", "sku", "SKU-A", &["tenant_id"]).await.unwrap());
-    assert!(!DbRule::exists_scoped(&t10, "items", "sku", "SKU-B", &["tenant_id"]).await.unwrap());
-    assert!(DbRule::unique_scoped(&t10, "items", "sku", "SKU-B", &["tenant_id"]).await.unwrap());
+    assert!(
+        DbRule::exists_scoped(&t10, "items", "sku", "SKU-A", &["tenant_id"])
+            .await
+            .unwrap()
+    );
+    assert!(
+        !DbRule::exists_scoped(&t10, "items", "sku", "SKU-B", &["tenant_id"])
+            .await
+            .unwrap()
+    );
+    assert!(
+        DbRule::unique_scoped(&t10, "items", "sku", "SKU-B", &["tenant_id"])
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]
@@ -767,16 +844,22 @@ async fn workflow_signal_reload_and_duration_max_no_overflow() {
 
     // Duration::MAX must saturate to i64::MAX rather than wrap negative (which would immediately time out).
     let out: WorkflowOutcome<String> = runner
-        .run("wf-timeout-max", "approval_flow", |ctx: WorkflowContext| async move {
-            match ctx
-                .wait_for_signal_with_timeout::<String>("approve", Duration::MAX)
-                .await?
-            {
-                SignalWaitResult::Received(v) => Ok(WorkflowOutcome::Completed(v)),
-                SignalWaitResult::Pending => Ok(ctx.suspended("approve").await),
-                SignalWaitResult::TimedOut => panic!("Duration::MAX must not immediately time out"),
-            }
-        })
+        .run(
+            "wf-timeout-max",
+            "approval_flow",
+            |ctx: WorkflowContext| async move {
+                match ctx
+                    .wait_for_signal_with_timeout::<String>("approve", Duration::MAX)
+                    .await?
+                {
+                    SignalWaitResult::Received(v) => Ok(WorkflowOutcome::Completed(v)),
+                    SignalWaitResult::Pending => Ok(ctx.suspended("approve").await),
+                    SignalWaitResult::TimedOut => {
+                        panic!("Duration::MAX must not immediately time out")
+                    }
+                }
+            },
+        )
         .await
         .unwrap();
     assert!(matches!(out, WorkflowOutcome::Suspended { .. }));
@@ -787,16 +870,20 @@ async fn workflow_signal_reload_and_duration_max_no_overflow() {
         .await
         .unwrap();
     let resumed: WorkflowOutcome<String> = runner
-        .run("wf-timeout-max", "approval_flow", |ctx: WorkflowContext| async move {
-            match ctx
-                .wait_for_signal_with_timeout::<String>("approve", Duration::MAX)
-                .await?
-            {
-                SignalWaitResult::Received(v) => Ok(WorkflowOutcome::Completed(v)),
-                SignalWaitResult::Pending => Ok(ctx.suspended("approve").await),
-                SignalWaitResult::TimedOut => panic!("should receive signal, not time out"),
-            }
-        })
+        .run(
+            "wf-timeout-max",
+            "approval_flow",
+            |ctx: WorkflowContext| async move {
+                match ctx
+                    .wait_for_signal_with_timeout::<String>("approve", Duration::MAX)
+                    .await?
+                {
+                    SignalWaitResult::Received(v) => Ok(WorkflowOutcome::Completed(v)),
+                    SignalWaitResult::Pending => Ok(ctx.suspended("approve").await),
+                    SignalWaitResult::TimedOut => panic!("should receive signal, not time out"),
+                }
+            },
+        )
         .await
         .unwrap();
     assert!(matches!(resumed, WorkflowOutcome::Completed(ref s) if s == "approved"));

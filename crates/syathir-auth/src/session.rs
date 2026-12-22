@@ -26,6 +26,8 @@ pub fn build_session_cookie_with_config(
     if secure
         || syathir_core::is_production_like()
         || config.cookie_same_site.eq_ignore_ascii_case("none")
+        || config.cookie_name.starts_with("__Host-")
+        || config.cookie_name.starts_with("__Secure-")
     {
         parts.push("Secure".to_string());
     }
@@ -47,8 +49,7 @@ pub fn build_clear_session_cookie_with_config(config: &syathir_core::config::Aut
     }
 
     let env = syathir_core::env_or("APP_ENV", "local").to_ascii_lowercase();
-    let is_prod_like =
-        syathir_core::is_production() || matches!(env.as_str(), "staging" | "stage");
+    let is_prod_like = syathir_core::is_production() || matches!(env.as_str(), "staging" | "stage");
     if is_prod_like
         || config.cookie_same_site.eq_ignore_ascii_case("none")
         || config.cookie_name.starts_with("__Host-")
@@ -61,12 +62,12 @@ pub fn build_clear_session_cookie_with_config(config: &syathir_core::config::Aut
 }
 
 pub fn build_session_cookie(token: &str, max_age_secs: Option<u64>, secure: bool) -> String {
-    let config = syathir_core::config::AuthConfig::default();
+    let config = syathir_core::config::AuthConfig::from_env();
     build_session_cookie_with_config(&config, token, max_age_secs, secure)
 }
 
 pub fn build_clear_session_cookie() -> String {
-    let config = syathir_core::config::AuthConfig::default();
+    let config = syathir_core::config::AuthConfig::from_env();
     build_clear_session_cookie_with_config(&config)
 }
 
@@ -92,6 +93,8 @@ pub fn build_session_hint_cookie_with_config(
     if secure
         || syathir_core::is_production_like()
         || config.cookie_same_site.eq_ignore_ascii_case("none")
+        || cookie_name.starts_with("__Host-")
+        || cookie_name.starts_with("__Secure-")
     {
         parts.push("Secure".to_string());
     }
@@ -112,8 +115,7 @@ pub fn build_clear_session_hint_cookie_with_config(
         parts.push(format!("Domain={domain}"));
     }
     let env = syathir_core::env_or("APP_ENV", "local").to_ascii_lowercase();
-    let is_prod_like =
-        syathir_core::is_production() || matches!(env.as_str(), "staging" | "stage");
+    let is_prod_like = syathir_core::is_production() || matches!(env.as_str(), "staging" | "stage");
     if is_prod_like
         || config.cookie_same_site.eq_ignore_ascii_case("none")
         || cookie_name.starts_with("__Host-")
@@ -130,7 +132,7 @@ pub fn build_session_hint_cookie(
     secure: bool,
 ) -> String {
     build_session_hint_cookie_with_config(
-        &syathir_core::config::AuthConfig::default(),
+        &syathir_core::config::AuthConfig::from_env(),
         cookie_name,
         max_age_secs,
         secure,
@@ -139,7 +141,7 @@ pub fn build_session_hint_cookie(
 
 pub fn build_clear_session_hint_cookie(cookie_name: &str) -> String {
     build_clear_session_hint_cookie_with_config(
-        &syathir_core::config::AuthConfig::default(),
+        &syathir_core::config::AuthConfig::from_env(),
         cookie_name,
     )
 }
@@ -165,7 +167,7 @@ pub fn extract_session_token_with_name(headers: &HeaderMap, cookie_name: &str) -
 }
 
 pub fn extract_session_token(headers: &HeaderMap) -> Option<String> {
-    let cookie_name = syathir_core::config::AuthConfig::default().cookie_name;
+    let cookie_name = syathir_core::config::AuthConfig::from_env().cookie_name;
     extract_session_token_with_name(headers, &cookie_name)
 }
 
@@ -176,6 +178,11 @@ mod tests {
 
     #[test]
     fn cookie_generation_and_clearing() {
+        let _lock = crate::test_env::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _g_cookie = crate::test_env::EnvGuard::remove("AUTH_COOKIE_NAME");
+        let _g_env = crate::test_env::EnvGuard::set("APP_ENV", "local");
         let cookie = build_session_cookie("tok123", Some(86400), false);
         assert!(cookie.contains("_syathir_session=tok123"));
         assert!(cookie.contains("HttpOnly"));
@@ -188,12 +195,19 @@ mod tests {
 
         let clear = build_clear_session_cookie();
         assert!(clear.contains("Max-Age=0"));
-        assert!(!clear.contains("=;;"), "clear cookie must not contain double semicolon: {clear}");
+        assert!(
+            !clear.contains("=;;"),
+            "clear cookie must not contain double semicolon: {clear}"
+        );
         assert!(clear.starts_with("_syathir_session=; Path=/"));
     }
 
     #[test]
     fn cookie_extraction() {
+        let _lock = crate::test_env::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _g_cookie = crate::test_env::EnvGuard::remove("AUTH_COOKIE_NAME");
         let mut headers = HeaderMap::new();
         headers.insert(
             axum::http::header::COOKIE,
@@ -203,6 +217,38 @@ mod tests {
         assert_eq!(
             extract_session_token(&headers).as_deref(),
             Some("token_abc")
+        );
+    }
+
+    #[test]
+    fn cookie_helpers_honor_auth_cookie_name_env() {
+        let _lock = crate::test_env::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _g_cookie = crate::test_env::EnvGuard::set("AUTH_COOKIE_NAME", "env_test_sess");
+        let _g_path = crate::test_env::EnvGuard::set("AUTH_COOKIE_PATH", "/api");
+        let _g_env = crate::test_env::EnvGuard::set("APP_ENV", "local");
+
+        let cookie = build_session_cookie("tok9", Some(60), false);
+        assert!(cookie.starts_with("env_test_sess=tok9; Path=/api"));
+
+        let clear = build_clear_session_cookie();
+        assert!(clear.starts_with("env_test_sess=; Path=/api"));
+
+        let hint = build_session_hint_cookie("env_hint", Some(60), false);
+        assert!(hint.starts_with("env_hint=1; Path=/api"));
+
+        let clear_hint = build_clear_session_hint_cookie("env_hint");
+        assert!(clear_hint.starts_with("env_hint=; Path=/api"));
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::COOKIE,
+            HeaderValue::from_static("env_test_sess=from_env_tok"),
+        );
+        assert_eq!(
+            extract_session_token(&headers).as_deref(),
+            Some("from_env_tok")
         );
     }
 

@@ -1,12 +1,11 @@
-pub use syathir_core::contract::{self, Contract, ContractRejection, DomainEvent, ServiceContract};
+pub use crate::contract::{self, Contract, ContractRejection, DomainEvent, ServiceContract};
 
-use std::sync::Arc;
-use axum::{Extension, Router};
-use syathir_core::{Result, SyathirError};
 use crate::App;
+use axum::{Extension, Router};
+use std::sync::Arc;
+use syathir_core::{Result, SyathirError};
 
 pub trait AppContracts {
-
     fn bind_contract<T: ?Sized + Send + Sync + 'static>(self, contract: Arc<T>) -> Self;
 
     fn provide_contract<T: ?Sized + Send + Sync + 'static>(
@@ -65,7 +64,6 @@ macro_rules! define_module {
 }
 
 pub trait Module: Send + Sync {
-
     fn name(&self) -> &'static str;
 
     fn prefix(&self) -> &'static str {
@@ -192,8 +190,27 @@ fn mount_module_router(app: &mut App, module: &dyn Module) {
     }
 }
 
+/// Collected migration directories declared by mounted [`Module`]s.
+#[derive(Clone, Debug, Default)]
+pub struct ModuleMigrations(pub Vec<std::path::PathBuf>);
+
+fn record_module_migrations(app: &mut App, module: &dyn Module) {
+    if let Some(dir) = module.migrations() {
+        let mut dirs = app
+            .services()
+            .get::<ModuleMigrations>()
+            .map(|m| m.0.clone())
+            .unwrap_or_default();
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+        app.services().set(ModuleMigrations(dirs));
+    }
+}
+
 pub fn try_mount(mut app: App, module: &dyn Module) -> syathir_core::Result<App> {
     module.try_register(&mut app)?;
+    record_module_migrations(&mut app, module);
     mount_module_router(&mut app, module);
     module.try_boot(&app)?;
     Ok(app)
@@ -205,6 +222,7 @@ pub fn try_mount_all(mut app: App, modules: &[&dyn Module]) -> syathir_core::Res
 
     for m in &ordered {
         m.try_register(&mut app)?;
+        record_module_migrations(&mut app, *m);
         mount_module_router(&mut app, *m);
     }
 
@@ -216,15 +234,12 @@ pub fn try_mount_all(mut app: App, modules: &[&dyn Module]) -> syathir_core::Res
 }
 
 pub fn mount(app: App, module: &dyn Module) -> App {
-    try_mount(app, module).unwrap_or_else(|e| {
-        panic!("Failed to mount module '{}': {e}", module.name())
-    })
+    try_mount(app, module)
+        .unwrap_or_else(|e| panic!("Failed to mount module '{}': {e}", module.name()))
 }
 
 pub fn mount_all(app: App, modules: &[&dyn Module]) -> App {
-    try_mount_all(app, modules).unwrap_or_else(|e| {
-        panic!("Failed to mount modules: {e}")
-    })
+    try_mount_all(app, modules).unwrap_or_else(|e| panic!("Failed to mount modules: {e}"))
 }
 
 pub trait AppModules: Sized {
@@ -255,11 +270,11 @@ impl AppModules for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Json, Router};
     use axum::response::IntoResponse;
     use axum::routing::get;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-    use crate::{Json, Router};
 
     struct Demo;
 
@@ -431,31 +446,39 @@ mod tests {
 
     #[tokio::test]
     async fn test_two_phase_mounting_allows_forward_contract_resolution_in_boot() {
-
         let _app = App::with_config(Default::default())
             .modules(&[&BootConsumerModule, &InventoryModule { stock: 77 }]);
     }
 
     struct DepA;
     impl Module for DepA {
-        fn name(&self) -> &'static str { "dep_a" }
+        fn name(&self) -> &'static str {
+            "dep_a"
+        }
     }
 
     struct DepB;
     impl Module for DepB {
-        fn name(&self) -> &'static str { "dep_b" }
-        fn dependencies(&self) -> Vec<&'static str> { vec!["dep_a"] }
+        fn name(&self) -> &'static str {
+            "dep_b"
+        }
+        fn dependencies(&self) -> Vec<&'static str> {
+            vec!["dep_a"]
+        }
     }
 
     struct DepC;
     impl Module for DepC {
-        fn name(&self) -> &'static str { "dep_c" }
-        fn dependencies(&self) -> Vec<&'static str> { vec!["dep_b"] }
+        fn name(&self) -> &'static str {
+            "dep_c"
+        }
+        fn dependencies(&self) -> Vec<&'static str> {
+            vec!["dep_b"]
+        }
     }
 
     #[test]
     fn test_module_dependency_validation_and_ordering() {
-
         let modules: Vec<&dyn Module> = vec![&DepC, &DepA, &DepB];
         let ordered = order_modules_by_dependencies(&modules).expect("Topological sort succeeds");
         let names: Vec<&'static str> = ordered.iter().map(|m| m.name()).collect();
@@ -463,6 +486,8 @@ mod tests {
 
         let missing_dep_modules: Vec<&dyn Module> = vec![&DepB];
         let err = validate_dependencies(&missing_dep_modules).unwrap_err();
-        assert!(err.to_string().contains("requires missing dependency module 'dep_a'"));
+        assert!(err
+            .to_string()
+            .contains("requires missing dependency module 'dep_a'"));
     }
 }

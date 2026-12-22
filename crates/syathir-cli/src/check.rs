@@ -1,7 +1,9 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
 use anyhow::{bail, Result};
+use syn::visit::{self, Visit};
 
 use super::schema::check_schema;
 use super::schema::ir::Schema;
@@ -63,7 +65,10 @@ impl Default for CheckConfig {
 impl CheckConfig {
     pub fn load(app_root: &Path) -> Self {
         let mut cfg = Self::default();
-        let candidates = [app_root.join("syathir.check.toml"), app_root.join("syathir.toml")];
+        let candidates = [
+            app_root.join("syathir.check.toml"),
+            app_root.join("syathir.toml"),
+        ];
         for path in candidates {
             let Ok(raw) = fs::read_to_string(&path) else {
                 continue;
@@ -93,7 +98,9 @@ impl CheckConfig {
                 let unquoted = val.trim_matches('"').trim_matches('\'');
                 match key {
                     "modules_dir" if !unquoted.is_empty() => cfg.modules_dir = unquoted.to_string(),
-                    "migrations_dir" if !unquoted.is_empty() => cfg.migrations_dir = unquoted.to_string(),
+                    "migrations_dir" if !unquoted.is_empty() => {
+                        cfg.migrations_dir = unquoted.to_string()
+                    }
                     "tests_dir" if !unquoted.is_empty() => cfg.tests_dir = unquoted.to_string(),
                     "require_tests" => cfg.require_tests = unquoted.eq_ignore_ascii_case("true"),
                     "require_docker" => cfg.require_docker = unquoted.eq_ignore_ascii_case("true"),
@@ -245,165 +252,587 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     collect_rs_files_excluding(dir, None, out);
 }
 
-fn is_ident_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
+const ALLOWED_PUBLIC_SUBMODS: &[&str] = &[
+    "api",
+    "contract",
+    "contracts",
+    "events",
+    "dto",
+    "dtos",
+    "tests",
+];
+
+const KNOWN_PRIVATE_SUBMODS: &[&str] = &[
+    "model",
+    "models",
+    "handlers",
+    "handler",
+    "controllers",
+    "controller",
+    "requests",
+    "request",
+    "domain",
+    "routes",
+    "route",
+    "repositories",
+    "repository",
+    "repo",
+    "services",
+    "service",
+    "resources",
+    "resource",
+    "internal",
+    "internals",
+    "db",
+    "store",
+];
+
+#[derive(Debug, Clone)]
+struct ResolvedUse {
+    segments: Vec<String>,
+    local_name: Option<String>,
 }
 
-fn strip_line_comments(content: &str) -> String {
-    content
-        .lines()
-        .map(|line| line.split("//").next().unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join("\n")
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AliasTarget {
+    ModulesRoot,
+    Module { target_mod: String },
 }
 
-fn extract_braced_content(s: &str) -> Option<(&str, &str)> {
-    if !s.starts_with('{') {
-        return None;
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ResolvedTarget {
+    ModulesRoot,
+    CrossModule { target: String, sub: Vec<String> },
+}
+
+fn flatten_use_tree(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mut Vec<ResolvedUse>) {
+    match tree {
+        syn::UseTree::Path(p) => {
+            prefix.push(p.ident.to_string());
+            flatten_use_tree(&p.tree, prefix, out);
+            prefix.pop();
+        }
+        syn::UseTree::Name(n) => {
+            let ident = n.ident.to_string();
+            if ident == "self" {
+                let local_name = prefix.last().cloned();
+                out.push(ResolvedUse {
+                    segments: prefix.clone(),
+                    local_name,
+                });
+            } else {
+                let mut segments = prefix.clone();
+                segments.push(ident.clone());
+                out.push(ResolvedUse {
+                    segments,
+                    local_name: Some(ident),
+                });
+            }
+        }
+        syn::UseTree::Rename(r) => {
+            let ident = r.ident.to_string();
+            let rename = r.rename.to_string();
+            let local_name = (rename != "_").then_some(rename);
+            if ident == "self" {
+                out.push(ResolvedUse {
+                    segments: prefix.clone(),
+                    local_name,
+                });
+            } else {
+                let mut segments = prefix.clone();
+                segments.push(ident);
+                out.push(ResolvedUse {
+                    segments,
+                    local_name,
+                });
+            }
+        }
+        syn::UseTree::Glob(_) => {
+            let mut segments = prefix.clone();
+            segments.push("*".to_string());
+            out.push(ResolvedUse {
+                segments,
+                local_name: None,
+            });
+        }
+        syn::UseTree::Group(g) => {
+            for item in &g.items {
+                flatten_use_tree(item, prefix, out);
+            }
+        }
     }
-    let mut depth = 0usize;
-    for (i, ch) in s.char_indices() {
-        match ch {
-            '{' => depth += 1,
-            '}' => {
+}
+
+fn format_public_visibility(vis: &syn::Visibility) -> Option<String> {
+    match vis {
+        syn::Visibility::Public(_) => Some("pub".to_string()),
+        syn::Visibility::Restricted(r) => {
+            if r.path.is_ident("self") {
+                None
+            } else if r.path.is_ident("crate") {
+                Some("pub(crate)".to_string())
+            } else if r.path.is_ident("super") {
+                Some("pub(super)".to_string())
+            } else {
+                let path_str = r
+                    .path
+                    .segments
+                    .iter()
+                    .map(|s| s.ident.to_string())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                Some(format!("pub(in {path_str})"))
+            }
+        }
+        syn::Visibility::Inherited => None,
+    }
+}
+
+fn path_escapes_module(attr_path: &str, base_depth: isize) -> bool {
+    let normalized = attr_path.replace('\\', "/");
+    if normalized.starts_with('/') || (normalized.len() >= 2 && normalized.as_bytes()[1] == b':') {
+        return true;
+    }
+    let mut depth = base_depth;
+    for seg in normalized.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
                 depth -= 1;
-                if depth == 0 {
-                    return Some((&s[1..i], &s[i + 1..]));
+                if depth < 0 {
+                    return true;
                 }
             }
-            _ => {}
+            _ => depth += 1,
         }
     }
-    None
+    false
 }
 
-fn split_top_level_commas(s: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut depth = 0usize;
-    let mut start = 0usize;
-    for (i, ch) in s.char_indices() {
-        match ch {
-            '{' => depth += 1,
-            '}' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                parts.push(&s[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(&s[start..]);
-    parts
-}
-
-fn extract_sym_token(s: &str) -> String {
-    s.trim_start()
-        .chars()
-        .take_while(|c| is_ident_char(*c) || *c == ':' || *c == '*')
-        .collect()
-}
-
-fn push_target_refs(target: &str, tail: &str, out: &mut Vec<(String, String)>) {
-    let tail_trimmed = tail.trim_start();
-    if let Some(after_colons) = tail_trimmed.strip_prefix("::") {
-        let after_colons = after_colons.trim_start();
-        if let Some((inside, _)) = extract_braced_content(after_colons) {
-            for item in split_top_level_commas(inside) {
-                let item = item.trim();
-                if item.is_empty() {
-                    continue;
-                }
-                let sym = extract_sym_token(item);
-                out.push((target.to_string(), sym));
-            }
-        } else {
-            let sym = extract_sym_token(after_colons);
-            out.push((target.to_string(), sym));
-        }
+fn file_mod_depth(file: &Path, mod_root: &Path) -> usize {
+    let rel = file
+        .strip_prefix(mod_root)
+        .unwrap_or_else(|_| Path::new("mod.rs"));
+    let components = rel.components().count().max(1);
+    let is_mod_rs = file.file_name().and_then(|n| n.to_str()) == Some("mod.rs");
+    if is_mod_rs {
+        components
     } else {
-        out.push((target.to_string(), String::new()));
+        components + 1
     }
 }
 
-fn scan_prefix_refs(
-    src: &str,
-    prefix: &str,
-    self_mod: &str,
-    known_modules: Option<&std::collections::BTreeSet<String>>,
-    refs: &mut Vec<(String, String)>,
+fn modules_dir_segments(modules_dir: &str) -> Vec<String> {
+    let normalized = modules_dir
+        .trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_end_matches('/')
+        .to_string();
+    let rel = normalized.strip_prefix("src/").unwrap_or(&normalized);
+    let segs: Vec<String> = rel
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    if segs.is_empty() {
+        vec!["modules".to_string()]
+    } else {
+        segs
+    }
+}
+
+fn check_mod_rs_visibility(
+    syntax: &syn::File,
+    mod_name: &str,
+    modules_prefix: &[String],
+    report: &mut DiagnosticReport,
+    boundary_violations: &mut usize,
 ) {
-    let mut offset = 0;
-    while let Some(rel_idx) = src[offset..].find(prefix) {
-        let abs_idx = offset + rel_idx;
-        let prev_is_ident = src[..abs_idx]
-            .chars()
-            .next_back()
-            .map(is_ident_char)
-            .unwrap_or(false);
-        let after_start = abs_idx + prefix.len();
-        offset = after_start;
-        if prev_is_ident {
-            continue;
-        }
-        let after = src[after_start..].trim_start();
-        if let Some((inside, _)) = extract_braced_content(after) {
-            for item in split_top_level_commas(inside) {
-                let item = item.trim();
-                let target: String = item.chars().take_while(|c| is_ident_char(*c)).collect();
-                if target.is_empty() || target == self_mod {
-                    continue;
+    let mut declared_private_mods = BTreeSet::new();
+    for item in &syntax.items {
+        if let syn::Item::Mod(item_mod) = item {
+            let name = item_mod.ident.to_string();
+            if !ALLOWED_PUBLIC_SUBMODS.contains(&name.as_str()) {
+                declared_private_mods.insert(name.clone());
+                if let Some(vis_str) = format_public_visibility(&item_mod.vis) {
+                    report.warnings.push(format!(
+                        "Module `{mod_name}` exposes `{vis_str} mod {name};` publicly — keep internals private and re-export only through `pub mod api;`"
+                    ));
                 }
-                if let Some(known) = known_modules {
-                    if !known.contains(&target) {
-                        continue;
-                    }
-                }
-                push_target_refs(&target, &item[target.len()..], refs);
             }
-        } else {
-            let target: String = after.chars().take_while(|c| is_ident_char(*c)).collect();
-            if target.is_empty() || target == self_mod {
+        }
+    }
+
+    for item in &syntax.items {
+        if let syn::Item::Use(item_use) = item {
+            if item_use.leading_colon.is_some() {
                 continue;
             }
-            if let Some(known) = known_modules {
-                if !known.contains(&target) {
-                    continue;
+            let Some(vis_str) = format_public_visibility(&item_use.vis) else {
+                continue;
+            };
+            let mut resolved = Vec::new();
+            let mut prefix = Vec::new();
+            flatten_use_tree(&item_use.tree, &mut prefix, &mut resolved);
+            for ru in resolved {
+                let leaks_private = match ru.segments.as_slice() {
+                    [first, sub, ..] if first == "self" => {
+                        !ALLOWED_PUBLIC_SUBMODS.contains(&sub.as_str())
+                    }
+                    segs if segs.len() >= 1 + modules_prefix.len() + 2
+                        && segs[0] == "crate"
+                        && segs[1..1 + modules_prefix.len()] == *modules_prefix
+                        && segs[1 + modules_prefix.len()] == mod_name =>
+                    {
+                        let sub = &segs[1 + modules_prefix.len() + 1];
+                        !ALLOWED_PUBLIC_SUBMODS.contains(&sub.as_str())
+                    }
+                    [first, ..] if first != "crate" && first != "super" && first != "self" => {
+                        !ALLOWED_PUBLIC_SUBMODS.contains(&first.as_str())
+                            && (declared_private_mods.contains(first)
+                                || KNOWN_PRIVATE_SUBMODS.contains(&first.as_str()))
+                    }
+                    _ => false,
+                };
+                if leaks_private {
+                    *boundary_violations += 1;
+                    let use_path = ru.segments.join("::");
+                    report.errors.push(format!(
+                        "Module `{mod_name}` re-exports private internals via `{vis_str} use {use_path};` in `mod.rs` — re-export only through `pub mod api;`"
+                    ));
                 }
             }
-            push_target_refs(&target, &after[target.len()..], refs);
         }
     }
 }
 
-fn scan_cross_module_refs(
-    content: &str,
-    self_mod: &str,
-    known_modules: &std::collections::BTreeSet<String>,
-) -> Vec<(String, String)> {
-    let stripped = strip_line_comments(content);
-    let mut refs = Vec::new();
-    scan_prefix_refs(&stripped, "crate::modules::", self_mod, None, &mut refs);
-    scan_prefix_refs(
-        &stripped,
-        "super::",
-        self_mod,
-        Some(known_modules),
-        &mut refs,
-    );
-    refs
+struct ModuleBoundaryVisitor<'a> {
+    self_mod: &'a str,
+    modules_prefix: &'a [String],
+    known_modules: &'a BTreeSet<String>,
+    file_dir_depth: isize,
+    current_mod_depth: usize,
+    alias_scopes: Vec<BTreeMap<String, AliasTarget>>,
+    cross_refs: Vec<(String, Vec<String>)>,
+    escaping_paths: Vec<String>,
 }
 
-fn is_valid_api_sym(sym: &str) -> bool {
-    sym == "api" || sym.starts_with("api::")
+impl<'a> ModuleBoundaryVisitor<'a> {
+    fn new(
+        self_mod: &'a str,
+        modules_prefix: &'a [String],
+        known_modules: &'a BTreeSet<String>,
+        file: &Path,
+        mod_root: &Path,
+    ) -> Self {
+        let rel_dir = file
+            .parent()
+            .and_then(|p| p.strip_prefix(mod_root).ok())
+            .unwrap_or_else(|| Path::new(""));
+        Self {
+            self_mod,
+            modules_prefix,
+            known_modules,
+            file_dir_depth: rel_dir.components().count() as isize,
+            current_mod_depth: file_mod_depth(file, mod_root),
+            alias_scopes: vec![BTreeMap::new()],
+            cross_refs: Vec::new(),
+            escaping_paths: Vec::new(),
+        }
+    }
+
+    fn lookup_alias(&self, ident: &str) -> Option<&AliasTarget> {
+        for scope in self.alias_scopes.iter().rev() {
+            if let Some(target) = scope.get(ident) {
+                return Some(target);
+            }
+        }
+        None
+    }
+
+    fn insert_alias(&mut self, ident: String, target: AliasTarget) -> bool {
+        if let Some(scope) = self.alias_scopes.last_mut() {
+            match scope.get(&ident) {
+                Some(existing) if existing == &target => false,
+                _ => {
+                    scope.insert(ident, target);
+                    true
+                }
+            }
+        } else {
+            false
+        }
+    }
+
+    fn resolve_under_modules_root(&self, rest: &[String]) -> Option<ResolvedTarget> {
+        let Some((target, tail)) = rest.split_first() else {
+            return Some(ResolvedTarget::ModulesRoot);
+        };
+        if target == self.self_mod || target == "enums" {
+            return None;
+        }
+        Some(ResolvedTarget::CrossModule {
+            target: target.clone(),
+            sub: tail.to_vec(),
+        })
+    }
+
+    fn resolve_segments(&self, segments: &[String]) -> Option<ResolvedTarget> {
+        let (first, tail) = segments.split_first()?;
+
+        if let Some(alias) = self.lookup_alias(first) {
+            return match alias {
+                AliasTarget::ModulesRoot => self.resolve_under_modules_root(tail),
+                AliasTarget::Module { target_mod } => Some(ResolvedTarget::CrossModule {
+                    target: target_mod.clone(),
+                    sub: tail.to_vec(),
+                }),
+            };
+        }
+
+        let super_count = segments
+            .iter()
+            .take_while(|s| s.as_str() == "super")
+            .count();
+        if super_count > 0 {
+            let rest = &segments[super_count..];
+            let depth_after = self.current_mod_depth as isize - super_count as isize;
+            return match depth_after {
+                d if d > 0 => None,
+                0 => {
+                    let Some((target, sub)) = rest.split_first() else {
+                        return Some(ResolvedTarget::ModulesRoot);
+                    };
+                    if target != self.self_mod
+                        && target != "enums"
+                        && self.known_modules.contains(target)
+                    {
+                        Some(ResolvedTarget::CrossModule {
+                            target: target.clone(),
+                            sub: sub.to_vec(),
+                        })
+                    } else {
+                        None
+                    }
+                }
+                d if d < 0 => {
+                    let up = (-d) as usize;
+                    if up <= self.modules_prefix.len() {
+                        let expected = &self.modules_prefix[self.modules_prefix.len() - up..];
+                        if rest.len() >= expected.len() && rest[..expected.len()] == *expected {
+                            self.resolve_under_modules_root(&rest[expected.len()..])
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+        }
+
+        if segments.len() > self.modules_prefix.len()
+            && segments[0] == "crate"
+            && segments[1..1 + self.modules_prefix.len()] == *self.modules_prefix
+        {
+            return self.resolve_under_modules_root(&segments[1 + self.modules_prefix.len()..]);
+        }
+
+        None
+    }
+
+    fn register_use_aliases(&mut self, uses: &[&syn::ItemUse]) {
+        loop {
+            let mut changed = false;
+            for item_use in uses {
+                if item_use.leading_colon.is_some() {
+                    continue;
+                }
+                let mut resolved = Vec::new();
+                let mut prefix = Vec::new();
+                flatten_use_tree(&item_use.tree, &mut prefix, &mut resolved);
+                for ru in resolved {
+                    let Some(local_name) = ru.local_name else {
+                        continue;
+                    };
+                    match self.resolve_segments(&ru.segments) {
+                        Some(ResolvedTarget::ModulesRoot) => {
+                            if self.insert_alias(local_name, AliasTarget::ModulesRoot) {
+                                changed = true;
+                            }
+                        }
+                        Some(ResolvedTarget::CrossModule { target, sub }) if sub.is_empty() => {
+                            if self.insert_alias(
+                                local_name,
+                                AliasTarget::Module { target_mod: target },
+                            ) {
+                                changed = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    fn collect_item_aliases(&mut self, items: &[syn::Item]) {
+        let uses: Vec<&syn::ItemUse> = items
+            .iter()
+            .filter_map(|item| match item {
+                syn::Item::Use(u) => Some(u),
+                _ => None,
+            })
+            .collect();
+        self.register_use_aliases(&uses);
+    }
+
+    fn check_syn_path(&mut self, path: &syn::Path, limit: Option<usize>) {
+        if path.leading_colon.is_some() {
+            return;
+        }
+        let segments: Vec<String> = path
+            .segments
+            .iter()
+            .take(limit.unwrap_or(usize::MAX))
+            .map(|s| s.ident.to_string())
+            .collect();
+        if let Some(ResolvedTarget::CrossModule { target, sub }) = self.resolve_segments(&segments)
+        {
+            self.cross_refs.push((target, sub));
+        }
+    }
 }
 
-fn detect_module_cycles(
-    graph: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
-) -> Vec<String> {
+impl<'ast> Visit<'ast> for ModuleBoundaryVisitor<'_> {
+    fn visit_file(&mut self, node: &'ast syn::File) {
+        self.collect_item_aliases(&node.items);
+        visit::visit_file(self, node);
+    }
+
+    fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+        for attr in &node.attrs {
+            if let syn::Meta::NameValue(nv) = &attr.meta {
+                if nv.path.is_ident("path") {
+                    if let syn::Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Str(lit_str),
+                        ..
+                    }) = &nv.value
+                    {
+                        let attr_path = lit_str.value();
+                        if path_escapes_module(&attr_path, self.file_dir_depth) {
+                            self.escaping_paths.push(attr_path);
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some((_, ref items)) = node.content {
+            self.current_mod_depth += 1;
+            let saved_scopes = std::mem::replace(&mut self.alias_scopes, vec![BTreeMap::new()]);
+            self.collect_item_aliases(items);
+            visit::visit_item_mod(self, node);
+            self.alias_scopes = saved_scopes;
+            self.current_mod_depth -= 1;
+        } else {
+            visit::visit_item_mod(self, node);
+        }
+    }
+
+    fn visit_block(&mut self, node: &'ast syn::Block) {
+        self.alias_scopes.push(BTreeMap::new());
+        let uses: Vec<&syn::ItemUse> = node
+            .stmts
+            .iter()
+            .filter_map(|stmt| match stmt {
+                syn::Stmt::Item(syn::Item::Use(u)) => Some(u),
+                _ => None,
+            })
+            .collect();
+        self.register_use_aliases(&uses);
+        visit::visit_block(self, node);
+        self.alias_scopes.pop();
+    }
+
+    fn visit_item_use(&mut self, node: &'ast syn::ItemUse) {
+        if node.leading_colon.is_some() {
+            return;
+        }
+        let mut resolved = Vec::new();
+        let mut prefix = Vec::new();
+        flatten_use_tree(&node.tree, &mut prefix, &mut resolved);
+        for ru in resolved {
+            if let Some(ResolvedTarget::CrossModule { target, sub }) =
+                self.resolve_segments(&ru.segments)
+            {
+                self.cross_refs.push((target, sub));
+            }
+        }
+    }
+
+    fn visit_expr_path(&mut self, node: &'ast syn::ExprPath) {
+        match &node.qself {
+            None => self.check_syn_path(&node.path, None),
+            Some(q) if q.position > 0 => self.check_syn_path(&node.path, Some(q.position)),
+            Some(_) => {}
+        }
+        visit::visit_expr_path(self, node);
+    }
+
+    fn visit_type_path(&mut self, node: &'ast syn::TypePath) {
+        match &node.qself {
+            None => self.check_syn_path(&node.path, None),
+            Some(q) if q.position > 0 => self.check_syn_path(&node.path, Some(q.position)),
+            Some(_) => {}
+        }
+        visit::visit_type_path(self, node);
+    }
+
+    fn visit_expr_struct(&mut self, node: &'ast syn::ExprStruct) {
+        if node.qself.is_none() {
+            self.check_syn_path(&node.path, None);
+        }
+        visit::visit_expr_struct(self, node);
+    }
+
+    fn visit_pat_struct(&mut self, node: &'ast syn::PatStruct) {
+        if node.qself.is_none() {
+            self.check_syn_path(&node.path, None);
+        }
+        visit::visit_pat_struct(self, node);
+    }
+
+    fn visit_pat_tuple_struct(&mut self, node: &'ast syn::PatTupleStruct) {
+        if node.qself.is_none() {
+            self.check_syn_path(&node.path, None);
+        }
+        visit::visit_pat_tuple_struct(self, node);
+    }
+
+    fn visit_trait_bound(&mut self, node: &'ast syn::TraitBound) {
+        self.check_syn_path(&node.path, None);
+        visit::visit_trait_bound(self, node);
+    }
+
+    fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
+        if let Some((ref trait_path, _)) = node.trait_ {
+            self.check_syn_path(trait_path, None);
+        }
+        visit::visit_item_impl(self, node);
+    }
+}
+
+fn detect_module_cycles(graph: &BTreeMap<String, BTreeSet<String>>) -> Vec<String> {
     fn dfs(
         node: &str,
-        graph: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
-        state: &mut std::collections::BTreeMap<String, u8>,
+        graph: &BTreeMap<String, BTreeSet<String>>,
+        state: &mut BTreeMap<String, u8>,
         stack: &mut Vec<String>,
         cycles: &mut Vec<String>,
     ) {
@@ -428,7 +857,7 @@ fn detect_module_cycles(
         state.insert(node.to_string(), 2);
     }
 
-    let mut state = std::collections::BTreeMap::new();
+    let mut state = BTreeMap::new();
     let mut stack = Vec::new();
     let mut cycles = Vec::new();
     for node in graph.keys() {
@@ -448,7 +877,12 @@ pub(crate) fn enforce_module_boundaries(app_root: &Path) -> Result<()> {
     let leaked_pub: Vec<&String> = report
         .warnings
         .iter()
-        .filter(|w| w.contains("pub mod "))
+        .filter(|w| {
+            w.contains("pub mod ")
+                || w.contains("pub(crate) mod ")
+                || w.contains("pub(super) mod ")
+                || w.contains("exposes `pub(")
+        })
         .collect();
 
     if !report.errors.is_empty() || !leaked_pub.is_empty() {
@@ -498,12 +932,13 @@ fn validate_module_boundaries_with(
         }
     }
 
-    let known_modules: std::collections::BTreeSet<String> =
+    let known_modules: BTreeSet<String> =
         module_dirs.iter().map(|(name, _)| name.clone()).collect();
+    let modules_prefix = modules_dir_segments(&cfg.modules_dir);
+    let crate_modules_prefix = format!("crate::{}", modules_prefix.join("::"));
 
     let module_count = module_dirs.len();
-    let mut graph: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
-        std::collections::BTreeMap::new();
+    let mut graph: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut missing_mod_rs = 0usize;
     let mut boundary_violations = 0usize;
 
@@ -514,27 +949,6 @@ fn validate_module_boundaries_with(
             report.errors.push(format!(
                 "Module `{mod_name}` is missing an entrypoint `mod.rs`"
             ));
-        } else if let Ok(mod_src) = fs::read_to_string(&mod_file) {
-            for line in mod_src.lines() {
-                let trimmed = line.trim();
-                if matches!(
-                    trimmed,
-                    "pub mod model;"
-                        | "pub mod models;"
-                        | "pub mod handlers;"
-                        | "pub mod controllers;"
-                        | "pub mod requests;"
-                        | "pub mod domain;"
-                        | "pub mod routes;"
-                        | "pub mod repositories;"
-                        | "pub mod services;"
-                        | "pub mod resources;"
-                ) {
-                    report.warnings.push(format!(
-                        "Module `{mod_name}` exposes `{trimmed}` publicly — keep internals private and re-export only through `pub mod api;`"
-                    ));
-                }
-            }
         }
         graph.entry(mod_name.clone()).or_default();
 
@@ -544,7 +958,42 @@ fn validate_module_boundaries_with(
             let Ok(content) = fs::read_to_string(&file) else {
                 continue;
             };
-            for (target, sym) in scan_cross_module_refs(&content, mod_name, &known_modules) {
+            let rel = file.strip_prefix(app_root).unwrap_or(&file);
+            let syntax = match syn::parse_file(&content) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    boundary_violations += 1;
+                    report.errors.push(format!(
+                        "Failed to parse `{}` as Rust AST for module boundary analysis: {err}",
+                        rel.display()
+                    ));
+                    continue;
+                }
+            };
+
+            if file == mod_file {
+                check_mod_rs_visibility(
+                    &syntax,
+                    mod_name,
+                    &modules_prefix,
+                    report,
+                    &mut boundary_violations,
+                );
+            }
+
+            let mut visitor =
+                ModuleBoundaryVisitor::new(mod_name, &modules_prefix, &known_modules, &file, path);
+            visitor.visit_file(&syntax);
+
+            for attr_path in visitor.escaping_paths {
+                boundary_violations += 1;
+                report.errors.push(format!(
+                    "Module boundary violation in `{}`: `#[path = \"{}\"]` escapes module `{mod_name}` boundary",
+                    rel.display(),
+                    attr_path
+                ));
+            }
+            for (target, sub) in visitor.cross_refs {
                 if target == "enums" {
                     continue;
                 }
@@ -552,11 +1001,14 @@ fn validate_module_boundaries_with(
                     .entry(mod_name.clone())
                     .or_default()
                     .insert(target.clone());
-                if !is_valid_api_sym(&sym) {
+                if sub.is_empty() {
+                    continue;
+                }
+                if sub.first().map(String::as_str) != Some("api") {
                     boundary_violations += 1;
-                    let rel = file.strip_prefix(app_root).unwrap_or(&file);
+                    let sym = sub.join("::");
                     report.errors.push(format!(
-                        "Module boundary violation in `{}`: `{mod_name}` imports `crate::modules::{target}::{sym}` directly instead of `crate::modules::{target}::api::*`",
+                        "Module boundary violation in `{}`: `{mod_name}` imports `{crate_modules_prefix}::{target}::{sym}` directly instead of `{crate_modules_prefix}::{target}::api::*`",
                         rel.display()
                     ));
                 }
@@ -623,16 +1075,25 @@ fn validate_migration_fk_indexes_with(
                         .iter()
                         .find(|s| {
                             let u = s.to_ascii_uppercase();
-                            !(u == "CREATE" || u == "TABLE" || u == "IF" || u == "NOT" || u == "EXISTS")
+                            !(u == "CREATE"
+                                || u == "TABLE"
+                                || u == "IF"
+                                || u == "NOT"
+                                || u == "EXISTS")
                         })
                         .map(|s| s.trim_matches('"').to_string());
                     current_table = tname;
                 } else if trimmed.starts_with(");") {
                     current_table = None;
                 } else if upper.contains("REFERENCES ") && !upper.starts_with("--") {
-                    if let (Some(tbl), Some(col)) = (&current_table, trimmed.split_whitespace().next()) {
+                    if let (Some(tbl), Some(col)) =
+                        (&current_table, trimmed.split_whitespace().next())
+                    {
                         let col_clean = col.trim_matches('"').to_string();
-                        if col_clean != "FOREIGN" && !upper.contains("UNIQUE") && !upper.contains("PRIMARY KEY") {
+                        if col_clean != "FOREIGN"
+                            && !upper.contains("UNIQUE")
+                            && !upper.contains("PRIMARY KEY")
+                        {
                             fk_cols.push((tbl.clone(), col_clean));
                         }
                     }
@@ -644,8 +1105,16 @@ fn validate_migration_fk_indexes_with(
     let lower_sql = all_sql.to_ascii_lowercase();
     let mut missing = 0usize;
     for (tbl, col) in &fk_cols {
-        let needle = format!("on {} ({}", tbl.to_ascii_lowercase(), col.to_ascii_lowercase());
-        let needle_nospace = format!("on {}({}", tbl.to_ascii_lowercase(), col.to_ascii_lowercase());
+        let needle = format!(
+            "on {} ({}",
+            tbl.to_ascii_lowercase(),
+            col.to_ascii_lowercase()
+        );
+        let needle_nospace = format!(
+            "on {}({}",
+            tbl.to_ascii_lowercase(),
+            col.to_ascii_lowercase()
+        );
         if !lower_sql.contains(&needle) && !lower_sql.contains(&needle_nospace) {
             report.warnings.push(format!(
                 "Migration FK `{tbl}.{col}` has no leading CREATE INDEX (add an index to prevent seq scans on JOIN/DELETE)"
@@ -770,13 +1239,24 @@ mod tests {
 
         let mut ok_report = DiagnosticReport::default();
         validate_module_boundaries(dir.path(), &mut ok_report);
-        assert!(ok_report.is_clean(), "expected clean report, got: {:?}", ok_report.errors);
-        assert!(ok_report.warnings.is_empty(), "expected no warnings, got: {:?}", ok_report.warnings);
+        assert!(
+            ok_report.is_clean(),
+            "expected clean report, got: {:?}",
+            ok_report.errors
+        );
+        assert!(
+            ok_report.warnings.is_empty(),
+            "expected no warnings, got: {:?}",
+            ok_report.warnings
+        );
 
         fs::write(inv.join("mod.rs"), "pub mod api;\npub mod models;\n").unwrap();
         let mut warn_report = DiagnosticReport::default();
         validate_module_boundaries(dir.path(), &mut warn_report);
-        assert!(warn_report.warnings.iter().any(|w| w.contains("pub mod models;")));
+        assert!(warn_report
+            .warnings
+            .iter()
+            .any(|w| w.contains("pub mod models;")));
         assert!(
             enforce_module_boundaries(dir.path()).is_err(),
             "enforce_module_boundaries must block leaked `pub mod models;` before dev/serve"
@@ -808,7 +1288,10 @@ mod tests {
         let mut report = DiagnosticReport::default();
         validate_module_boundaries(dir.path(), &mut report);
         assert!(!report.is_clean());
-        assert!(report.errors.iter().any(|e| e.contains("Circular dependency")));
+        assert!(report
+            .errors
+            .iter()
+            .any(|e| e.contains("Circular dependency")));
     }
 
     #[test]
@@ -977,7 +1460,11 @@ syathir = { git = "https://github.com/HarryFtrh/syathir.git", rev = "bde3705a264
         let mut clean = DiagnosticReport::default();
         validate_supply_chain_and_tests(root, &mut clean);
         assert!(clean.is_clean(), "unexpected errors: {:?}", clean.errors);
-        assert!(clean.warnings.is_empty(), "unexpected warnings: {:?}", clean.warnings);
+        assert!(
+            clean.warnings.is_empty(),
+            "unexpected warnings: {:?}",
+            clean.warnings
+        );
     }
 
     #[test]
@@ -1003,5 +1490,332 @@ tenant_columns = ["workspace_id"]
         assert!(!cfg.require_tests);
         assert!(!cfg.require_docker);
         assert_eq!(cfg.tenant_columns, vec!["workspace_id".to_string()]);
+    }
+
+    #[test]
+    fn test_module_boundary_catches_visibility_reexport_and_path_bypasses() {
+        let dir = tempfile::tempdir().unwrap();
+        let sales = dir.path().join("src/modules/sales");
+        let inv = dir.path().join("src/modules/inventory");
+        fs::create_dir_all(&sales).unwrap();
+        fs::create_dir_all(&inv).unwrap();
+        fs::write(inv.join("mod.rs"), "pub mod api;\n").unwrap();
+
+        // 1. pub(crate) mod <private> bypass
+        fs::write(
+            sales.join("mod.rs"),
+            "pub mod api;\npub(crate) mod repositories;\n",
+        )
+        .unwrap();
+        let mut vis_report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut vis_report);
+        assert!(vis_report
+            .warnings
+            .iter()
+            .any(|w| w.contains("pub(crate) mod repositories;")));
+        assert!(enforce_module_boundaries(dir.path()).is_err());
+
+        // 2. pub use <private>::* re-export bypass
+        fs::write(sales.join("mod.rs"), "pub mod api;\npub use models::*;\n").unwrap();
+        let mut reexport_report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut reexport_report);
+        assert!(!reexport_report.is_clean());
+        assert!(reexport_report
+            .errors
+            .iter()
+            .any(|e| e.contains("re-exports private internals")));
+        assert!(enforce_module_boundaries(dir.path()).is_err());
+
+        // 3. #[path = "../inventory/models.rs"] cross-module bypass
+        fs::write(
+            sales.join("mod.rs"),
+            "pub mod api;\n#[path = \"../inventory/models.rs\"]\nmod stolen;\n",
+        )
+        .unwrap();
+        let mut path_report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut path_report);
+        assert!(!path_report.is_clean());
+        assert!(path_report
+            .errors
+            .iter()
+            .any(|e| e.contains("#[path = \"../inventory/models.rs\"]")));
+        assert!(enforce_module_boundaries(dir.path()).is_err());
+    }
+
+    #[test]
+    fn test_ast_ignores_string_literals_and_block_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let orders = dir.path().join("src/modules/orders");
+        let other = dir.path().join("src/modules/other");
+        fs::create_dir_all(&orders).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("mod.rs"), "pub mod api;\n").unwrap();
+        fs::write(
+            orders.join("mod.rs"),
+            r##"
+pub mod api;
+
+/* crate::modules::other::models */
+/*
+ * use crate::modules::other::models::Secret;
+ * #[path = "../other/models.rs"]
+ * pub mod models;
+ */
+pub fn doc_url() -> &'static str {
+    let _url = "https://example.com//crate::modules::other::models";
+    let _raw = r#"use crate::modules::other::models::Secret; #[path = "../other/models.rs"]"#;
+    _url
+}
+"##,
+        )
+        .unwrap();
+
+        let mut report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut report);
+        assert!(
+            report.is_clean(),
+            "expected no errors for string literals and block comments, got: {:?}",
+            report.errors
+        );
+        assert!(
+            report.warnings.is_empty(),
+            "expected no warnings, got: {:?}",
+            report.warnings
+        );
+    }
+
+    #[test]
+    fn test_ast_catches_module_aliases_and_inline_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let orders = dir.path().join("src/modules/orders");
+        let other = dir.path().join("src/modules/other");
+        fs::create_dir_all(&orders).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("mod.rs"), "pub mod api;\n").unwrap();
+
+        // 1. Alias to crate::modules via `{self as m}`
+        fs::write(
+            orders.join("mod.rs"),
+            r#"
+pub mod api;
+use crate::modules::{self as m};
+fn f() {
+    m::other::models::Secret::get();
+}
+"#,
+        )
+        .unwrap();
+        let mut alias_root_report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut alias_root_report);
+        assert!(
+            !alias_root_report.is_clean(),
+            "expected violation for `m::other::models::Secret::get()`"
+        );
+        assert!(alias_root_report
+            .errors
+            .iter()
+            .any(|e| e.contains("crate::modules::other::models::Secret::get")));
+
+        // 2. Alias to sibling module `use crate::modules::other as o;`
+        fs::write(
+            orders.join("mod.rs"),
+            r#"
+pub mod api;
+use crate::modules::other as o;
+fn ok() {
+    o::api::allowed();
+}
+"#,
+        )
+        .unwrap();
+        let mut alias_ok_report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut alias_ok_report);
+        assert!(
+            alias_ok_report.is_clean(),
+            "expected `o::api::allowed()` to be clean, got: {:?}",
+            alias_ok_report.errors
+        );
+
+        fs::write(
+            orders.join("mod.rs"),
+            r#"
+pub mod api;
+use crate::modules::other as o;
+fn bad(_s: o::models::Secret) {
+    o::models::Secret::get();
+}
+"#,
+        )
+        .unwrap();
+        let mut alias_bad_report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut alias_bad_report);
+        assert!(!alias_bad_report.is_clean());
+        assert!(alias_bad_report
+            .errors
+            .iter()
+            .any(|e| e.contains("crate::modules::other::models::Secret")));
+
+        // 3. Direct inline ExprPath and TypePath without `use`
+        fs::write(
+            orders.join("mod.rs"),
+            r#"
+pub mod api;
+fn inline_bypass(_x: crate::modules::other::models::Foo) {
+    crate::modules::other::models::Foo::leak();
+}
+"#,
+        )
+        .unwrap();
+        let mut inline_report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut inline_report);
+        assert!(!inline_report.is_clean());
+        assert!(inline_report
+            .errors
+            .iter()
+            .any(|e| e.contains("crate::modules::other::models::Foo")));
+    }
+
+    #[test]
+    fn test_ast_super_depth_resolution_and_path_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let orders = dir.path().join("src/modules/orders");
+        let users = dir.path().join("src/modules/users");
+        let other = dir.path().join("src/modules/other");
+        fs::create_dir_all(&orders).unwrap();
+        fs::create_dir_all(&users).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(users.join("mod.rs"), "pub mod api;\n").unwrap();
+        fs::write(other.join("mod.rs"), "pub mod api;\n").unwrap();
+        fs::write(
+            orders.join("mod.rs"),
+            "pub mod api;\nmod sub;\nmod users;\n",
+        )
+        .unwrap();
+        fs::write(orders.join("users.rs"), "pub fn local_helper() {}\n").unwrap();
+
+        // `super::users` inside `orders/sub.rs` refers to `orders::users`, NOT sibling module `users`
+        fs::write(
+            orders.join("sub.rs"),
+            "use super::users::local_helper;\npub fn run() { local_helper(); }\n",
+        )
+        .unwrap();
+        let mut ok_report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut ok_report);
+        assert!(
+            ok_report.is_clean(),
+            "expected no false positive for `super::users` inside `orders/sub.rs`, got: {:?}",
+            ok_report.errors
+        );
+
+        // `super::super::users::models::Secret` inside `orders/sub.rs` DOES cross module boundary
+        fs::write(
+            orders.join("sub.rs"),
+            "use super::super::users::models::Secret;\n",
+        )
+        .unwrap();
+        let mut super_bad_report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut super_bad_report);
+        assert!(!super_bad_report.is_clean());
+        assert!(super_bad_report
+            .errors
+            .iter()
+            .any(|e| e.contains("crate::modules::users::models::Secret")));
+
+        // `#[path = "../other/models.rs"] mod stolen;` is caught via AST ItemMod attribute
+        fs::write(
+            orders.join("sub.rs"),
+            "#[path = \"../other/models.rs\"]\nmod stolen;\n",
+        )
+        .unwrap();
+        let mut path_report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut path_report);
+        assert!(!path_report.is_clean());
+        assert!(path_report
+            .errors
+            .iter()
+            .any(|e| e.contains("#[path = \"../other/models.rs\"]")));
+    }
+
+    #[test]
+    fn test_ast_mod_rs_visibility_and_reexport_leaks() {
+        let dir = tempfile::tempdir().unwrap();
+        let orders = dir.path().join("src/modules/orders");
+        fs::create_dir_all(&orders).unwrap();
+
+        fs::write(
+            orders.join("mod.rs"),
+            r#"
+pub mod api;
+pub(crate) mod models;
+pub(super) mod services;
+pub use models::*;
+pub use self::repository::*;
+pub(crate) use models::Order;
+"#,
+        )
+        .unwrap();
+
+        let mut report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut report);
+        assert!(report
+            .warnings
+            .iter()
+            .any(|w| w.contains("pub(crate) mod models;")));
+        assert!(report
+            .warnings
+            .iter()
+            .any(|w| w.contains("pub(super) mod services;")));
+        assert!(report
+            .errors
+            .iter()
+            .any(|e| e.contains("pub use models::*;")));
+        assert!(report
+            .errors
+            .iter()
+            .any(|e| e.contains("pub use self::repository::*;")));
+        assert!(report
+            .errors
+            .iter()
+            .any(|e| e.contains("pub(crate) use models::Order;")));
+        assert!(enforce_module_boundaries(dir.path()).is_err());
+    }
+
+    #[test]
+    fn test_ast_enforces_boundaries_for_custom_modules_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join("syathir.toml"),
+            "[check]\nmodules_dir = \"src/domains\"\n",
+        )
+        .unwrap();
+
+        let orders = root.join("src/domains/orders");
+        let billing = root.join("src/domains/billing");
+        fs::create_dir_all(&orders).unwrap();
+        fs::create_dir_all(&billing).unwrap();
+        fs::write(billing.join("mod.rs"), "pub mod api;\n").unwrap();
+        fs::write(
+            orders.join("mod.rs"),
+            r#"
+pub mod api;
+use crate::domains::{self as d};
+fn bad() {
+    d::billing::models::Invoice::secret();
+}
+"#,
+        )
+        .unwrap();
+
+        let mut report = DiagnosticReport::default();
+        validate_module_boundaries(root, &mut report);
+        assert!(
+            !report.is_clean(),
+            "expected violation under custom modules_dir `src/domains`"
+        );
+        assert!(report
+            .errors
+            .iter()
+            .any(|e| e.contains("crate::domains::billing::models::Invoice::secret")));
     }
 }

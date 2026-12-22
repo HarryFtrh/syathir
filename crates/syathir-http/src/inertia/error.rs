@@ -4,7 +4,6 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum InertiaError {
-
     #[error("Failed to serialize Inertia props: {0}")]
     SerializeProps(#[source] serde_json::Error),
 
@@ -15,10 +14,11 @@ pub enum InertiaError {
 impl IntoResponse for InertiaError {
     fn into_response(self) -> Response {
         tracing::error!(error = %self, "Inertia error occurred");
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Inertia Error: {self}"),
-        )
-            .into_response()
+        let msg = if syathir_core::is_production_like() {
+            "Internal server error".to_string()
+        } else {
+            format!("Inertia Error: {self}")
+        };
+        (StatusCode::INTERNAL_SERVER_ERROR, msg).into_response()
     }
 }

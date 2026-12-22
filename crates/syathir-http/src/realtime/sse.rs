@@ -23,10 +23,7 @@ where
 {
     type Rejection = Infallible;
 
-    async fn from_request_parts(
-        parts: &mut Parts,
-        _state: &S,
-    ) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         let last_id = parts
             .headers
             .get(HEADER_LAST_EVENT_ID)
@@ -69,7 +66,6 @@ pub struct SseEvent {
 }
 
 impl SseEvent {
-
     pub fn new(data: impl Into<String>) -> Self {
         Self {
             data: data.into(),
@@ -155,7 +151,6 @@ pub struct SseStream<S> {
 }
 
 impl<S> SseStream<S> {
-
     pub fn new(stream: S) -> Self {
         Self {
             stream,
@@ -177,8 +172,10 @@ where
     fn into_response(self) -> Response {
         let body = if let Some(interval) = self.keep_alive_interval.filter(|d| !d.is_zero()) {
             let pinned_stream = Box::pin(self.stream);
-            let mut ticker =
-                tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+            let start = tokio::time::Instant::now()
+                .checked_add(interval)
+                .unwrap_or_else(tokio::time::Instant::now);
+            let mut ticker = tokio::time::interval_at(start, interval);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
             let body_stream = futures_util::stream::unfold(
@@ -207,7 +204,6 @@ where
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
             .header(header::CACHE_CONTROL, "no-cache, no-transform")
-            .header(header::CONNECTION, "keep-alive")
             .header("x-accel-buffering", "no")
             .body(body)
             .unwrap_or_else(|_| (StatusCode::OK, Body::empty()).into_response())
@@ -332,7 +328,9 @@ pub async fn collect_sse_bytes(
 ) -> axum::body::Bytes {
     let mut stream = body.into_data_stream();
     let mut buf = Vec::new();
-    let deadline = tokio::time::Instant::now() + timeout;
+    let deadline = tokio::time::Instant::now()
+        .checked_add(timeout)
+        .unwrap_or_else(tokio::time::Instant::now);
     while buf.len() < max_bytes {
         let now = tokio::time::Instant::now();
         if now >= deadline {
@@ -405,10 +403,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_sse_stream_response_headers() {
-        let events = futures_util::stream::iter(vec![
-            SseEvent::new("chunk 1"),
-            SseEvent::new("chunk 2"),
-        ]);
+        let events =
+            futures_util::stream::iter(vec![SseEvent::new("chunk 1"), SseEvent::new("chunk 2")]);
 
         let response = sse(events);
         assert_eq!(response.status(), StatusCode::OK);
@@ -420,10 +416,8 @@ mod tests {
             response.headers().get(header::CACHE_CONTROL).unwrap(),
             "no-cache, no-transform"
         );
-        assert_eq!(
-            response.headers().get("x-accel-buffering").unwrap(),
-            "no"
-        );
+        assert_eq!(response.headers().get("x-accel-buffering").unwrap(), "no");
+        assert!(response.headers().get(header::CONNECTION).is_none());
     }
 
     #[tokio::test]
@@ -433,14 +427,16 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let (mut parts, _) = req.into_parts();
-        let extracted = LastEventId::from_request_parts(&mut parts, &()).await.unwrap();
+        let extracted = LastEventId::from_request_parts(&mut parts, &())
+            .await
+            .unwrap();
         assert_eq!(extracted.0.as_deref(), Some("evt_998877"));
 
-        let req_empty = axum::http::Request::builder()
-            .body(Body::empty())
-            .unwrap();
+        let req_empty = axum::http::Request::builder().body(Body::empty()).unwrap();
         let (mut parts_empty, _) = req_empty.into_parts();
-        let extracted_empty = LastEventId::from_request_parts(&mut parts_empty, &()).await.unwrap();
+        let extracted_empty = LastEventId::from_request_parts(&mut parts_empty, &())
+            .await
+            .unwrap();
         assert_eq!(extracted_empty.0, None);
     }
 
@@ -479,19 +475,30 @@ mod tests {
             .await
             .unwrap();
         let text = String::from_utf8(bytes.to_vec()).unwrap();
-        assert!(text.contains(": ping\n\n"), "expected keep-alive ping, got: {text:?}");
+        assert!(
+            text.contains(": ping\n\n"),
+            "expected keep-alive ping, got: {text:?}"
+        );
         assert!(text.contains("data: done\n\n"));
     }
 
     #[tokio::test]
     async fn test_sse_replay_buffer_replays_after_last_event_id() {
         let buffer = SseReplayBuffer::new(16);
-        let e1 = buffer.push("orders", SseEvent::new("one").event("created")).await;
-        let e2 = buffer.push("orders", SseEvent::new("two").event("updated")).await;
-        let e3 = buffer.push("orders", SseEvent::new("three").event("paid")).await;
+        let e1 = buffer
+            .push("orders", SseEvent::new("one").event("created"))
+            .await;
+        let e2 = buffer
+            .push("orders", SseEvent::new("two").event("updated"))
+            .await;
+        let e3 = buffer
+            .push("orders", SseEvent::new("three").event("paid"))
+            .await;
         assert!(e1.id.is_some() && e2.id.is_some() && e3.id.is_some());
 
-        let replayed = buffer.replay_since("orders", &LastEventId(e1.id.clone())).await;
+        let replayed = buffer
+            .replay_since("orders", &LastEventId(e1.id.clone()))
+            .await;
         assert_eq!(replayed.len(), 2);
         assert_eq!(replayed[0].data, "two");
         assert_eq!(replayed[1].data, "three");

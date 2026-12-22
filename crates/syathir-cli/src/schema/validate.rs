@@ -284,7 +284,9 @@ impl<'a> SemanticResolver<'a> {
                             ),
                             model.span,
                         )
-                        .with_help("ensure the target model in @manyToMany is declared in schema.syathir"),
+                        .with_help(
+                            "ensure the target model in @manyToMany is declared in schema.syathir",
+                        ),
                     );
                 }
             }
@@ -402,7 +404,10 @@ impl<'a> SemanticResolver<'a> {
                     DefaultValue::Integer(_) => {
                         if !matches!(
                             field.field_type,
-                            FieldType::Int | FieldType::Id | FieldType::BigInt | FieldType::Decimal(_)
+                            FieldType::Int
+                                | FieldType::Id
+                                | FieldType::BigInt
+                                | FieldType::Decimal(_)
                         ) {
                             self.diagnostics.push(Diagnostic::error(
                                 "E0301",
@@ -454,7 +459,10 @@ impl<'a> SemanticResolver<'a> {
                             }
                         } else if !matches!(
                             field.field_type,
-                            FieldType::String(_) | FieldType::Text | FieldType::Uuid | FieldType::Json
+                            FieldType::String(_)
+                                | FieldType::Text
+                                | FieldType::Uuid
+                                | FieldType::Json
                         ) {
                             self.diagnostics.push(Diagnostic::error(
                                 "E0301",

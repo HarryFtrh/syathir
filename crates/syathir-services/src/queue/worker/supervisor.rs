@@ -50,10 +50,7 @@ impl SupervisorRegistry {
     }
 
     pub fn snapshot(&self) -> Vec<PoolSnapshot> {
-        self.pools
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.pools.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn upsert(&self, snap: PoolSnapshot) {
@@ -92,13 +89,9 @@ impl WorkerSupervisor {
         self
     }
 
-    pub fn add_pool(
-        mut self,
-        name: impl Into<String>,
-        worker: Worker,
-        concurrency: usize,
-    ) -> Self {
-        self.pools.push(WorkerPoolConfig::new(name, worker, concurrency));
+    pub fn add_pool(mut self, name: impl Into<String>, worker: Worker, concurrency: usize) -> Self {
+        self.pools
+            .push(WorkerPoolConfig::new(name, worker, concurrency));
         self
     }
 
@@ -152,7 +145,9 @@ impl WorkerSupervisor {
                     let drain_timeout = pool.worker.drain_timeout;
                     let child_stop_rx = rx.clone();
                     let mut child = tokio::spawn(async move {
-                        worker_clone.run_pool_inner(concurrency, Some(child_stop_rx)).await
+                        worker_clone
+                            .run_pool_inner(concurrency, Some(child_stop_rx))
+                            .await
                     });
 
                     let stop_signal = async {
@@ -278,4 +273,3 @@ impl WorkerSupervisor {
         Ok(())
     }
 }
-

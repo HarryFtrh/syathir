@@ -29,20 +29,22 @@ pub mod sql;
 pub use audit::{AuditEntry, AuditLog, AuditLogger, Auditable};
 #[cfg(feature = "column-encryption")]
 pub use crypto::{
-    blind_index, decrypt_field, decrypt_field_with_aad, encrypt_field, encrypt_field_with_aad,
-    is_encrypted_field, EncryptionKeyring,
+    blind_index, decrypt_field, decrypt_field_with_aad, decrypt_field_with_aad_or_legacy,
+    decrypt_field_with_aad_strict, encrypt_field, encrypt_field_with_aad, is_encrypted_field,
+    EncryptionKeyring,
 };
 pub use cursor::{
     build_materialized_prefix_ids_sql, build_prefix_ids_sql_for_backend, CursorDirection,
     CursorPage, CursorPoint, CursorQuery,
 };
-#[cfg(feature = "postgres")]
-pub use pg_ext::{
-    build_copy_from_stdin_sql, pg_copy_csv_in, pg_notify, PgEventListener, PgNotification,
-};
+pub use driver::Value as ParamValue;
 pub use driver::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, ExecResult,
     FromQueryResult, QueryResult, Statement, TransactionTrait, TryGetable, Value,
+};
+#[cfg(feature = "postgres")]
+pub use pg_ext::{
+    build_copy_from_stdin_sql, pg_copy_csv_in, pg_notify, PgEventListener, PgNotification,
 };
 pub use profiler::{
     global_query_profiler, normalize_sql_shape, set_global_query_profiler, NPlusOneAlert,
@@ -57,25 +59,26 @@ pub use record::{
     CompatibleParam, EagerSchema, FromRow, FromRowValue, ModelQuery, Pivot, Record, RelationKind,
     RelationSpec, Row, SyncReport,
 };
-pub use scoped::{ScopedDb, ScopedTx};
 pub use row_ext::RowExt;
 pub use rules::DbRule;
 pub use schema::{Blueprint, ColumnDef, Migration, RustMigrator, Schema, SchemaStatement};
-pub use driver::Value as ParamValue;
-pub use syathir_core::Result as OrmResult;
-pub use syathir_macros::{FromQueryResult, FromRow as FromRowDerive};
+pub use scoped::{ScopedDb, ScopedTx};
 pub use seeder::{DatabaseSeeder, Faker, FixtureLoader, FixtureReport, FixtureTable, Seeder};
 pub use soft_delete::{SoftDeletable, SoftDeleteQuery};
 pub use sql::{IntoParam, IntoParams, SqlBuilder, SqlExt, Tx};
+pub use syathir_core::Result as OrmResult;
+pub use syathir_macros::{FromQueryResult, FromRow as FromRowDerive};
 
 pub use chrono;
-pub use uuid::Uuid;
 #[cfg(feature = "clickhouse")]
 pub use clickhouse::{
     ClickHouseClient, ClickHouseConfig, ClickHouseDdl, ClickHouseEngine, ClickHouseMigration,
     ClickHouseMigrator, ClickHouseQuery, ClickHouseTableBuilder,
 };
-pub use db::{is_retryable_tx_error, sql_placeholder, Backend, Db, DbManager, DbOptions, IsolationLevel, TxOptions};
+pub use db::{
+    is_retryable_tx_error, sql_placeholder, Backend, Db, DbManager, DbOptions, IsolationLevel,
+    TxOptions,
+};
 pub use ddl_ext::{
     create_materialized_view_sql, create_range_partition, create_range_partition_sql,
     create_range_partition_table_sql, drop_materialized_view_sql, drop_partition,
@@ -83,18 +86,20 @@ pub use ddl_ext::{
     refresh_materialized_view_sql, MigrationWarning,
 };
 pub use decimal::Decimal;
-#[allow(deprecated)]
-pub use outbox::{Outbox, OutboxMessage, OutboxRelayReport};
-#[cfg(feature = "postgres")]
-pub use pg_ext::{
-    build_copy_to_stdout_sql, pg_advisory_lock, pg_advisory_unlock, pg_advisory_xact_lock,
-    pg_copy_csv_out, pg_lock_key, pg_try_advisory_lock, pg_try_advisory_xact_lock,
-};
 pub use migrate::{
     boot_database, boot_database_url, boot_sqlite, default_migrator, default_seeder, env_flag,
     resolve_database_url, MigrationFile, MigrationStatus, Migrator, SqlSeeder,
 };
+#[allow(deprecated)]
+pub use outbox::{Outbox, OutboxMessage, OutboxRelayReport};
+#[cfg(feature = "postgres")]
+#[allow(deprecated)]
+pub use pg_ext::{
+    build_copy_to_stdout_sql, pg_advisory_lock, pg_advisory_unlock, pg_advisory_xact_lock,
+    pg_copy_csv_out, pg_lock_key, pg_try_advisory_lock, pg_try_advisory_xact_lock,
+};
 pub use replicated::{classify_statement, QueryIntent, ReplicatedDb};
+pub use uuid::Uuid;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -366,12 +371,20 @@ mod tests {
         .await
         .unwrap();
 
-        SqlExt::exec(&db, "INSERT INTO products (id, sku) VALUES (10, 'SKU-001')", ())
-            .await
-            .unwrap();
-        SqlExt::exec(&db, "INSERT INTO orders (id, code) VALUES (1, 'SO-001')", ())
-            .await
-            .unwrap();
+        SqlExt::exec(
+            &db,
+            "INSERT INTO products (id, sku) VALUES (10, 'SKU-001')",
+            (),
+        )
+        .await
+        .unwrap();
+        SqlExt::exec(
+            &db,
+            "INSERT INTO orders (id, code) VALUES (1, 'SO-001')",
+            (),
+        )
+        .await
+        .unwrap();
         SqlExt::exec(
             &db,
             "INSERT INTO order_items (id, order_id, product_id, qty) VALUES (100, 1, 10, 5)",

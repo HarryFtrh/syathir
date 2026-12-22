@@ -7,13 +7,13 @@ pub use fake::NotifierFake;
 
 #[cfg(feature = "database-notification")]
 pub use channels::SqlDatabaseChannel;
-#[cfg(feature = "http-client")]
-pub use channels::{
-    HttpWebhookChannel, SlackChannel, TelegramChannel, WebhookDeliveryResult, WhatsAppChannel,
-};
 pub use channels::{
     CustomChannel, DatabaseChannel, LogDatabase, LogWebhookChannel, MemoryDatabase,
     MemoryWebhookChannel, WebhookChannel,
+};
+#[cfg(feature = "http-client")]
+pub use channels::{
+    HttpWebhookChannel, SlackChannel, TelegramChannel, WebhookDeliveryResult, WhatsAppChannel,
 };
 pub use notification::{Channel, DatabaseNotification, Notifiable, Notification, RawMail};
 pub use notifier::Notifier;
@@ -36,10 +36,10 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Notifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mail::{Mail, MemoryMailer, Message};
     use async_trait::async_trait;
     use serde_json::{json, Value};
     use syathir_core::Result;
-    use crate::mail::{Mail, MemoryMailer, Message};
 
     struct User {
         id: i64,
@@ -264,7 +264,6 @@ mod tests {
         }
 
         fn should_send(&self, _notifiable: &dyn Notifiable, channel: &Channel) -> bool {
-
             matches!(channel, Channel::Database)
         }
 
@@ -286,7 +285,10 @@ mod tests {
             .with_mail(Mail::memory(mail_store.clone()))
             .with_database(db_store.clone());
 
-        let user = User { id: 88, email: "u88@x.com".into() };
+        let user = User {
+            id: 88,
+            email: "u88@x.com".into(),
+        };
         notifier.send(&user, ConditionalNotification).await.unwrap();
 
         assert!(!mail_store.assert_sent_to("u88@x.com").await);

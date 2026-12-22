@@ -4,7 +4,10 @@ pub fn escape_html(input: &str) -> String {
     syathir_core::escape_html(input)
 }
 
-pub(crate) fn extract_cookie_value(headers: &axum::http::HeaderMap, cookie_name: &str) -> Option<String> {
+pub(crate) fn extract_cookie_value(
+    headers: &axum::http::HeaderMap,
+    cookie_name: &str,
+) -> Option<String> {
     for cookie_header in headers.get_all(header::COOKIE) {
         let Ok(cookie_str) = cookie_header.to_str() else {
             continue;
@@ -38,7 +41,10 @@ pub struct ValidatedUpload {
     pub mime_type: &'static str,
 }
 
-pub fn validate_upload_bytes(orig_name: &str, bytes: &[u8]) -> Result<ValidatedUpload, &'static str> {
+pub fn validate_upload_bytes(
+    orig_name: &str,
+    bytes: &[u8],
+) -> Result<ValidatedUpload, &'static str> {
     if bytes.is_empty() {
         return Err("Uploaded file is empty");
     }
@@ -51,12 +57,32 @@ pub fn validate_upload_bytes(orig_name: &str, bytes: &[u8]) -> Result<ValidatedU
 
     let opts = syathir_core::upload::UploadScanOptions::default();
 
-    let (canonical_ext, mime, expected_magic): (&'static str, &'static str, Option<syathir_core::upload::MagicKind>) =
+    let (canonical_ext, mime, expected_magic): (
+        &'static str,
+        &'static str,
+        Option<syathir_core::upload::MagicKind>,
+    ) =
         match ext.as_str() {
-            "jpg" | "jpeg" => ("jpg", "image/jpeg", Some(syathir_core::upload::MagicKind::Jpeg)),
-            "png" => ("png", "image/png", Some(syathir_core::upload::MagicKind::Png)),
-            "webp" => ("webp", "image/webp", Some(syathir_core::upload::MagicKind::Webp)),
-            "pdf" => ("pdf", "application/pdf", Some(syathir_core::upload::MagicKind::Pdf)),
+            "jpg" | "jpeg" => (
+                "jpg",
+                "image/jpeg",
+                Some(syathir_core::upload::MagicKind::Jpeg),
+            ),
+            "png" => (
+                "png",
+                "image/png",
+                Some(syathir_core::upload::MagicKind::Png),
+            ),
+            "webp" => (
+                "webp",
+                "image/webp",
+                Some(syathir_core::upload::MagicKind::Webp),
+            ),
+            "pdf" => (
+                "pdf",
+                "application/pdf",
+                Some(syathir_core::upload::MagicKind::Pdf),
+            ),
             "xlsx" => (
                 "xlsx",
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -73,7 +99,9 @@ pub fn validate_upload_bytes(orig_name: &str, bytes: &[u8]) -> Result<ValidatedU
                 Some(syathir_core::upload::MagicKind::Zip),
             ),
             "csv" => ("csv", "text/csv; charset=utf-8", None),
-            _ => return Err("Unsupported file type. Allowed: jpg, jpeg, png, webp, pdf, xlsx, docx, pptx, csv"),
+            _ => return Err(
+                "Unsupported file type. Allowed: jpg, jpeg, png, webp, pdf, xlsx, docx, pptx, csv",
+            ),
         };
 
     if let Some(kind) = expected_magic {
@@ -141,7 +169,9 @@ mod tests {
         let mut cd = Vec::new();
         for &(name, data) in entries {
             let offset = body.len() as u32;
-            body.extend_from_slice(b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+            body.extend_from_slice(
+                b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+            );
             body.extend_from_slice(&(data.len() as u32).to_le_bytes());
             body.extend_from_slice(&(data.len() as u32).to_le_bytes());
             body.extend_from_slice(&(name.len() as u16).to_le_bytes());
@@ -149,7 +179,9 @@ mod tests {
             body.extend_from_slice(name.as_bytes());
             body.extend_from_slice(data);
 
-            cd.extend_from_slice(b"PK\x01\x02\x14\x00\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+            cd.extend_from_slice(
+                b"PK\x01\x02\x14\x00\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+            );
             cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
             cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
             cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
@@ -200,7 +232,11 @@ mod tests {
         assert_eq!(pdf.extension, "pdf");
         assert_eq!(pdf.mime_type, "application/pdf");
 
-        assert!(validate_upload_bytes("js.pdf", b"%PDF-1.7\n/OpenAction << /JS (alert(1)) >>\n%%EOF").is_err());
+        assert!(validate_upload_bytes(
+            "js.pdf",
+            b"%PDF-1.7\n/OpenAction << /JS (alert(1)) >>\n%%EOF"
+        )
+        .is_err());
         assert!(validate_upload_bytes("raw.xlsx", b"PK\x03\x04arbitrary").is_err());
 
         let valid_xlsx = minimal_zip(&[

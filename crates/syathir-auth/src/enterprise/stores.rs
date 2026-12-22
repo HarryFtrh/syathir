@@ -46,6 +46,7 @@ impl DatabaseSessionRegistryStore {
                     last_used_at_ms BIGINT NOT NULL, \
                     expires_at_ms BIGINT, \
                     revoked_at_ms BIGINT, \
+                    refresh_family_id VARCHAR(128), \
                     INDEX idx_{table}_user_exp (user_id, expires_at_ms)\
                 )"
             )
@@ -60,7 +61,8 @@ impl DatabaseSessionRegistryStore {
                     created_at_ms BIGINT NOT NULL, \
                     last_used_at_ms BIGINT NOT NULL, \
                     expires_at_ms BIGINT, \
-                    revoked_at_ms BIGINT\
+                    revoked_at_ms BIGINT, \
+                    refresh_family_id VARCHAR(128)\
                 )"
             )
         };
@@ -69,7 +71,12 @@ impl DatabaseSessionRegistryStore {
             .await
             .map_err(|e| SyathirError::Database(format!("Failed to create {table}: {e}")))?;
         let probe_sql = format!("SELECT revoked_at_ms FROM {table} WHERE 1 = 0");
-        if self.db.query_one(&probe_sql, syathir_orm::params![]).await.is_err() {
+        if self
+            .db
+            .query_one(&probe_sql, syathir_orm::params![])
+            .await
+            .is_err()
+        {
             let alter_sql = match backend {
                 syathir_orm::Backend::Postgres => {
                     format!("ALTER TABLE {table} ADD COLUMN IF NOT EXISTS revoked_at_ms BIGINT")
@@ -77,6 +84,21 @@ impl DatabaseSessionRegistryStore {
                 _ => format!("ALTER TABLE {table} ADD COLUMN revoked_at_ms BIGINT"),
             };
             let _ = self.db.exec(&alter_sql, syathir_orm::params![]).await;
+        }
+        let probe_fam = format!("SELECT refresh_family_id FROM {table} WHERE 1 = 0");
+        if self
+            .db
+            .query_one(&probe_fam, syathir_orm::params![])
+            .await
+            .is_err()
+        {
+            let alter_fam = match backend {
+                syathir_orm::Backend::Postgres => {
+                    format!("ALTER TABLE {table} ADD COLUMN IF NOT EXISTS refresh_family_id VARCHAR(128)")
+                }
+                _ => format!("ALTER TABLE {table} ADD COLUMN refresh_family_id VARCHAR(128)"),
+            };
+            let _ = self.db.exec(&alter_fam, syathir_orm::params![]).await;
         }
 
         if backend != syathir_orm::Backend::MySql {
@@ -87,9 +109,7 @@ impl DatabaseSessionRegistryStore {
                 .exec(&idx_sql, syathir_orm::params![])
                 .await
                 .map_err(|e| {
-                    SyathirError::Database(format!(
-                        "Failed to create index on {table}: {e}"
-                    ))
+                    SyathirError::Database(format!("Failed to create index on {table}: {e}"))
                 })?;
         }
         Ok(())
@@ -111,6 +131,7 @@ impl DatabaseSessionRegistryStore {
             .i64("expires_at_ms")
             .filter(|&ms| ms > 0)
             .and_then(chrono::DateTime::from_timestamp_millis);
+        let refresh_family_id = row.str("refresh_family_id").filter(|s| !s.is_empty());
         Some(DeviceSession {
             session_id,
             user_id,
@@ -122,6 +143,7 @@ impl DatabaseSessionRegistryStore {
             last_used_at: chrono::DateTime::from_timestamp_millis(last_used_ms)
                 .unwrap_or_else(chrono::Utc::now),
             expires_at,
+            refresh_family_id,
         })
     }
 }
@@ -138,17 +160,17 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
 
         let backend = self.db.backend();
         let ph = |i: usize| syathir_orm::sql_placeholder(backend, i);
-        let vals_placeholders = (1..=8).map(ph).collect::<Vec<_>>().join(", ");
+        let vals_placeholders = (1..=9).map(ph).collect::<Vec<_>>().join(", ");
         let sql = match backend {
             syathir_orm::Backend::MySql => format!(
-                "INSERT INTO {table} (session_id, user_id, ip_address, user_agent, scopes_json, created_at_ms, last_used_at_ms, expires_at_ms, revoked_at_ms) \
+                "INSERT INTO {table} (session_id, user_id, ip_address, user_agent, scopes_json, created_at_ms, last_used_at_ms, expires_at_ms, refresh_family_id, revoked_at_ms) \
                  VALUES ({vals_placeholders}, NULL) \
-                 ON DUPLICATE KEY UPDATE ip_address = VALUES(ip_address), user_agent = VALUES(user_agent), scopes_json = VALUES(scopes_json), last_used_at_ms = VALUES(last_used_at_ms), expires_at_ms = VALUES(expires_at_ms)"
+                 ON DUPLICATE KEY UPDATE ip_address = VALUES(ip_address), user_agent = VALUES(user_agent), scopes_json = VALUES(scopes_json), last_used_at_ms = VALUES(last_used_at_ms), expires_at_ms = VALUES(expires_at_ms), refresh_family_id = COALESCE(VALUES(refresh_family_id), refresh_family_id)"
             ),
             _ => format!(
-                "INSERT INTO {table} (session_id, user_id, ip_address, user_agent, scopes_json, created_at_ms, last_used_at_ms, expires_at_ms, revoked_at_ms) \
+                "INSERT INTO {table} (session_id, user_id, ip_address, user_agent, scopes_json, created_at_ms, last_used_at_ms, expires_at_ms, refresh_family_id, revoked_at_ms) \
                  VALUES ({vals_placeholders}, NULL) \
-                 ON CONFLICT (session_id) DO UPDATE SET ip_address = EXCLUDED.ip_address, user_agent = EXCLUDED.user_agent, scopes_json = EXCLUDED.scopes_json, last_used_at_ms = EXCLUDED.last_used_at_ms, expires_at_ms = EXCLUDED.expires_at_ms WHERE {table}.revoked_at_ms IS NULL"
+                 ON CONFLICT (session_id) DO UPDATE SET ip_address = EXCLUDED.ip_address, user_agent = EXCLUDED.user_agent, scopes_json = EXCLUDED.scopes_json, last_used_at_ms = EXCLUDED.last_used_at_ms, expires_at_ms = EXCLUDED.expires_at_ms, refresh_family_id = COALESCE(EXCLUDED.refresh_family_id, {table}.refresh_family_id) WHERE {table}.revoked_at_ms IS NULL"
             ),
         };
         self.db
@@ -163,6 +185,7 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
                     created_ms,
                     last_used_ms,
                     expires_ms,
+                    session.refresh_family_id.clone(),
                 ],
             )
             .await
@@ -182,7 +205,47 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
         );
         let affected = self
             .db
-            .exec(&sql, syathir_orm::params![now_ms, session_id.to_string(), now_ms])
+            .exec(
+                &sql,
+                syathir_orm::params![now_ms, session_id.to_string(), now_ms],
+            )
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        Ok(affected > 0)
+    }
+
+    async fn get_session(&self, session_id: &str) -> Result<Option<DeviceSession>> {
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
+        let backend = self.db.backend();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let sql = format!(
+            "SELECT session_id, user_id, ip_address, user_agent, scopes_json, created_at_ms, last_used_at_ms, expires_at_ms, refresh_family_id \
+             FROM {table} WHERE session_id = {} AND revoked_at_ms IS NULL AND (expires_at_ms IS NULL OR expires_at_ms > {})",
+            syathir_orm::sql_placeholder(backend, 1),
+            syathir_orm::sql_placeholder(backend, 2),
+        );
+        let row = self
+            .db
+            .query_one(&sql, syathir_orm::params![session_id.to_string(), now_ms])
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        Ok(row.as_ref().and_then(Self::row_to_session))
+    }
+
+    async fn attach_refresh_family(&self, session_id: &str, family_id: &str) -> Result<bool> {
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
+        let backend = self.db.backend();
+        let sql = format!(
+            "UPDATE {table} SET refresh_family_id = {} WHERE session_id = {} AND revoked_at_ms IS NULL",
+            syathir_orm::sql_placeholder(backend, 1),
+            syathir_orm::sql_placeholder(backend, 2),
+        );
+        let affected = self
+            .db
+            .exec(
+                &sql,
+                syathir_orm::params![family_id.to_string(), session_id.to_string()],
+            )
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
         Ok(affected > 0)
@@ -193,7 +256,7 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
         let backend = self.db.backend();
         let now_ms = chrono::Utc::now().timestamp_millis();
         let sql = format!(
-            "SELECT session_id, user_id, ip_address, user_agent, scopes_json, created_at_ms, last_used_at_ms, expires_at_ms \
+            "SELECT session_id, user_id, ip_address, user_agent, scopes_json, created_at_ms, last_used_at_ms, expires_at_ms, refresh_family_id \
              FROM {table} WHERE user_id = {} AND revoked_at_ms IS NULL AND (expires_at_ms IS NULL OR expires_at_ms > {}) ORDER BY last_used_at_ms DESC",
             syathir_orm::sql_placeholder(backend, 1),
             syathir_orm::sql_placeholder(backend, 2),
@@ -235,7 +298,10 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
         );
         let affected = self
             .db
-            .exec(&sql, syathir_orm::params![now_ms, user_id, keep_session_id.to_string()])
+            .exec(
+                &sql,
+                syathir_orm::params![now_ms, user_id, keep_session_id.to_string()],
+            )
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
         Ok(affected as usize)
@@ -295,7 +361,7 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
 #[cfg(feature = "redis")]
 #[derive(Clone)]
 pub struct RedisSessionRegistryStore {
-    conn: crate::redis_conn::SharedRedisConn,
+    conn: syathir_redis::SharedRedisConn,
     prefix: String,
     default_ttl_secs: u64,
 }
@@ -303,12 +369,13 @@ pub struct RedisSessionRegistryStore {
 #[cfg(feature = "redis")]
 impl RedisSessionRegistryStore {
     pub fn from_url(redis_url: &str) -> Result<Self> {
-        let client = redis::Client::open(redis_url)
-            .map_err(|e| SyathirError::Config(format!("Invalid Redis session registry URL: {e}")))?;
+        let client = redis::Client::open(redis_url).map_err(|e| {
+            SyathirError::Config(format!("Invalid Redis session registry URL: {e}"))
+        })?;
         Ok(Self {
-            conn: crate::redis_conn::SharedRedisConn::new(client),
+            conn: syathir_redis::SharedRedisConn::new(client),
             prefix: "syathir:sess_reg".to_string(),
-            default_ttl_secs: syathir_core::config::AuthConfig::default()
+            default_ttl_secs: syathir_core::config::AuthConfig::from_env()
                 .token_ttl_secs
                 .unwrap_or(syathir_core::DEFAULT_TOKEN_TTL_SECS),
         })
@@ -359,7 +426,11 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             .query_async(&mut conn)
             .await
             .map_err(|e| SyathirError::Database(format!("Redis session register error: {e}")))?;
-        let current_ttl: i64 = redis::cmd("TTL").arg(&uk).query_async(&mut conn).await.unwrap_or(-1);
+        let current_ttl: i64 = redis::cmd("TTL")
+            .arg(&uk)
+            .query_async(&mut conn)
+            .await
+            .unwrap_or(-1);
         if current_ttl < ttl_secs as i64 {
             let _: () = redis::cmd("EXPIRE")
                 .arg(&uk)
@@ -396,7 +467,11 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
         };
         let now = chrono::Utc::now();
         if sess.expires_at.is_some_and(|exp| exp <= now) {
-            let _: () = redis::cmd("DEL").arg(&sk).query_async(&mut conn).await.unwrap_or(());
+            let _: () = redis::cmd("DEL")
+                .arg(&sk)
+                .query_async(&mut conn)
+                .await
+                .unwrap_or(());
             return Ok(false);
         }
         sess.last_used_at = now;
@@ -413,6 +488,57 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             .query_async(&mut conn)
             .await
             .map_err(|e| SyathirError::Database(format!("Redis session touch error: {e}")))?;
+        Ok(true)
+    }
+
+    async fn get_session(&self, session_id: &str) -> Result<Option<DeviceSession>> {
+        let mut conn = self.get_conn().await?;
+        let sk = self.sess_key(session_id);
+        let raw: Option<String> = redis::cmd("GET")
+            .arg(&sk)
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| SyathirError::Database(format!("Redis session get error: {e}")))?;
+        let now = chrono::Utc::now();
+        Ok(raw
+            .and_then(|s| serde_json::from_str::<DeviceSession>(&s).ok())
+            .filter(|s| s.expires_at.is_none_or(|exp| exp > now)))
+    }
+
+    async fn attach_refresh_family(&self, session_id: &str, family_id: &str) -> Result<bool> {
+        let mut conn = self.get_conn().await?;
+        let sk = self.sess_key(session_id);
+        let raw: Option<String> = redis::cmd("GET")
+            .arg(&sk)
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| SyathirError::Database(format!("Redis session get error: {e}")))?;
+        let Some(json_str) = raw else {
+            return Ok(false);
+        };
+        let Ok(mut sess) = serde_json::from_str::<DeviceSession>(&json_str) else {
+            return Ok(false);
+        };
+        let now = chrono::Utc::now();
+        if sess.expires_at.is_some_and(|exp| exp <= now) {
+            return Ok(false);
+        }
+        sess.refresh_family_id = Some(family_id.to_string());
+        let ttl_secs = sess
+            .expires_at
+            .map(|exp| (exp.timestamp() - now.timestamp()).max(1) as u64)
+            .unwrap_or(self.default_ttl_secs);
+        let updated = serde_json::to_string(&sess)
+            .map_err(|e| SyathirError::Internal(format!("Serialize session error: {e}")))?;
+        let _: () = redis::cmd("SETEX")
+            .arg(&sk)
+            .arg(ttl_secs)
+            .arg(updated)
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| {
+                SyathirError::Database(format!("Redis session attach family error: {e}"))
+            })?;
         Ok(true)
     }
 
@@ -443,7 +569,11 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             }
         }
         if !stale.is_empty() {
-            let _: std::result::Result<(), _> = redis::cmd("SREM").arg(&uk).arg(&stale).query_async(&mut conn).await;
+            let _: std::result::Result<(), _> = redis::cmd("SREM")
+                .arg(&uk)
+                .arg(&stale)
+                .query_async(&mut conn)
+                .await;
         }
         out.sort_by_key(|a| std::cmp::Reverse(a.last_used_at));
         Ok(out)
@@ -453,7 +583,17 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
         let mut conn = self.get_conn().await?;
         let sk = self.sess_key(session_id);
         let rev_key = format!("{}:rev:{session_id}", self.prefix);
-        let raw: Option<String> = redis::cmd("GET").arg(&sk).query_async(&mut conn).await.unwrap_or(None);
+        let raw: Option<String> = redis::cmd("GET")
+            .arg(&sk)
+            .query_async(&mut conn)
+            .await
+            .unwrap_or(None);
+        let sess_opt = raw.and_then(|s| serde_json::from_str::<DeviceSession>(&s).ok());
+        let now_ts = chrono::Utc::now().timestamp();
+        let rev_ttl_secs = match sess_opt.as_ref().and_then(|s| s.expires_at) {
+            Some(exp) => ((exp.timestamp() - now_ts).max(1) as u64).max(self.default_ttl_secs),
+            None => self.default_ttl_secs.max(30 * 86_400),
+        };
         let del: i64 = redis::cmd("DEL")
             .arg(&sk)
             .query_async(&mut conn)
@@ -461,14 +601,14 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             .map_err(|e| SyathirError::Database(format!("Redis session del error: {e}")))?;
         redis::cmd("SETEX")
             .arg(&rev_key)
-            .arg(self.default_ttl_secs)
+            .arg(rev_ttl_secs)
             .arg("1")
             .query_async::<()>(&mut conn)
             .await
             .map_err(|e| {
                 SyathirError::Database(format!("Redis session revocation marker error: {e}"))
             })?;
-        if let Some(sess) = raw.and_then(|s| serde_json::from_str::<DeviceSession>(&s).ok()) {
+        if let Some(sess) = sess_opt {
             if let Err(e) = redis::cmd("SREM")
                 .arg(self.user_key(sess.user_id))
                 .arg(session_id)
@@ -494,19 +634,41 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             return Ok(0);
         }
         let keys: Vec<String> = to_del.iter().map(|id| self.sess_key(id)).collect();
+        let raws: Vec<Option<String>> = redis::cmd("MGET")
+            .arg(&keys)
+            .query_async(&mut conn)
+            .await
+            .unwrap_or_default();
         let removed: i64 = redis::cmd("DEL")
             .arg(&keys)
             .query_async(&mut conn)
             .await
-            .map_err(|e| SyathirError::Database(format!("Redis session revoke_others error: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Database(format!("Redis session revoke_others error: {e}"))
+            })?;
+        let now_ts = chrono::Utc::now().timestamp();
         let mut pipe = redis::pipe();
-        for id in &to_del {
-            pipe.set_ex(format!("{}:rev:{id}", self.prefix), "1", self.default_ttl_secs);
+        for (idx, id) in to_del.iter().enumerate() {
+            let sess_exp = raws
+                .get(idx)
+                .and_then(|o| o.as_deref())
+                .and_then(|s| serde_json::from_str::<DeviceSession>(s).ok())
+                .and_then(|s| s.expires_at);
+            let rev_ttl_secs = match sess_exp {
+                Some(exp) => ((exp.timestamp() - now_ts).max(1) as u64).max(self.default_ttl_secs),
+                None => self.default_ttl_secs.max(30 * 86_400),
+            };
+            pipe.set_ex(format!("{}:rev:{id}", self.prefix), "1", rev_ttl_secs);
         }
         if let Err(e) = pipe.query_async::<()>(&mut conn).await {
             tracing::warn!(user_id, error = %e, "Failed to write Redis batch session revocation markers");
         }
-        if let Err(e) = redis::cmd("SREM").arg(&uk).arg(&to_del).query_async::<()>(&mut conn).await {
+        if let Err(e) = redis::cmd("SREM")
+            .arg(&uk)
+            .arg(&to_del)
+            .query_async::<()>(&mut conn)
+            .await
+        {
             tracing::warn!(user_id, error = %e, "Failed to prune revoked sessions from Redis user set");
         }
         Ok(removed.max(0) as usize)
@@ -524,19 +686,38 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             return Ok(0);
         }
         let keys: Vec<String> = ids.iter().map(|id| self.sess_key(id)).collect();
+        let raws: Vec<Option<String>> = redis::cmd("MGET")
+            .arg(&keys)
+            .query_async(&mut conn)
+            .await
+            .unwrap_or_default();
         let removed: i64 = redis::cmd("DEL")
             .arg(&keys)
             .query_async(&mut conn)
             .await
             .map_err(|e| SyathirError::Database(format!("Redis session revoke_all error: {e}")))?;
+        let now_ts = chrono::Utc::now().timestamp();
         let mut pipe = redis::pipe();
-        for id in &ids {
-            pipe.set_ex(format!("{}:rev:{id}", self.prefix), "1", self.default_ttl_secs);
+        for (idx, id) in ids.iter().enumerate() {
+            let sess_exp = raws
+                .get(idx)
+                .and_then(|o| o.as_deref())
+                .and_then(|s| serde_json::from_str::<DeviceSession>(s).ok())
+                .and_then(|s| s.expires_at);
+            let rev_ttl_secs = match sess_exp {
+                Some(exp) => ((exp.timestamp() - now_ts).max(1) as u64).max(self.default_ttl_secs),
+                None => self.default_ttl_secs.max(30 * 86_400),
+            };
+            pipe.set_ex(format!("{}:rev:{id}", self.prefix), "1", rev_ttl_secs);
         }
         if let Err(e) = pipe.query_async::<()>(&mut conn).await {
             tracing::warn!(user_id, error = %e, "Failed to write Redis session revocation markers on revoke_all");
         }
-        if let Err(e) = redis::cmd("DEL").arg(&uk).query_async::<()>(&mut conn).await {
+        if let Err(e) = redis::cmd("DEL")
+            .arg(&uk)
+            .query_async::<()>(&mut conn)
+            .await
+        {
             tracing::warn!(user_id, error = %e, "Failed to delete Redis user session set on revoke_all");
         }
         Ok(removed.max(0) as usize)
@@ -549,7 +730,9 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             .arg(&rev_key)
             .query_async(&mut conn)
             .await
-            .map_err(|e| SyathirError::Database(format!("Redis session revocation EXISTS error: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Database(format!("Redis session revocation EXISTS error: {e}"))
+            })?;
         Ok(exists == 1)
     }
 
@@ -557,4 +740,3 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
         Ok(0)
     }
 }
-

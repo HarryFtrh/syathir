@@ -73,7 +73,6 @@ async fn readyz_handler(
 }
 
 impl App {
-
     pub fn with_idempotency(self, store: IdempotencyStore) -> Self {
         self.layer(axum::middleware::from_fn(idempotency_middleware))
             .layer(axum::Extension(store))
@@ -98,7 +97,10 @@ impl App {
             self = self.route(p, crate::routing::get(readiness_handler.clone()));
         }
         for p in ["/live", "/health/live"] {
-            self = self.route(p, crate::routing::get(crate::health::liveness_probe_handler));
+            self = self.route(
+                p,
+                crate::routing::get(crate::health::liveness_probe_handler),
+            );
         }
         for p in ["/ready", "/readyz", "/health/ready"] {
             self = self.route(p, crate::routing::get(readiness_handler.clone()));
@@ -109,7 +111,10 @@ impl App {
     pub fn with_health_checks(self) -> Self {
         let mut app = self;
         for p in ["/health", "/healthz", "/live", "/health/live"] {
-            app = app.route(p, crate::routing::get(crate::health::liveness_probe_handler));
+            app = app.route(
+                p,
+                crate::routing::get(crate::health::liveness_probe_handler),
+            );
         }
         for p in ["/ready", "/readyz", "/health/ready"] {
             app = app.route(p, crate::routing::get(readyz_handler));
@@ -198,30 +203,43 @@ impl App {
         let spec = spec_url_or_json.into();
         let title = self.state.app_config.server.name.clone();
         let html = openapi_ui::render_scalar_html(&spec, &title);
-        self.route(route_path, crate::routing::get(move || {
-            let h = html.clone();
-            async move { axum::response::Html(h) }
-        }))
+        self.route(
+            route_path,
+            crate::routing::get(move || {
+                let h = html.clone();
+                async move { axum::response::Html(h) }
+            }),
+        )
     }
 
     pub fn with_swagger_ui(self, route_path: &str, spec_url_or_json: impl Into<String>) -> Self {
         let spec = spec_url_or_json.into();
         let title = self.state.app_config.server.name.clone();
         let html = openapi_ui::render_swagger_html(&spec, &title);
-        self.route(route_path, crate::routing::get(move || {
-            let h = html.clone();
-            async move { axum::response::Html(h) }
-        }))
+        self.route(
+            route_path,
+            crate::routing::get(move || {
+                let h = html.clone();
+                async move { axum::response::Html(h) }
+            }),
+        )
     }
 
     pub fn with_openapi_spec(self, route_path: &str, spec: serde_json::Value) -> Self {
-        self.route(route_path, crate::routing::get(move || {
-            let s = spec.clone();
-            async move { axum::Json(s) }
-        }))
+        self.route(
+            route_path,
+            crate::routing::get(move || {
+                let s = spec.clone();
+                async move { axum::Json(s) }
+            }),
+        )
     }
 
-    pub fn with_broadcast(mut self, hub: std::sync::Arc<broadcast::BroadcastHub>, route_path: &str) -> Self {
+    pub fn with_broadcast(
+        mut self,
+        hub: std::sync::Arc<broadcast::BroadcastHub>,
+        route_path: &str,
+    ) -> Self {
         let normalized = if route_path.contains('{') {
             route_path.to_string()
         } else {
@@ -247,7 +265,6 @@ async fn default_fallback_handler(
 }
 
 impl App {
-
     pub fn with_public_dir(mut self) -> Self {
         use axum::handler::HandlerWithoutStateExt;
         use tower_http::services::ServeDir;
@@ -264,8 +281,7 @@ impl App {
                 .router
                 .nest_service(&clean_prefix, ServeDir::new(public_path))
                 .fallback_service(
-                    ServeDir::new(public_path)
-                        .fallback(default_fallback_handler.into_service()),
+                    ServeDir::new(public_path).fallback(default_fallback_handler.into_service()),
                 );
         } else {
             self.router = self.router.fallback(default_fallback_handler);
@@ -325,13 +341,16 @@ impl App {
                             move |origin: &HeaderValue, _req_parts| {
                                 origin
                                     .to_str()
-                                    .map(|o| patterns.iter().any(|pat| origin_matches_pattern(o, pat)))
+                                    .map(|o| {
+                                        patterns.iter().any(|pat| origin_matches_pattern(o, pat))
+                                    })
                                     .unwrap_or(false)
                             },
                         ))
                         .allow_methods(methods);
                     if self.state.app_config.cors.allowed_headers.is_empty() {
-                        layer = layer.allow_headers(tower_http::cors::AllowHeaders::mirror_request());
+                        layer =
+                            layer.allow_headers(tower_http::cors::AllowHeaders::mirror_request());
                     } else {
                         let hdrs: Vec<HeaderName> = self
                             .state
@@ -478,7 +497,7 @@ impl App {
         }
         let probes = ReadinessProbes(self.readiness_probes);
         let drain_state = self.drain_state.clone();
-        router
+        let mut router = router
             .layer(axum::middleware::from_fn_with_state(
                 drain_state.clone(),
                 crate::drain::connection_drain_middleware,
@@ -486,10 +505,19 @@ impl App {
             .layer(Extension(drain_state))
             .layer(Extension(probes))
             .layer(Extension(self.state.app_config.security.clone()))
-            .layer(Extension(self.state))
+            .layer(Extension(self.state));
+        if let Some(limit) = self.body_limit_bytes {
+            router = router.layer(Extension(crate::idempotency::AppBodyLimit(limit)));
+        }
+        router
     }
 
-    pub fn command<F, Fut>(mut self, name: impl Into<String>, about: impl Into<String>, handler: F) -> Self
+    pub fn command<F, Fut>(
+        mut self,
+        name: impl Into<String>,
+        about: impl Into<String>,
+        handler: F,
+    ) -> Self
     where
         F: Fn(Arc<AppState>, Vec<String>) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = Result<()>> + Send + 'static,
@@ -652,4 +680,3 @@ impl App {
         res
     }
 }
-

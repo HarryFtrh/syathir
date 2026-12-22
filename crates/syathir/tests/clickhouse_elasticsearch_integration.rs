@@ -108,7 +108,9 @@ async fn live_elasticsearch_index_search_and_dsl() {
     }
 
     use serde_json::{json, Map};
-    use syathir::search::{ElasticsearchAuth, ElasticsearchEngine, SearchDocument, SearchEngine, SearchQuery};
+    use syathir::search::{
+        ElasticsearchAuth, ElasticsearchEngine, SearchDocument, SearchEngine, SearchQuery,
+    };
 
     let auth = match std::env::var("TEST_ELASTICSEARCH_PASSWORD") {
         Ok(pass) if !pass.trim().is_empty() => ElasticsearchAuth::Basic {
@@ -123,9 +125,12 @@ async fn live_elasticsearch_index_search_and_dsl() {
 
     let idx = "syathir_ci_products";
     let _ = es.delete_index(idx).await;
-    es.create_index(idx, json!({ "settings": { "number_of_shards": 1, "number_of_replicas": 0 } }))
-        .await
-        .expect("es create_index");
+    es.create_index(
+        idx,
+        json!({ "settings": { "number_of_shards": 1, "number_of_replicas": 0 } }),
+    )
+    .await
+    .expect("es create_index");
 
     let mut fields = Map::new();
     fields.insert("title".into(), json!("Widget Clear 48mm"));
@@ -144,7 +149,10 @@ async fn live_elasticsearch_index_search_and_dsl() {
         .search_raw(idx, json!({ "query": { "match_all": {} } }))
         .await
         .expect("es search_raw");
-    assert_eq!(raw.pointer("/hits/total/value").and_then(|v| v.as_u64()), Some(1));
+    assert_eq!(
+        raw.pointer("/hits/total/value").and_then(|v| v.as_u64()),
+        Some(1)
+    );
 
     es.delete_index(idx).await.expect("es cleanup");
 }

@@ -28,7 +28,10 @@ impl MemoryWebhookChannel {
 #[async_trait]
 impl WebhookChannel for MemoryWebhookChannel {
     async fn send(&self, webhook_url: &str, payload: Value) -> Result<()> {
-        self.sent.write().await.push((webhook_url.to_string(), payload));
+        self.sent
+            .write()
+            .await
+            .push((webhook_url.to_string(), payload));
         Ok(())
     }
 }
@@ -87,14 +90,25 @@ pub(super) fn sign_outgoing_standard_webhook(
     for secret in secrets {
         let raw = secret.trim();
         let key_bytes = if let Some(rest) = raw.strip_prefix("whsec_") {
-            base64::engine::general_purpose::STANDARD
+            let decoded = base64::engine::general_purpose::STANDARD
                 .decode(rest)
-                .unwrap_or_else(|_| raw.as_bytes().to_vec())
+                .map_err(|e| {
+                    SyathirError::Validation(format!(
+                        "Invalid base64 encoding in whsec_ webhook secret: {e}"
+                    ))
+                })?;
+            if decoded.is_empty() {
+                return Err(SyathirError::Validation(
+                    "Decoded whsec_ webhook secret must not be empty".into(),
+                ));
+            }
+            decoded
         } else {
             raw.as_bytes().to_vec()
         };
-        let mut mac = Hmac::<Sha256>::new_from_slice(&key_bytes)
-            .map_err(|e| SyathirError::Validation(format!("Invalid webhook signing secret: {e}")))?;
+        let mut mac = Hmac::<Sha256>::new_from_slice(&key_bytes).map_err(|e| {
+            SyathirError::Validation(format!("Invalid webhook signing secret: {e}"))
+        })?;
         mac.update(msg_id.as_bytes());
         mac.update(b".");
         mac.update(timestamp.to_string().as_bytes());
@@ -131,7 +145,9 @@ impl HttpWebhookChannel {
                     if attempt.previous().len() >= 5 {
                         return attempt.error("Too many webhook redirects");
                     }
-                    if let Err(e) = syathir_core::proxy::validate_outbound_url(attempt.url().as_str()) {
+                    if let Err(e) =
+                        syathir_core::proxy::validate_outbound_url(attempt.url().as_str())
+                    {
                         return attempt.error(e);
                     }
                     attempt.follow()
@@ -293,7 +309,7 @@ impl HttpWebhookChannel {
                     }
                 }
                 Err(e) => {
-                    last_err = format!("Webhook HTTP request failed: {e}");
+                    last_err = format!("Webhook HTTP request failed: {}", e.without_url());
                     if attempt >= max_attempts {
                         return Err(SyathirError::Internal(last_err));
                     }
@@ -333,4 +349,3 @@ impl WebhookChannel for HttpWebhookChannel {
         Ok(())
     }
 }
-

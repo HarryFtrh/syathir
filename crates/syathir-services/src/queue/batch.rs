@@ -19,9 +19,8 @@ fn decrement_pending(atomic: &AtomicUsize) -> usize {
     0
 }
 
-type BatchCallback = Arc<
-    dyn Fn(BatchHandle) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync,
->;
+type BatchCallback =
+    Arc<dyn Fn(BatchHandle) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct BatchHandle {
@@ -173,7 +172,6 @@ pub struct JobBatch {
 }
 
 impl JobBatch {
-
     pub fn new(name: impl Into<String>, jobs: Vec<Box<dyn Job>>) -> Self {
         let total = jobs.len();
         Self {
@@ -309,7 +307,6 @@ pub struct JobChain {
 }
 
 impl JobChain {
-
     pub fn new(jobs: Vec<Box<dyn Job>>) -> Self {
         Self {
             id: Uuid::new_v4().to_string(),
@@ -459,18 +456,20 @@ mod tests {
         let t_flag = then_called.clone();
         let f_flag = finally_called.clone();
 
-        let jobs: Vec<Box<dyn Job>> = vec![
-            Box::new(TestJob { _val: 1 }),
-            Box::new(TestJob { _val: 2 }),
-        ];
+        let jobs: Vec<Box<dyn Job>> =
+            vec![Box::new(TestJob { _val: 1 }), Box::new(TestJob { _val: 2 })];
         let batch = JobBatch::new("BatchTest", jobs)
             .then(move |_| {
                 let t = t_flag.clone();
-                async move { t.store(true, Ordering::SeqCst); }
+                async move {
+                    t.store(true, Ordering::SeqCst);
+                }
             })
             .finally(move |_| {
                 let f = f_flag.clone();
-                async move { f.store(true, Ordering::SeqCst); }
+                async move {
+                    f.store(true, Ordering::SeqCst);
+                }
             });
         let handle = batch.dispatch_with_handle(&q).await.unwrap();
         assert!(!handle.id().is_empty());

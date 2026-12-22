@@ -141,7 +141,11 @@ fn test_derive_api_resource_generic_struct_and_collection() {
 
 struct DefaultJob;
 
-#[job(crate_path = "syathir::queue", name = "custom.sync.job", unique_for = 600)]
+#[job(
+    crate_path = "syathir::queue",
+    name = "custom.sync.job",
+    unique_for = 600
+)]
 impl DefaultJob {
     async fn handle(&self) -> Result<()> {
         Ok(())

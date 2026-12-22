@@ -13,9 +13,7 @@ fn sanitize_redirect_target(raw: &str) -> &str {
     {
         return "/";
     }
-    if trimmed.starts_with('/')
-        || trimmed.starts_with("https://")
-        || trimmed.starts_with("http://")
+    if trimmed.starts_with('/') || trimmed.starts_with("https://") || trimmed.starts_with("http://")
     {
         trimmed
     } else {
@@ -24,7 +22,6 @@ fn sanitize_redirect_target(raw: &str) -> &str {
 }
 
 impl Inertia {
-
     pub fn location(&self, url: impl Into<String>) -> Response {
         let raw = url.into();
         let target = sanitize_redirect_target(&raw);

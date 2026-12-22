@@ -108,7 +108,8 @@ mod view_tests {
 
         assert!(!rendered.contains("EXPOSED_SUPER_SECRET_123"));
         assert!(!rendered.contains("EXPOSED_ADMIN_456"));
-        assert!(rendered.contains("User says: Malicious payload: {{ secret_token }} and {{{ admin_secret }}}"));
+        assert!(rendered
+            .contains("User says: Malicious payload: {{ secret_token }} and {{{ admin_secret }}}"));
     }
 
     #[test]
@@ -135,16 +136,23 @@ mod view_tests {
         let engine = ViewEngine::new();
         engine.register("nav", "<nav>Brand: {{ brand }}</nav>");
         engine.register("footer", "<footer>Copyright 2026</footer>");
-        engine.register("page", "<div>@include('nav')<main>Welcome</main>@include(\"footer\")</div>");
+        engine.register(
+            "page",
+            "<div>@include('nav')<main>Welcome</main>@include(\"footer\")</div>",
+        );
 
-        let res = engine.render("page", &json!({ "brand": "Syathir Enterprise" })).unwrap();
+        let res = engine
+            .render("page", &json!({ "brand": "Syathir Enterprise" }))
+            .unwrap();
         assert_eq!(res, "<div><nav>Brand: Syathir Enterprise</nav><main>Welcome</main><footer>Copyright 2026</footer></div>");
 
         let circular_engine = ViewEngine::new();
         circular_engine.register("a", "@include('b')");
         circular_engine.register("b", "@include('a')");
         let err = circular_engine.render("a", &json!({})).unwrap_err();
-        assert!(matches!(err, SyathirError::Internal(msg) if msg.contains("recursion depth exceeded")));
+        assert!(
+            matches!(err, SyathirError::Internal(msg) if msg.contains("recursion depth exceeded"))
+        );
     }
 
     #[test]
@@ -233,13 +241,20 @@ mod view_tests {
 
     #[test]
     fn test_view_compound_conditions_and_key_value_foreach() {
-        let tpl = "@if(role == 'admin' && level >= 5)OK@else\nNO@endif|@if(a || count < 3)YES@endif";
+        let tpl =
+            "@if(role == 'admin' && level >= 5)OK@else\nNO@endif|@if(a || count < 3)YES@endif";
         assert_eq!(
-            render_template(tpl, &json!({"role": "admin", "level": 5, "a": false, "count": 2})),
+            render_template(
+                tpl,
+                &json!({"role": "admin", "level": 5, "a": false, "count": 2})
+            ),
             "OK|YES"
         );
         assert_eq!(
-            render_template(tpl, &json!({"role": "user", "level": 5, "a": false, "count": 9})),
+            render_template(
+                tpl,
+                &json!({"role": "user", "level": 5, "a": false, "count": 9})
+            ),
             "\nNO|"
         );
 
@@ -253,4 +268,71 @@ mod view_tests {
         let rendered = render_template(obj_tpl, &json!({"meta": {"env": "prod"}}));
         assert_eq!(rendered, "env=prod;");
     }
+}
+
+#[test]
+fn test_apply_yields_unclosed_paren_does_not_corrupt_output() {
+    let sections = HashMap::new();
+    let malformed = "<h1>@yield('title', 'Default'</h1>";
+    assert_eq!(apply_yields(malformed, &sections), malformed);
+}
+
+#[test]
+fn test_view_quote_aware_directive_parens() {
+    let engine = ViewEngine::new();
+    engine.register("card(1)", "<span>Card One</span>");
+    engine.register(
+        "layout",
+        "<title>@yield('title', 'Default (v1)')</title><main>@yield('body')</main><footer>@yield('note', 'OK ) end')</footer>",
+    );
+    engine.register(
+        "page",
+        "@extends('layout')\n@section('title', 'Report (2026)')\n@section('body')@include('card(1)')@endsection",
+    );
+    let rendered = engine.render("page", &serde_json::json!({})).unwrap();
+    assert!(rendered.contains("<title>Report (2026)</title>"));
+    assert!(rendered.contains("<main><span>Card One</span></main>"));
+    assert!(rendered.contains("<footer>OK ) end</footer>"));
+}
+
+#[test]
+fn test_view_scan_and_register_depth_and_symlink_protection() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let secret_file = outside.path().join("secret.html");
+    std::fs::write(&secret_file, "<p>LEAKED</p>").unwrap();
+
+    let safe_dir = root.path().join("pages");
+    std::fs::create_dir_all(&safe_dir).unwrap();
+    std::fs::write(safe_dir.join("ok.html"), "<p>SAFE</p>").unwrap();
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&secret_file, root.path().join("escape.html")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("escape_dir")).unwrap();
+    }
+
+    let mut deep = root.path().to_path_buf();
+    for i in 0..=MAX_VIEW_SCAN_DEPTH + 1 {
+        deep = deep.join(format!("d{i}"));
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join("too_deep.html"), "<p>DEEP</p>").unwrap();
+
+    let engine = ViewEngine::new();
+    engine.load_directory(root.path());
+
+    assert!(engine.has("pages/ok"));
+    assert!(engine.has("pages.ok"));
+    #[cfg(unix)]
+    {
+        assert!(!engine.has("escape"));
+        assert!(!engine.has("escape_dir/secret"));
+    }
+    let deep_name = (0..=MAX_VIEW_SCAN_DEPTH + 1)
+        .map(|i| format!("d{i}"))
+        .chain(std::iter::once("too_deep".to_string()))
+        .collect::<Vec<_>>()
+        .join("/");
+    assert!(!engine.has(&deep_name));
 }

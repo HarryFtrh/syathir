@@ -38,7 +38,7 @@
       "patterns": [
         {
           "name": "keyword.declaration.syathir",
-          "match": "\\b(model|enum)\\b"
+          "match": "\\b(model|enum|scope|parent)\\b"
         }
       ]
     },
@@ -46,7 +46,7 @@
       "patterns": [
         {
           "name": "entity.other.attribute-name.directive.syathir",
-          "match": "@(primary|autoincrement|unique|index|references|min|max|email|default|tenant|timestamps|soft_deletes)\\b"
+          "match": "@(primary|autoincrement|unique|index|references|relation|scope|check|regex|pattern|min|max|email|default|tenant|timestamps|soft_deletes|softdeletes|manyToMany|many_to_many|manytomany|morph|morphs|polymorphic)\\b"
         },
         {
           "name": "entity.other.attribute-name.custom.syathir",
@@ -58,7 +58,7 @@
       "patterns": [
         {
           "name": "support.type.primitive.syathir",
-          "match": "\\b(id|string|text|int|integer|decimal|float|bool|boolean|datetime|timestamp)\\b"
+          "match": "\\b(id|string|text|int|integer|bigint|biginteger|decimal|float|double|bool|boolean|datetime|timestamp|uuid|json|jsonb|bytes|blob|binary)\\b"
         },
         {
           "name": "entity.name.type.custom.syathir",

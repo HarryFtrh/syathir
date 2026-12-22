@@ -40,7 +40,8 @@ impl Rng {
     }
 
     fn gen_adversarial_string(&mut self, max_len: usize) -> String {
-        const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789._-/:;,'\"\\|?&#=%+@!()[]{} \t\r\n\0";
+        const ALPHABET: &[u8] =
+            b"abcdefghijklmnopqrstuvwxyz0123456789._-/:;,'\"\\|?&#=%+@!()[]{} \t\r\n\0";
         let len = self.gen_range(max_len + 1);
         let mut s = String::with_capacity(len);
         for _ in 0..len {
@@ -57,30 +58,27 @@ impl Rng {
         for _ in 0..ops {
             match self.gen_range(5) {
                 0 if !buf.is_empty() => {
-
                     let pos = self.gen_range(buf.len());
                     let bit = 1u8 << self.gen_range(8);
                     buf[pos] ^= bit;
                 }
                 1 if !buf.is_empty() => {
-
-                    const INTERESTING: &[u8] = &[0, 1, 0x7f, 0x80, 0xfe, 0xff, b'\r', b'\n', b':', b';', b'"', b'\\', b','];
+                    const INTERESTING: &[u8] = &[
+                        0, 1, 0x7f, 0x80, 0xfe, 0xff, b'\r', b'\n', b':', b';', b'"', b'\\', b',',
+                    ];
                     let pos = self.gen_range(buf.len());
                     buf[pos] = INTERESTING[self.gen_range(INTERESTING.len())];
                 }
                 2 => {
-
                     let pos = self.gen_range(buf.len() + 1);
                     let val = (self.next_u64() & 0xff) as u8;
                     buf.insert(pos, val);
                 }
                 3 if !buf.is_empty() => {
-
                     let pos = self.gen_range(buf.len());
                     buf.remove(pos);
                 }
                 _ => {
-
                     let extra = self.gen_bytes(16);
                     buf.extend_from_slice(&extra);
                 }
@@ -123,7 +121,9 @@ fn fuzz_websocket_frame_decoder_50k_mutated_frames() {
     for _ in 0..2_000 {
         let payload = rng.gen_bytes(256);
         let encoded = encode_frame(&Message::Binary(payload.clone()));
-        let decoded = decode_frame(&encoded).expect("valid encoded frame").expect("complete frame");
+        let decoded = decode_frame(&encoded)
+            .expect("valid encoded frame")
+            .expect("complete frame");
         assert_eq!(decoded.0, Message::Binary(payload));
         assert_eq!(decoded.1, encoded.len());
     }

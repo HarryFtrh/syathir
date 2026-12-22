@@ -1,7 +1,7 @@
 use super::super::ir::{Enum, Field, Model, ResolvedType};
 use super::rust::to_snake;
 use super::sql::to_snake_plural;
-use super::to_title;
+use super::{is_sensitive_secret_field, to_title};
 
 fn to_camel(s: &str) -> String {
     let mut out = String::new();
@@ -66,9 +66,13 @@ fn dart_from_json(f: &Field) -> String {
         }
         ResolvedType::DateTime => {
             if is_opt {
-                format!("{camel}: json['{name}'] != null ? DateTime.parse(json['{name}'] as String) : null,")
+                format!(
+                    "{camel}: json['{name}'] is String ? DateTime.tryParse(json['{name}'] as String) : null,"
+                )
             } else {
-                format!("{camel}: DateTime.parse(json['{name}'] as String),")
+                format!(
+                    "{camel}: (json['{name}'] is String ? DateTime.tryParse(json['{name}'] as String) : null) ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),"
+                )
             }
         }
         ResolvedType::String(_) | ResolvedType::Text | ResolvedType::Uuid => {
@@ -87,16 +91,24 @@ fn dart_from_json(f: &Field) -> String {
         }
         ResolvedType::Bytes => {
             if is_opt {
-                format!("{camel}: (json['{name}'] as List<dynamic>?)?.map((e) => e as int).toList(),")
+                format!(
+                    "{camel}: (json['{name}'] as List<dynamic>?)?.map((e) => e as int).toList(),"
+                )
             } else {
                 format!("{camel}: (json['{name}'] as List<dynamic>?)?.map((e) => e as int).toList() ?? const [],")
             }
         }
-        ResolvedType::Enum { name: enum_name, .. } => {
+        ResolvedType::Enum {
+            name: enum_name, ..
+        } => {
             if is_opt {
-                format!("{camel}: json['{name}'] != null ? {enum_name}.fromString(json['{name}'] as String) : null,")
+                format!(
+                    "{camel}: json['{name}'] is String ? {enum_name}.fromString(json['{name}'] as String) : null,"
+                )
             } else {
-                format!("{camel}: {enum_name}.fromString(json['{name}'] as String),")
+                format!(
+                    "{camel}: json['{name}'] is String ? {enum_name}.fromString(json['{name}'] as String) : {enum_name}.values.first,"
+                )
             }
         }
     }
@@ -164,7 +176,13 @@ pub fn generate_dart_model(model: &Model) -> String {
 
     let mut enum_imports: Vec<String> = Vec::new();
     for f in &model.fields {
-        if let ResolvedType::Enum { name: enum_name, .. } = &f.field_type {
+        if is_sensitive_secret_field(&f.name) {
+            continue;
+        }
+        if let ResolvedType::Enum {
+            name: enum_name, ..
+        } = &f.field_type
+        {
             let imp = format!("import '{}_enum.dart';", to_snake(enum_name));
             if !enum_imports.contains(&imp) {
                 enum_imports.push(imp);
@@ -297,7 +315,7 @@ class {name}Service {{
   }}
 
   Future<{name}> getById({pk_type} id) async {{
-    final uri = Uri.parse('$baseUrl/api/{plural}/$id');
+    final uri = Uri.parse('$baseUrl/api/{plural}/${{Uri.encodeComponent(id.toString())}}');
     final response = await http.get(uri, headers: _headers);
 
     if (response.statusCode >= 200 && response.statusCode < 300) {{
@@ -323,7 +341,7 @@ class {name}Service {{
   }}
 
   Future<{name}> update({pk_type} id, Map<String, dynamic> data) async {{
-    final uri = Uri.parse('$baseUrl/api/{plural}/$id');
+    final uri = Uri.parse('$baseUrl/api/{plural}/${{Uri.encodeComponent(id.toString())}}');
     final response = await http.put(uri, headers: _headers, body: jsonEncode(data));
 
     if (response.statusCode >= 200 && response.statusCode < 300) {{
@@ -336,7 +354,7 @@ class {name}Service {{
   }}
 
   Future<void> delete({pk_type} id) async {{
-    final uri = Uri.parse('$baseUrl/api/{plural}/$id');
+    final uri = Uri.parse('$baseUrl/api/{plural}/${{Uri.encodeComponent(id.toString())}}');
     final response = await http.delete(uri, headers: _headers);
 
     if (response.statusCode < 200 || response.statusCode >= 300) {{
@@ -358,7 +376,10 @@ pub fn generate_flutter_screen(model: &Model) -> String {
     let title_field = model
         .fields
         .iter()
-        .find(|f| matches!(f.field_type, ResolvedType::String(_) | ResolvedType::Text))
+        .find(|f| {
+            !is_sensitive_secret_field(&f.name)
+                && matches!(f.field_type, ResolvedType::String(_) | ResolvedType::Text)
+        })
         .map(|f| to_camel(&f.name))
         .unwrap_or_else(|| format!("{pk_field}.toString()"));
 
@@ -402,11 +423,13 @@ class _{name}ListScreenState extends State<{name}ListScreen> {{
 
     try {{
       final items = await widget.service.getAll(search: search);
+      if (!mounted) return;
       setState(() {{
         _items = items;
         _isLoading = false;
       }});
     }} catch (e) {{
+      if (!mounted) return;
       setState(() {{
         _error = e.toString();
         _isLoading = false;
@@ -498,10 +521,10 @@ class _{name}ListScreenState extends State<{name}ListScreen> {{
                                           ],
                                         ),
                                       );
-                                      if (confirm == true) {{
-                                        await widget.service.delete(item.{pk_field});
-                                        _fetchItems(_searchController.text);
-                                      }}
+                                      if (!mounted || confirm != true) return;
+                                      await widget.service.delete(item.{pk_field});
+                                      if (!mounted) return;
+                                      _fetchItems(_searchController.text);
                                     }},
                                   ),
                                 );
@@ -624,6 +647,7 @@ class TokenStorage {
 pub fn generate_dart_auth_state() -> String {
     r#"//! Global authentication state management for Flutter.
 
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'api_client.dart';
 import 'token_storage.dart';
@@ -651,14 +675,24 @@ class AuthState extends ChangeNotifier {
       try {
         final res = await apiClient.get('/auth/me');
         if (res.statusCode == 200) {
+          final decoded = jsonDecode(res.body);
+          final userData = decoded is Map && decoded.containsKey('data')
+              ? decoded['data']
+              : decoded;
+          _user = userData is Map<String, dynamic>
+              ? userData
+              : (userData is Map ? Map<String, dynamic>.from(userData) : null);
           _isAuthenticated = true;
         } else {
+          _user = null;
           _isAuthenticated = false;
         }
       } catch (_) {
+        _user = null;
         _isAuthenticated = false;
       }
     } else {
+      _user = null;
       _isAuthenticated = false;
     }
 
@@ -682,8 +716,8 @@ class AuthState extends ChangeNotifier {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::super::{generate_from_schema, parser, validate, GeneratorOptions};
+    use super::*;
 
     #[test]
     fn test_generate_dart_model_and_service() {
@@ -780,5 +814,51 @@ mod tests {
         assert!(model_content.contains("orderNumber"));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_flutter_security_and_null_safety_fixes() {
+        let src = r#"
+            enum Role {
+                Member
+                Guest
+            }
+            model Account {
+                id Id @primary
+                password_hash String(255)
+                display_name String(120)
+                role Role
+                created_at DateTime
+                deleted_at DateTime?
+            }
+        "#;
+        let ast = parser::parse_str(src).unwrap();
+        let ir = validate::validate_schema(&ast).unwrap();
+        let model = &ir.models[0];
+
+        let dart_model = generate_dart_model(model);
+        assert!(!dart_model.contains("passwordHash"));
+        assert!(dart_model.contains("DateTime.tryParse"));
+        assert!(dart_model.contains("DateTime.fromMillisecondsSinceEpoch(0, isUtc: true)"));
+        assert!(dart_model.contains("json['role'] is String ? Role.fromString"));
+        assert!(dart_model.contains("Role.values.first"));
+
+        let service = generate_dart_service(model);
+        assert_eq!(
+            service
+                .matches("Uri.encodeComponent(id.toString())")
+                .count(),
+            3
+        );
+
+        let screen = generate_flutter_screen(model);
+        assert!(!screen.contains("passwordHash"));
+        assert!(screen.contains("item.displayName"));
+        assert!(screen.matches("if (!mounted) return;").count() >= 3);
+
+        let auth = generate_dart_auth_state();
+        assert!(auth.contains("import 'dart:convert';"));
+        assert!(auth.contains("jsonDecode(res.body)"));
+        assert!(auth.contains("_user = userData"));
     }
 }

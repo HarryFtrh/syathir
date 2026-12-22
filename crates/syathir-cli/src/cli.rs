@@ -12,13 +12,11 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Commands {
-
     About,
 
     Lsp,
 
     Docs {
-
         #[arg(short, long, default_value_t = 3333)]
         port: u16,
 
@@ -39,7 +37,6 @@ pub(crate) enum Commands {
     },
 
     Check {
-
         #[arg(long, default_value = ".")]
         path: PathBuf,
 
@@ -49,7 +46,6 @@ pub(crate) enum Commands {
 
     #[command(name = "routes")]
     Routes {
-
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
@@ -65,7 +61,6 @@ pub(crate) enum Commands {
     },
 
     New {
-
         name: Option<String>,
 
         #[arg(long, default_value = ".")]
@@ -83,7 +78,6 @@ pub(crate) enum Commands {
 
     #[command(visible_alias = "gen")]
     Add {
-
         kind: AddKind,
 
         name: String,
@@ -99,7 +93,6 @@ pub(crate) enum Commands {
     },
 
     Down {
-
         #[arg(long)]
         secret: Option<String>,
 
@@ -114,7 +107,6 @@ pub(crate) enum Commands {
     },
 
     Up {
-
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
@@ -141,7 +133,6 @@ pub(crate) enum Commands {
 
     #[command(alias = "codegen")]
     Generate {
-
         #[arg(long, default_value = "schema.syathir")]
         schema: PathBuf,
 
@@ -172,7 +163,6 @@ pub(crate) enum Commands {
 
     #[command(name = "stub-publish", alias = "stubs")]
     StubPublish {
-
         #[arg(long, default_value = ".")]
         path: PathBuf,
 
@@ -186,7 +176,6 @@ pub(crate) enum Commands {
     },
 
     Work {
-
         #[arg(long, default_value = "default")]
         queue: String,
 
@@ -224,7 +213,6 @@ pub(crate) enum Commands {
 
     #[command(name = "clickhouse")]
     ClickHouse {
-
         #[arg(long, default_value = "analytics", env = "CLICKHOUSE_DB")]
         database: String,
 
@@ -240,12 +228,11 @@ pub(crate) enum Commands {
         #[arg(long, default_value = "postgres", env = "PGUSER")]
         pg_user: String,
 
-        #[arg(long, default_value = "postgres", env = "PGPASSWORD")]
+        #[arg(long, default_value = "", env = "PGPASSWORD")]
         pg_password: String,
     },
 
     Split {
-
         kind: SplitKind,
 
         name: String,
@@ -260,7 +247,6 @@ pub(crate) enum Commands {
 
     #[command(name = "repl")]
     Repl {
-
         #[arg(long, default_value = ".")]
         path: PathBuf,
 
@@ -315,16 +301,14 @@ pub(crate) enum Commands {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum BackupCmd {
-
     Run {
-
         #[arg(long, default_value = "storage/backups")]
         output_dir: PathBuf,
 
         #[arg(long, default_value_t = 7)]
         keep: usize,
 
-        #[arg(long)]
+        #[arg(long, env = "BACKUP_KEY")]
         key: Option<String>,
 
         #[arg(long)]
@@ -334,13 +318,12 @@ pub(crate) enum BackupCmd {
     },
 
     Restore {
-
         file: PathBuf,
 
         #[arg(short, long)]
         output: PathBuf,
 
-        #[arg(long)]
+        #[arg(long, env = "BACKUP_KEY")]
         key: Option<String>,
         #[arg(long, default_value = ".")]
         path: PathBuf,
@@ -349,16 +332,16 @@ pub(crate) enum BackupCmd {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum DbCmd {
-
     Migrate {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
     Fresh {
-
         #[arg(long)]
         seed: bool,
+        #[arg(long)]
+        force: bool,
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
@@ -377,7 +360,6 @@ pub(crate) enum DbCmd {
     },
 
     Diff {
-
         #[arg(short, long)]
         name: Option<String>,
 
@@ -400,7 +382,6 @@ pub(crate) enum DbCmd {
     },
 
     Wipe {
-
         #[arg(long, short)]
         force: bool,
         #[arg(long, default_value = ".")]
@@ -439,7 +420,6 @@ pub(crate) enum AuthCmd {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum QueueCmd {
-
     Work {
         #[arg(long, default_value = "default")]
         queue: String,
@@ -531,7 +511,6 @@ pub(crate) enum QueueCmd {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum EnvCmd {
-
     #[command(alias = "keygen")]
     Key {
         #[arg(long, default_value = ".")]
@@ -539,7 +518,7 @@ pub(crate) enum EnvCmd {
     },
 
     Encrypt {
-        #[arg(long)]
+        #[arg(long, env = "SYATHIR_ENV_KEY")]
         key: Option<String>,
         #[arg(long, default_value = ".env")]
         env_file: PathBuf,
@@ -550,7 +529,7 @@ pub(crate) enum EnvCmd {
     },
 
     Decrypt {
-        #[arg(long)]
+        #[arg(long, env = "SYATHIR_ENV_KEY")]
         key: Option<String>,
         #[arg(long, default_value = ".env.encrypted")]
         env_file: PathBuf,
@@ -565,7 +544,6 @@ pub(crate) enum EnvCmd {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum CacheCmd {
-
     Clear {
         #[arg(long, default_value = ".")]
         path: PathBuf,
@@ -580,7 +558,6 @@ pub(crate) enum CacheCmd {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum StorageCmd {
-
     Link {
         #[arg(long, default_value = ".")]
         path: PathBuf,
@@ -589,7 +566,6 @@ pub(crate) enum StorageCmd {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum SearchCmd {
-
     Index {
         index: String,
         #[arg(long, default_value = ".")]
@@ -637,9 +613,7 @@ pub(crate) enum ScheduleCmd {
 
 #[derive(Subcommand)]
 pub(crate) enum SchemaCmd {
-
     Check {
-
         #[arg(long, default_value = "schema.syathir")]
         schema: PathBuf,
 
@@ -648,7 +622,6 @@ pub(crate) enum SchemaCmd {
     },
 
     Generate {
-
         #[arg(long, default_value = "schema.syathir")]
         schema: PathBuf,
 
@@ -679,7 +652,6 @@ pub(crate) enum SchemaCmd {
 
     #[command(name = "export-openapi", alias = "openapi")]
     ExportOpenApi {
-
         #[arg(long, default_value = "schema.syathir")]
         schema: PathBuf,
 
@@ -697,7 +669,6 @@ pub(crate) enum SchemaCmd {
     },
 
     Diff {
-
         #[arg(short, long)]
         name: Option<String>,
 
@@ -752,7 +723,6 @@ pub(crate) enum SchemaCmd {
 
 #[derive(Clone, ValueEnum)]
 pub(crate) enum SplitKind {
-
     Module,
 }
 
@@ -788,4 +758,3 @@ pub(crate) enum AddKind {
 
     Channel,
 }
-

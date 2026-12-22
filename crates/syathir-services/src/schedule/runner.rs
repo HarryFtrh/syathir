@@ -189,9 +189,26 @@ impl Schedule {
         baggage.insert("schedule.task", &task.name);
         baggage.insert("schedule.replay_dlq_id", &entry.id);
 
-        let ran = task
-            .run_with_retry_and_history(task.current_minute(), &run_id, parent_ctx, baggage)
-            .await?;
+        let current_minute = task.current_minute()?;
+        let ran = if task.on_one_server {
+            task.fire_distributed(
+                current_minute,
+                &run_id,
+                parent_ctx,
+                baggage,
+                FireMode::Replay,
+            )
+            .await?
+        } else {
+            task.execute_job(
+                current_minute,
+                &run_id,
+                parent_ctx,
+                baggage,
+                FireMode::Replay,
+            )
+            .await?
+        };
         if ran {
             let _ = store
                 .mark_dead_letter_replayed(id, current_timestamp_ms())
@@ -334,7 +351,7 @@ impl Schedule {
     }
 }
 
-fn get_or_parse_cron_schedule(expr: &str) -> Result<CronSchedule> {
+pub(super) fn get_or_parse_cron_schedule(expr: &str) -> Result<CronSchedule> {
     use std::sync::RwLock as StdRwLock;
     static CACHE: std::sync::OnceLock<StdRwLock<std::collections::HashMap<String, CronSchedule>>> =
         std::sync::OnceLock::new();
@@ -366,12 +383,25 @@ fn get_or_parse_cron_schedule(expr: &str) -> Result<CronSchedule> {
     Ok(schedule)
 }
 
+pub(super) fn parse_timezone_offset(
+    offset_secs: Option<i32>,
+) -> Result<Option<chrono::FixedOffset>> {
+    match offset_secs {
+        Some(secs) => chrono::FixedOffset::east_opt(secs)
+            .map(Some)
+            .ok_or_else(|| {
+                SyathirError::Config(format!("invalid timezone offset seconds: {secs}"))
+            }),
+        None => Ok(None),
+    }
+}
+
 pub(super) fn cron_matches_current_minute(expr: &str, offset_secs: Option<i32>) -> Result<bool> {
     use chrono::{Duration as ChronoDuration, Timelike};
 
     let schedule = get_or_parse_cron_schedule(expr)?;
 
-    if let Some(tz) = offset_secs.and_then(chrono::FixedOffset::east_opt) {
+    if let Some(tz) = parse_timezone_offset(offset_secs)? {
         let now = chrono::Utc::now().with_timezone(&tz);
         let start_of_minute = now
             .with_second(0)
@@ -417,7 +447,7 @@ pub fn every_minute() -> String {
 }
 
 pub fn weekly() -> String {
-    "0 0 * * 0".into()
+    "0 0 * * SUN".into()
 }
 
 pub fn monthly() -> String {
@@ -425,10 +455,9 @@ pub fn monthly() -> String {
 }
 
 pub fn weekdays() -> String {
-    "0 0 * * 1-5".into()
+    "0 0 * * MON-FRI".into()
 }
 
 pub fn weekends() -> String {
-    "0 0 * * 6,0".into()
+    "0 0 * * SAT,SUN".into()
 }
-

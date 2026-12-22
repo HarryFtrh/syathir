@@ -9,8 +9,17 @@ pub fn default_trusted_proxies() -> Vec<String> {
         .collect()
 }
 
+fn normalize_ip(ip: &IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(*ip),
+        IpAddr::V4(_) => *ip,
+    }
+}
+
 pub fn cidr_matches(ip: &IpAddr, net: &IpAddr, bits: u8) -> bool {
-    match (ip, net) {
+    let ip_norm = normalize_ip(ip);
+    let net_norm = normalize_ip(net);
+    match (&ip_norm, &net_norm) {
         (IpAddr::V4(ip4), IpAddr::V4(net4)) => {
             if bits == 0 {
                 return true;
@@ -44,6 +53,8 @@ pub fn cidr_matches(ip: &IpAddr, net: &IpAddr, bits: u8) -> bool {
 }
 
 pub fn is_trusted_proxy(ip: &IpAddr, trusted_list: &[String]) -> bool {
+    let norm = normalize_ip(ip);
+    let ip = &norm;
     if trusted_list.is_empty() && ip.is_loopback() {
         return true;
     }
@@ -61,7 +72,10 @@ pub fn is_trusted_proxy(ip: &IpAddr, trusted_list: &[String]) -> bool {
             return true;
         }
         if let Some((cidr_ip, mask_bits)) = pattern.split_once('/') {
-            if let (Ok(net_ip), Ok(bits)) = (cidr_ip.trim().parse::<IpAddr>(), mask_bits.trim().parse::<u8>()) {
+            if let (Ok(net_ip), Ok(bits)) = (
+                cidr_ip.trim().parse::<IpAddr>(),
+                mask_bits.trim().parse::<u8>(),
+            ) {
                 if cidr_matches(ip, &net_ip, bits) {
                     return true;
                 }
@@ -120,7 +134,6 @@ pub fn extract_client_ip_from_headers(
     trusted_proxies: &[String],
     fallback: &str,
 ) -> String {
-
     let peer = match peer_ip {
         Some(p) => p,
         None => {
@@ -133,7 +146,6 @@ pub fn extract_client_ip_from_headers(
     };
 
     if !is_trusted_proxy(&peer, trusted_proxies) {
-
         if peer == IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED) {
             return fallback.to_string();
         }
@@ -141,7 +153,11 @@ pub fn extract_client_ip_from_headers(
     }
 
     if let Some(xff) = x_forwarded_for {
-        let ips: Vec<&str> = xff.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        let ips: Vec<&str> = xff
+            .split(',')
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
 
         for raw_ip in ips.iter().rev() {
             match raw_ip.parse::<IpAddr>() {
@@ -151,7 +167,6 @@ pub fn extract_client_ip_from_headers(
                     }
                 }
                 Err(_) => {
-
                     return peer.to_string();
                 }
             }
@@ -177,7 +192,6 @@ pub fn extract_client_ip_from_headers(
                 }
             }
             None => {
-
                 return peer.to_string();
             }
             _ => {}
@@ -220,8 +234,12 @@ pub fn is_private_or_reserved_ip(ip: &IpAddr) -> bool {
             }
             let segs = v6.segments();
 
-            let is_v4_compat =
-                segs[0] == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0;
+            let is_v4_compat = segs[0] == 0
+                && segs[1] == 0
+                && segs[2] == 0
+                && segs[3] == 0
+                && segs[4] == 0
+                && segs[5] == 0;
             let is_nat64 = segs[0] == 0x0064
                 && segs[1] == 0xff9b
                 && segs[2] == 0
@@ -250,6 +268,14 @@ pub fn is_private_or_reserved_ip(ip: &IpAddr) -> bool {
                 if is_private_or_reserved_ip(&IpAddr::V4(embedded_v4)) {
                     return true;
                 }
+            }
+            // RFC 8215 local-use NAT64 (64:ff9b:1::/48), Teredo (2001::/32),
+            // and RFC 5180 benchmarking (2001:2::/48)
+            let is_local_nat64 = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001;
+            let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000;
+            let is_benchmarking = segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0x0000;
+            if is_local_nat64 || is_teredo || is_benchmarking {
+                return true;
             }
             v6.is_loopback()
                 || v6.is_unspecified()
@@ -306,9 +332,9 @@ pub fn parse_and_validate_outbound_host(raw_url: &str) -> crate::Result<(String,
         };
         (h, p)
     } else if let Some((h, p_str)) = authority.rsplit_once(':') {
-        let p = p_str.parse::<u16>().map_err(|_| {
-            crate::SyathirError::Validation("SSRF protection: invalid port".into())
-        })?;
+        let p = p_str
+            .parse::<u16>()
+            .map_err(|_| crate::SyathirError::Validation("SSRF protection: invalid port".into()))?;
         (h, p)
     } else {
         (authority, default_port)
@@ -338,11 +364,10 @@ pub fn parse_and_validate_outbound_host(raw_url: &str) -> crate::Result<(String,
                         && p[2..].chars().all(|c| c.is_ascii_hexdigit())))
         });
     if all_numeric_like {
-
         let canonical = parts.len() == 4
-            && parts
-                .iter()
-                .all(|p| p.chars().all(|c| c.is_ascii_digit()) && (p.len() == 1 || !p.starts_with('0')));
+            && parts.iter().all(|p| {
+                p.chars().all(|c| c.is_ascii_digit()) && (p.len() == 1 || !p.starts_with('0'))
+            });
         if !canonical {
             return Err(crate::SyathirError::Validation(format!(
                 "SSRF protection: non-canonical/short/obfuscated IP host '{host}' is not allowed"
@@ -422,7 +447,8 @@ pub async fn resolve_safe_host(host: &str) -> std::io::Result<Vec<std::net::Sock
 }
 
 pub fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    use subtle::ConstantTimeEq;
+    a.len() == b.len() && bool::from(a.ct_eq(b))
 }
 
 pub fn extract_bearer_token(auth_header: &str) -> Option<&str> {
@@ -547,14 +573,8 @@ mod tests {
         let peer: IpAddr = "192.0.2.1".parse().unwrap();
 
         let fwd = "for=192.0.2.60;proto=http;by=203.0.113.43, for=198.51.100.17";
-        let resolved = extract_client_ip_from_headers(
-            Some(peer),
-            Some(fwd),
-            None,
-            None,
-            &trusted,
-            "fallback",
-        );
+        let resolved =
+            extract_client_ip_from_headers(Some(peer), Some(fwd), None, None, &trusted, "fallback");
 
         assert_eq!(resolved, "198.51.100.17");
 
@@ -578,5 +598,27 @@ mod tests {
             "fallback",
         );
         assert_eq!(resolved_v6, "2001:db8:cafe::17");
+    }
+
+    #[test]
+    fn test_ipv4_mapped_ipv6_trusted_proxy() {
+        let mapped_loopback: IpAddr = "::ffff:127.0.0.1".parse().unwrap();
+        assert!(is_trusted_proxy(
+            &mapped_loopback,
+            &["127.0.0.1".to_string()]
+        ));
+        assert!(is_trusted_proxy(
+            &mapped_loopback,
+            &["127.0.0.0/8".to_string()]
+        ));
+        let mapped_private: IpAddr = "::ffff:10.0.0.5".parse().unwrap();
+        assert!(is_trusted_proxy(
+            &mapped_private,
+            &["10.0.0.0/8".to_string()]
+        ));
+        assert!(!is_trusted_proxy(
+            &mapped_private,
+            &["127.0.0.1".to_string()]
+        ));
     }
 }

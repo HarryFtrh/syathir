@@ -106,9 +106,7 @@ pub(super) fn parse_sql_references(sql: &str) -> ParsedSqlRefs {
             i += 1;
         }
         while i < tokens.len() {
-            if is_ident_word(&tokens[i])
-                && upper.get(i + 1).map(String::as_str) == Some("AS")
-            {
+            if is_ident_word(&tokens[i]) && upper.get(i + 1).map(String::as_str) == Some("AS") {
                 refs.ctes.insert(clean_sql_ident(&tokens[i]));
                 // Skip balanced parens after AS
                 if tokens.get(i + 2).map(String::as_str) == Some("(") {
@@ -128,10 +126,7 @@ pub(super) fn parse_sql_references(sql: &str) -> ParsedSqlRefs {
                     }
                 }
             }
-            if matches!(
-                upper[i].as_str(),
-                "SELECT" | "INSERT" | "UPDATE" | "DELETE"
-            ) {
+            if matches!(upper[i].as_str(), "SELECT" | "INSERT" | "UPDATE" | "DELETE") {
                 break;
             }
             i += 1;
@@ -148,7 +143,10 @@ pub(super) fn parse_sql_references(sql: &str) -> ParsedSqlRefs {
                 && matches!(upper[i - 1].as_str(), "EXTRACT" | "DISTINCT" | "TRIM"));
         if expects_table {
             if let Some(tbl_tok) = tokens.get(i + 1) {
-                if tbl_tok != "(" && is_ident_word(tbl_tok) && !is_sql_keyword(&tbl_tok.to_ascii_uppercase()) {
+                if tbl_tok != "("
+                    && is_ident_word(tbl_tok)
+                    && !is_sql_keyword(&tbl_tok.to_ascii_uppercase())
+                {
                     let tbl = clean_sql_ident(tbl_tok);
                     if !tbl.contains('{') && !tbl.contains('}') {
                         refs.tables.insert(tbl.clone());
@@ -157,7 +155,8 @@ pub(super) fn parse_sql_references(sql: &str) -> ParsedSqlRefs {
                             if next_tok.eq_ignore_ascii_case("AS") {
                                 if let Some(alias_tok) = tokens.get(i + 3) {
                                     if is_ident_word(alias_tok) {
-                                        refs.aliases.insert(clean_sql_ident(alias_tok), tbl.clone());
+                                        refs.aliases
+                                            .insert(clean_sql_ident(alias_tok), tbl.clone());
                                     }
                                 }
                             } else if is_ident_word(next_tok)
@@ -198,7 +197,10 @@ pub(super) fn collect_unqualified_columns(
     refs: &mut ParsedSqlRefs,
 ) {
     // 1. `INSERT INTO tbl (col1, col2, ...)`
-    if let Some(pos) = upper.windows(2).position(|w| w[0] == "INSERT" && w[1] == "INTO") {
+    if let Some(pos) = upper
+        .windows(2)
+        .position(|w| w[0] == "INSERT" && w[1] == "INTO")
+    {
         if let Some(open_pos) = tokens[pos..].iter().position(|t| t == "(") {
             let start = pos + open_pos + 1;
             let before_values = tokens[pos..start]
@@ -255,8 +257,8 @@ pub(super) fn collect_unqualified_columns(
                     continue;
                 }
                 if is_ident_word(&tokens[i]) && !is_sql_keyword(&upper[i]) {
-                    let prev_is_dot_or_as = i > sel_pos + 1
-                        && (tokens[i - 1] == "." || upper[i - 1] == "AS");
+                    let prev_is_dot_or_as =
+                        i > sel_pos + 1 && (tokens[i - 1] == "." || upper[i - 1] == "AS");
                     let next_is_dot_or_call = tokens
                         .get(i + 1)
                         .map(|t| t == "." || t == "(")
@@ -283,13 +285,26 @@ pub(super) fn collect_unqualified_columns(
             if is_ident_word(&tokens[i]) && !is_sql_keyword(&upper[i]) {
                 let prev_is_dot_or_op = i > where_pos + 1
                     && (tokens[i - 1] == "."
-                        || matches!(tokens[i - 1].as_str(), "=" | "<" | ">" | "<=" | ">=" | "!=" | "<>"));
+                        || matches!(
+                            tokens[i - 1].as_str(),
+                            "=" | "<" | ">" | "<=" | ">=" | "!=" | "<>"
+                        ));
                 let next_is_comp = tokens
                     .get(i + 1)
                     .map(|t| {
                         matches!(
                             t.to_ascii_uppercase().as_str(),
-                            "=" | "<" | ">" | "<=" | ">=" | "!=" | "<>" | "IS" | "IN" | "LIKE" | "ILIKE" | "BETWEEN"
+                            "=" | "<"
+                                | ">"
+                                | "<="
+                                | ">="
+                                | "!="
+                                | "<>"
+                                | "IS"
+                                | "IN"
+                                | "LIKE"
+                                | "ILIKE"
+                                | "BETWEEN"
                         )
                     })
                     .unwrap_or(false);
@@ -335,15 +350,22 @@ pub(super) fn audit_handler_extractors(
         };
 
         let sig_params = &stripped[open_abs + 1..close_abs];
-        let close_line_no = stripped[..close_abs].bytes().filter(|&b| b == b'\n').count() + 1;
-        let fn_allowed_raw_json = has_allow_annotation_range(&raw_lines, line_no, close_line_no, "allow-raw-json");
+        let close_line_no = stripped[..close_abs]
+            .bytes()
+            .filter(|&b| b == b'\n')
+            .count()
+            + 1;
+        let fn_allowed_raw_json =
+            has_allow_annotation_range(&raw_lines, line_no, close_line_no, "allow-raw-json");
 
         for param in split_top_level_angles_parens_commas(sig_params) {
             let p = param.trim();
             if p.is_empty() || p == "self" || p == "&self" || p == "&mut self" {
                 continue;
             }
-            if !fn_allowed_raw_json && (contains_bare_extractor(p, "Json") || contains_bare_extractor(p, "Form")) {
+            if !fn_allowed_raw_json
+                && (contains_bare_extractor(p, "Json") || contains_bare_extractor(p, "Form"))
+            {
                 let kind = if contains_bare_extractor(p, "Json") {
                     "Json<T>"
                 } else {
@@ -433,4 +455,3 @@ pub(super) fn extract_generic_inner<'a>(param: &'a str, name: &str) -> Option<&'
     }
     None
 }
-

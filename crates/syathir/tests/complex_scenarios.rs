@@ -15,7 +15,9 @@ use syathir::http::axum::http::{Request, StatusCode};
 use syathir::http::csrf_middleware;
 use syathir::limiter::{DatabaseLimiter, LimiterDriver};
 use syathir::orm::{Db, Record as RecordTrait, SqlExt};
-use syathir::workflow::{DatabaseWorkflowStore, WorkflowOutcome, WorkflowRunner, WorkflowState, WorkflowStore};
+use syathir::workflow::{
+    DatabaseWorkflowStore, WorkflowOutcome, WorkflowRunner, WorkflowState, WorkflowStore,
+};
 use syathir::{App, AppBootExt, Record};
 use tower::ServiceExt;
 
@@ -87,8 +89,12 @@ async fn multi_tenant_concurrent_crud_isolation() {
     let t2_rows = TenantOrder::all(&t2).await.unwrap();
     assert_eq!(t1_rows.len(), 5);
     assert_eq!(t2_rows.len(), 5);
-    assert!(t1_rows.iter().all(|r| r.tenant_id == 1 && r.code.starts_with("T1-")));
-    assert!(t2_rows.iter().all(|r| r.tenant_id == 2 && r.code.starts_with("T2-")));
+    assert!(t1_rows
+        .iter()
+        .all(|r| r.tenant_id == 1 && r.code.starts_with("T1-")));
+    assert!(t2_rows
+        .iter()
+        .all(|r| r.tenant_id == 2 && r.code.starts_with("T2-")));
 }
 
 #[tokio::test]
@@ -133,7 +139,9 @@ async fn full_auth_2fa_change_password_and_refresh_reuse_attack_lifecycle() {
         .unwrap();
     assert_eq!(reg.status(), StatusCode::CREATED);
     let reg_json: serde_json::Value = serde_json::from_slice(
-        &syathir::http::axum::body::to_bytes(reg.into_body(), 65536).await.unwrap(),
+        &syathir::http::axum::body::to_bytes(reg.into_body(), 65536)
+            .await
+            .unwrap(),
     )
     .unwrap();
     let token1 = reg_json["token"].as_str().unwrap().to_string();
@@ -152,11 +160,16 @@ async fn full_auth_2fa_change_password_and_refresh_reuse_attack_lifecycle() {
         .unwrap();
     assert_eq!(setup.status(), StatusCode::OK);
     let setup_json: serde_json::Value = serde_json::from_slice(
-        &syathir::http::axum::body::to_bytes(setup.into_body(), 65536).await.unwrap(),
+        &syathir::http::axum::body::to_bytes(setup.into_body(), 65536)
+            .await
+            .unwrap(),
     )
     .unwrap();
     let secret = setup_json["secret"].as_str().unwrap().to_string();
-    let recovery_code = setup_json["recovery_codes"][0].as_str().unwrap().to_string();
+    let recovery_code = setup_json["recovery_codes"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
     let code = Totp::new(&secret).unwrap().generate_current_code().unwrap();
 
     let verify = router
@@ -182,7 +195,8 @@ async fn full_auth_2fa_change_password_and_refresh_reuse_attack_lifecycle() {
                 .uri("/login")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({ "email": "alice@complex.test", "password": "Password123!" }).to_string(),
+                    json!({ "email": "alice@complex.test", "password": "Password123!" })
+                        .to_string(),
                 ))
                 .unwrap(),
         )
@@ -288,14 +302,19 @@ async fn full_auth_2fa_change_password_and_refresh_reuse_attack_lifecycle() {
     assert_eq!(old_me.status(), StatusCode::UNAUTHORIZED);
 
     let refresh_store = RefreshTokenStore::from_env();
-    let pair1 = refresh_store.issue_pair(tokens.as_ref(), "1").await.unwrap();
+    let pair1 = refresh_store
+        .issue_pair(tokens.as_ref(), "1")
+        .await
+        .unwrap();
     let pair2 = refresh_store
         .rotate(tokens.as_ref(), &pair1.refresh_token)
         .await
         .unwrap();
     assert!(tokens.subject(&pair2.access_token).await.unwrap().is_some());
 
-    let reuse = refresh_store.rotate(tokens.as_ref(), &pair1.refresh_token).await;
+    let reuse = refresh_store
+        .rotate(tokens.as_ref(), &pair1.refresh_token)
+        .await;
     assert!(reuse.is_err(), "reused refresh token must fail");
     assert!(
         tokens.subject(&pair2.access_token).await.unwrap().is_none(),
@@ -382,7 +401,10 @@ async fn outbox_tx_atomicity_and_saga_compensation_with_concurrent_signal() {
         })
         .await;
     assert!(res.is_err());
-    assert_eq!(*comp_order.lock().await, vec!["refund_card", "release_stock"]);
+    assert_eq!(
+        *comp_order.lock().await,
+        vec!["refund_card", "release_stock"]
+    );
 }
 
 #[tokio::test]
@@ -392,9 +414,15 @@ async fn database_cache_increment_and_limiter_atomic_concurrency() {
     cache.ensure_table().await.unwrap();
 
     for _ in 0..5 {
-        cache.increment("counter:seq", 2, Duration::from_secs(60)).await.unwrap();
+        cache
+            .increment("counter:seq", 2, Duration::from_secs(60))
+            .await
+            .unwrap();
     }
-    assert_eq!(cache.get("counter:seq").await.unwrap().as_deref(), Some("10"));
+    assert_eq!(
+        cache.get("counter:seq").await.unwrap().as_deref(),
+        Some("10")
+    );
 
     let limiter = Arc::new(DatabaseLimiter::new(db.conn.clone()));
     limiter.ensure_table().await.unwrap();
@@ -404,7 +432,12 @@ async fn database_cache_increment_and_limiter_atomic_concurrency() {
         let lim = limiter.clone();
         let cnt = allowed_count.clone();
         handles.push(tokio::spawn(async move {
-            if lim.hit("burst-key", 5, Duration::from_secs(60)).await.unwrap().allowed {
+            if lim
+                .hit("burst-key", 5, Duration::from_secs(60))
+                .await
+                .unwrap()
+                .allowed
+            {
                 cnt.fetch_add(1, Ordering::SeqCst);
             }
         }));
@@ -450,7 +483,9 @@ async fn full_http_security_pipeline_no_html_leak_and_boot_search_fail_fast() {
         .unwrap();
     assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
     let nf_body = String::from_utf8_lossy(
-        &syathir::http::axum::body::to_bytes(not_found.into_body(), 65536).await.unwrap(),
+        &syathir::http::axum::body::to_bytes(not_found.into_body(), 65536)
+            .await
+            .unwrap(),
     )
     .to_string();
     assert!(!nf_body.contains("<html"));

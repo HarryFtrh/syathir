@@ -151,7 +151,6 @@ fn parse_route_calls_with_prefix(
     let bytes = code.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-
         let rest = &bytes[i..];
         let (direct_method, is_route, kw_len) = if rest.starts_with(b".route(") {
             (None, true, ".route(".len())
@@ -236,7 +235,11 @@ fn truncate(s: &str, max: usize) -> String {
 fn join_paths(prefix: &str, path: &str) -> String {
     let prefix = prefix.trim_end_matches('/');
     if prefix.is_empty() {
-        return if path.is_empty() { "/".into() } else { path.to_string() };
+        return if path.is_empty() {
+            "/".into()
+        } else {
+            path.to_string()
+        };
     }
     if path.is_empty() || path == "/" {
         prefix.to_string()
@@ -286,7 +289,6 @@ fn mask_non_code(src: &str) -> String {
             b'r' if matches!(b.get(i + 1), Some(b'"') | Some(b'#'))
                 && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')) =>
             {
-
                 let mut j = i + 1;
                 let mut hashes = 0;
                 while b.get(j) == Some(&b'#') {
@@ -303,7 +305,14 @@ fn mask_non_code(src: &str) -> String {
                     if j >= b.len() {
                         break;
                     }
-                    if b[j] == b'"' && b[j + 1..].iter().take(hashes).filter(|&&c| c == b'#').count() == hashes {
+                    if b[j] == b'"'
+                        && b[j + 1..]
+                            .iter()
+                            .take(hashes)
+                            .filter(|&&c| c == b'#')
+                            .count()
+                            == hashes
+                    {
                         break;
                     }
                     j += 1;
@@ -330,7 +339,6 @@ fn mask_non_code(src: &str) -> String {
                 i += 1;
             }
             b'\'' => {
-
                 if b.get(i + 1) == Some(&b'\\') {
                     if let Some(end) = b[i + 2..].iter().position(|&c| c == b'\'') {
                         out[i + 1..i + 2 + end].fill(b' ');
@@ -469,7 +477,10 @@ mod tests {
     use super::*;
 
     fn pairs(routes: &[RouteEntry]) -> Vec<(String, String)> {
-        routes.iter().map(|r| (r.method.clone(), r.path.clone())).collect()
+        routes
+            .iter()
+            .map(|r| (r.method.clone(), r.path.clone()))
+            .collect()
     }
 
     fn has(routes: &[RouteEntry], method: &str, path: &str) -> bool {
@@ -495,7 +506,6 @@ mod tests {
 
     #[test]
     fn test_multiline_route_with_chained_methods_and_inner_get() {
-
         let content = r#"
             .route(
                 "/storage/file",
@@ -566,12 +576,15 @@ mod tests {
             ("GET", "/storage/file"),
             ("GET", "/limited/action"),
             ("POST", "/payments/charge"),
-            ("GET", "/docs"),
-            ("GET", "/docs/swagger"),
+            ("GET", "/docs/openapi.json"),
             ("GET", "/catalog/products"),
             ("POST", "/catalog/products"),
         ] {
-            assert!(has(&routes, m, p), "missing {m} {p}; got {:?}", pairs(&routes));
+            assert!(
+                has(&routes, m, p),
+                "missing {m} {p}; got {:?}",
+                pairs(&routes)
+            );
         }
     }
 

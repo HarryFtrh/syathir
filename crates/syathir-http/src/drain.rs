@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use axum::extract::{Request, State};
 use axum::http::header::CONNECTION;
-use axum::http::HeaderValue;
+use axum::http::{HeaderValue, Version};
 use axum::middleware::Next;
 use axum::response::Response;
 
@@ -13,7 +13,6 @@ pub struct ConnectionDrainState {
 }
 
 impl ConnectionDrainState {
-
     pub fn new() -> Self {
         Self {
             draining: Arc::new(AtomicBool::new(false)),
@@ -34,9 +33,13 @@ pub async fn connection_drain_middleware(
     req: Request,
     next: Next,
 ) -> Response {
-    let is_draining = drain_state.is_draining();
+    let is_http1 = matches!(
+        req.version(),
+        Version::HTTP_09 | Version::HTTP_10 | Version::HTTP_11
+    );
     let mut response = next.run(req).await;
-    if is_draining {
+    // RFC 9113 §8.2.2 forbids `Connection` header fields on HTTP/2+ responses.
+    if is_http1 && drain_state.is_draining() {
         response
             .headers_mut()
             .insert(CONNECTION, HeaderValue::from_static("close"));
@@ -47,9 +50,9 @@ pub async fn connection_drain_middleware(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
     use axum::routing::get;
     use axum::Router;
-    use axum::http::StatusCode;
     use tower::ServiceExt;
 
     #[tokio::test]
@@ -76,8 +79,18 @@ mod tests {
             .uri("/test")
             .body(axum::body::Body::empty())
             .unwrap();
-        let res = app.oneshot(req).await.unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(res.headers().get(CONNECTION).unwrap(), "close");
+
+        // RFC 9113: HTTP/2 responses MUST NOT include `Connection: close`.
+        let h2_req = axum::http::Request::builder()
+            .version(Version::HTTP_2)
+            .uri("/test")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let h2_res = app.oneshot(h2_req).await.unwrap();
+        assert_eq!(h2_res.status(), StatusCode::OK);
+        assert!(!h2_res.headers().contains_key(CONNECTION));
     }
 }

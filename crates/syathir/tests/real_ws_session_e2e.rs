@@ -68,7 +68,10 @@ async fn suite_b_cors_preflight_security_headers_and_csrf_cookie_session() {
         .expect("seed bob");
 
     let token_store = DatabaseTokenStore::new(Arc::new(db.conn.clone())).with_table(&tokens_table);
-    token_store.ensure_table().await.expect("ensure tokens table");
+    token_store
+        .ensure_table()
+        .await
+        .expect("ensure tokens table");
     let auth = Auth::with_all(
         Arc::new(provider),
         Arc::new(token_store),
@@ -78,7 +81,10 @@ async fn suite_b_cors_preflight_security_headers_and_csrf_cookie_session() {
 
     let csrf_routes = axum::Router::new()
         .route("/csrf-init", get(|| async { Json(json!({ "ok": true })) }))
-        .route("/csrf-submit", post(|| async { Json(json!({ "submitted": true })) }))
+        .route(
+            "/csrf-submit",
+            post(|| async { Json(json!({ "submitted": true })) }),
+        )
         .layer(middleware::from_fn(csrf_middleware));
 
     let app = App::new()
@@ -146,7 +152,11 @@ async fn suite_b_cors_preflight_security_headers_and_csrf_cookie_session() {
     let client = HttpClient::new().allow_private_ips(true);
 
     // 3. CSRF + Security headers: GET issues CSRF cookie, POST without token -> 403, POST with matching token -> 200
-    let init_res = client.get(format!("{base}/csrf-init")).send().await.unwrap();
+    let init_res = client
+        .get(format!("{base}/csrf-init"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(init_res.status(), 200);
     assert_eq!(init_res.header("x-content-type-options"), Some("nosniff"));
     let csrf_cookie = init_res
@@ -167,7 +177,11 @@ async fn suite_b_cors_preflight_security_headers_and_csrf_cookie_session() {
         .send()
         .await
         .unwrap();
-    assert_eq!(blocked.status(), 403, "POST without CSRF token must be rejected 403");
+    assert_eq!(
+        blocked.status(),
+        403,
+        "POST without CSRF token must be rejected 403"
+    );
 
     let allowed = client
         .post(format!("{base}/csrf-submit"))
@@ -177,7 +191,11 @@ async fn suite_b_cors_preflight_security_headers_and_csrf_cookie_session() {
         .send()
         .await
         .unwrap();
-    assert_eq!(allowed.status(), 200, "POST with valid CSRF token must succeed 200");
+    assert_eq!(
+        allowed.status(),
+        200,
+        "POST with valid CSRF token must succeed 200"
+    );
 
     // 4. Stateful Cookie Session attributes + Session Regeneration (no session fixation)
     let login1 = client
@@ -191,8 +209,14 @@ async fn suite_b_cors_preflight_security_headers_and_csrf_cookie_session() {
         .header("set-cookie")
         .expect("login must set session cookie")
         .to_string();
-    assert!(sc1.contains("HttpOnly"), "session cookie must be HttpOnly: {sc1}");
-    assert!(sc1.contains("SameSite="), "session cookie must set SameSite: {sc1}");
+    assert!(
+        sc1.contains("HttpOnly"),
+        "session cookie must be HttpOnly: {sc1}"
+    );
+    assert!(
+        sc1.contains("SameSite="),
+        "session cookie must set SameSite: {sc1}"
+    );
     let tok1 = login1.json_body::<Value>().unwrap()["token"]
         .as_str()
         .unwrap()
@@ -209,7 +233,10 @@ async fn suite_b_cors_preflight_security_headers_and_csrf_cookie_session() {
         .as_str()
         .unwrap()
         .to_string();
-    assert_ne!(tok1, tok2, "re-login must regenerate a brand new session token");
+    assert_ne!(
+        tok1, tok2,
+        "re-login must regenerate a brand new session token"
+    );
 
     srv.abort();
     let _ = db
@@ -324,7 +351,11 @@ async fn suite_b_postgres_rls_multi_tenant_pool_isolation_20x_parallel() {
     for i in 0..20usize {
         let db = app_db.clone();
         let tbl = tbl.clone();
-        let tenant = if i % 2 == 0 { "tenant-alpha" } else { "tenant-beta" };
+        let tenant = if i % 2 == 0 {
+            "tenant-alpha"
+        } else {
+            "tenant-beta"
+        };
         let expected_secret = if i % 2 == 0 {
             "ALPHA-ONLY-SECRET"
         } else {
@@ -341,7 +372,10 @@ async fn suite_b_postgres_rls_multi_tenant_pool_isolation_20x_parallel() {
             .await
             .expect("SET LOCAL app.tenant_id");
             let rows = tx
-                .query_all(Statement::from_string(tb, format!("SELECT secret FROM {tbl}")))
+                .query_all(Statement::from_string(
+                    tb,
+                    format!("SELECT secret FROM {tbl}"),
+                ))
                 .await
                 .expect("query RLS rows");
             assert_eq!(rows.len(), 1, "tenant {tenant} must see strictly 1 row");
@@ -357,11 +391,17 @@ async fn suite_b_postgres_rls_multi_tenant_pool_isolation_20x_parallel() {
     drop(app_db);
     let _ = admin_db
         .conn
-        .execute(Statement::from_string(backend, format!("DROP TABLE IF EXISTS {tbl}")))
+        .execute(Statement::from_string(
+            backend,
+            format!("DROP TABLE IF EXISTS {tbl}"),
+        ))
         .await;
     let _ = admin_db
         .conn
-        .execute(Statement::from_string(backend, format!("DROP ROLE IF EXISTS {role}")))
+        .execute(Statement::from_string(
+            backend,
+            format!("DROP ROLE IF EXISTS {role}"),
+        ))
         .await;
 }
 
@@ -416,7 +456,10 @@ async fn suite_b_sql_injection_and_mass_assignment_protection() {
         "malicious order_by identifier must be rejected"
     );
     assert!(
-        db.table("users; DROP TABLE users;--").count().await.is_err(),
+        db.table("users; DROP TABLE users;--")
+            .count()
+            .await
+            .is_err(),
         "malicious table identifier must be rejected"
     );
 
@@ -435,7 +478,10 @@ async fn suite_b_sql_injection_and_mass_assignment_protection() {
 
     let _ = db
         .conn
-        .execute(Statement::from_string(backend, format!("DROP TABLE IF EXISTS {tbl}")))
+        .execute(Statement::from_string(
+            backend,
+            format!("DROP TABLE IF EXISTS {tbl}"),
+        ))
         .await;
 }
 
@@ -501,7 +547,10 @@ async fn suite_b_large_16mb_stream_upload_to_s3_and_413_payload_limit() {
 
     // 1. Real TCP server enforcing 64 KiB body limit -> 128 KiB POST must return 413 Payload Too Large!
     let app = Router::new()
-        .route("/upload", post(|body: Bytes| async move { format!("{}", body.len()) }))
+        .route(
+            "/upload",
+            post(|body: Bytes| async move { format!("{}", body.len()) }),
+        )
         .layer(DefaultBodyLimit::max(64 * 1024));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -517,7 +566,11 @@ async fn suite_b_large_16mb_stream_upload_to_s3_and_413_payload_limit() {
         .send()
         .await
         .expect("POST oversized payload");
-    assert_eq!(res_413.status(), 413, "oversized body must return 413 Payload Too Large");
+    assert_eq!(
+        res_413.status(),
+        413,
+        "oversized body must return 413 Payload Too Large"
+    );
     srv.abort();
 
     // 2. Real 16 MB streaming upload & streaming download on RustFS S3
@@ -541,9 +594,15 @@ async fn suite_b_large_16mb_stream_upload_to_s3_and_413_payload_limit() {
 
     let mut reader = s3.get_stream(&key).await.expect("S3 16MB get_stream");
     let mut downloaded = Vec::with_capacity(SIZE_16MB);
-    reader.read_to_end(&mut downloaded).await.expect("read 16MB stream");
+    reader
+        .read_to_end(&mut downloaded)
+        .await
+        .expect("read 16MB stream");
     assert_eq!(downloaded.len(), SIZE_16MB);
-    assert_eq!(downloaded, payload, "16MB streamed bytes must match bit-for-bit");
+    assert_eq!(
+        downloaded, payload,
+        "16MB streamed bytes must match bit-for-bit"
+    );
 
     s3.delete(&key).await.expect("cleanup 16MB object");
 }
@@ -613,7 +672,10 @@ async fn suite_b_http_compression_etag_304_and_keep_alive() {
         let mut buf = Vec::new();
         s.read_to_end(&mut buf).await.unwrap();
         let resp = String::from_utf8_lossy(&buf);
-        assert!(resp.starts_with("HTTP/1.1 304"), "expected 304 Not Modified, got:\n{resp}");
+        assert!(
+            resp.starts_with("HTTP/1.1 304"),
+            "expected 304 Not Modified, got:\n{resp}"
+        );
     }
 
     // 3. Single TCP socket HTTP/1.1 Keep-Alive reuse for 3 sequential requests
@@ -621,9 +683,7 @@ async fn suite_b_http_compression_etag_304_and_keep_alive() {
         let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
         for i in 0..3 {
             let conn = if i == 2 { "close" } else { "keep-alive" };
-            let req = format!(
-                "GET /asset HTTP/1.1\r\nHost: {addr}\r\nConnection: {conn}\r\n\r\n"
-            );
+            let req = format!("GET /asset HTTP/1.1\r\nHost: {addr}\r\nConnection: {conn}\r\n\r\n");
             s.write_all(req.as_bytes()).await.unwrap();
             let mut chunk = vec![0u8; 4096];
             let n = s.read(&mut chunk).await.unwrap();
@@ -698,7 +758,10 @@ async fn suite_b_cookie_only_session_auth_csrf_and_logout_revocation() {
         .expect("seed cookie user");
 
     let token_store = DatabaseTokenStore::new(Arc::new(db.conn.clone())).with_table(&tokens_table);
-    token_store.ensure_table().await.expect("ensure tokens table");
+    token_store
+        .ensure_table()
+        .await
+        .expect("ensure tokens table");
     let auth = Auth::with_all(
         Arc::new(provider),
         Arc::new(token_store),
@@ -755,11 +818,22 @@ async fn suite_b_cookie_only_session_auth_csrf_and_logout_revocation() {
         .send()
         .await
         .unwrap();
-    assert_eq!(me.status(), 200, "Cookie-only auth on /auth/me must succeed");
-    assert_eq!(me.json_body::<serde_json::Value>().unwrap()["email"], "cookie@syathir.test");
+    assert_eq!(
+        me.status(),
+        200,
+        "Cookie-only auth on /auth/me must succeed"
+    );
+    assert_eq!(
+        me.json_body::<serde_json::Value>().unwrap()["email"],
+        "cookie@syathir.test"
+    );
 
     // 3. Obtain CSRF cookie, verify POST /csrf-action fails 403 without header & succeeds 200 with both cookies + header
-    let seed = client.get(format!("{base}/csrf-seed")).send().await.unwrap();
+    let seed = client
+        .get(format!("{base}/csrf-seed"))
+        .send()
+        .await
+        .unwrap();
     let csrf_kv = seed
         .header("set-cookie")
         .expect("CSRF cookie")
@@ -785,7 +859,11 @@ async fn suite_b_cookie_only_session_auth_csrf_and_logout_revocation() {
         .send()
         .await
         .unwrap();
-    assert_eq!(with_csrf.status(), 200, "Cookie-only auth + valid CSRF must return 200");
+    assert_eq!(
+        with_csrf.status(),
+        200,
+        "Cookie-only auth + valid CSRF must return 200"
+    );
     assert_eq!(
         with_csrf.json_body::<serde_json::Value>().unwrap()["actor"],
         "cookie@syathir.test"
@@ -994,7 +1072,9 @@ async fn suite_b_real_tls_http2_alpn_via_caddy() {
         "expected real TLS HTTP/2 200 via Caddy, got:\n{output_str}"
     );
     assert!(
-        output_str.to_ascii_lowercase().contains("x-content-type-options: nosniff"),
+        output_str
+            .to_ascii_lowercase()
+            .contains("x-content-type-options: nosniff"),
         "security headers must survive HTTP/2 reverse proxy"
     );
 

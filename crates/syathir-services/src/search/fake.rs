@@ -1,5 +1,5 @@
-use std::sync::{Arc, RwLock};
 use async_trait::async_trait;
+use std::sync::{Arc, RwLock};
 use syathir_core::Result;
 
 use crate::search::document::{SearchDocument, Searchable};
@@ -126,7 +126,12 @@ impl SearchEngine for SearchFake {
             .map(|(_, doc)| doc.clone())
             .collect();
         let total = docs.len() as u64;
-        Ok(RawSearchResult::new(docs, total, query.page, query.per_page))
+        Ok(RawSearchResult::new(
+            docs,
+            total,
+            query.page,
+            query.per_page,
+        ))
     }
 
     async fn index_documents(&self, index: &str, docs: &[SearchDocument]) -> Result<()> {
@@ -194,7 +199,10 @@ mod tests {
         fake.assert_nothing_indexed();
         fake.assert_nothing_deleted();
 
-        let p1 = Product { id: "p1".to_string(), name: "Rust Book".to_string() };
+        let p1 = Product {
+            id: "p1".to_string(),
+            name: "Rust Book".to_string(),
+        };
         search.index(&[p1]).await.unwrap();
 
         fake.assert_indexed::<Product>("p1");

@@ -24,7 +24,6 @@ pub enum ProxyStatusError {
 }
 
 impl ProxyStatusError {
-
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::DnsTimeout => "dns_timeout",
@@ -53,7 +52,6 @@ impl fmt::Display for ProxyStatusError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyStatus {
-
     pub proxy_name: String,
 
     pub error: Option<ProxyStatusError>,
@@ -64,7 +62,6 @@ pub struct ProxyStatus {
 }
 
 impl ProxyStatus {
-
     pub fn new(proxy_name: impl Into<String>) -> Self {
         Self {
             proxy_name: proxy_name.into(),
@@ -114,7 +111,6 @@ impl fmt::Display for ProxyStatus {
 }
 
 pub trait WithProxyStatus {
-
     fn with_proxy_status(self, ps: ProxyStatus) -> Self;
 }
 

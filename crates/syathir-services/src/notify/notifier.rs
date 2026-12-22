@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use syathir_core::{Result, SyathirError};
 use crate::mail::Mail;
+use syathir_core::{Result, SyathirError};
 
 #[cfg(feature = "database-notification")]
 use crate::notify::channels::SqlDatabaseChannel;

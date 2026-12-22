@@ -10,7 +10,6 @@ pub const HEADER_REQUEST_ID: &str = crate::config::DEFAULT_REQUEST_ID_HEADER;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct W3cTraceContext {
-
     pub version: String,
 
     pub trace_id: String,
@@ -25,7 +24,6 @@ pub struct W3cTraceContext {
 }
 
 impl W3cTraceContext {
-
     pub fn trace_id(&self) -> &str {
         &self.trace_id
     }
@@ -132,7 +130,6 @@ pub struct W3cBaggage {
 }
 
 impl W3cBaggage {
-
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
@@ -291,11 +288,23 @@ mod tests {
         assert!(ctx.is_sampled());
         assert_eq!(ctx.tracestate.as_deref(), Some("rojo=1,congo=2"));
 
-        assert!(W3cTraceContext::parse("ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", None).is_none());
+        assert!(W3cTraceContext::parse(
+            "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            None
+        )
+        .is_none());
 
-        assert!(W3cTraceContext::parse("00-00000000000000000000000000000000-00f067aa0ba902b7-01", None).is_none());
+        assert!(W3cTraceContext::parse(
+            "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+            None
+        )
+        .is_none());
 
-        assert!(W3cTraceContext::parse("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01", None).is_none());
+        assert!(W3cTraceContext::parse(
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+            None
+        )
+        .is_none());
     }
 
     #[test]
@@ -333,7 +342,10 @@ mod tests {
 
         let parsed_child = W3cTraceContext::parse(tp.as_deref().unwrap(), None).unwrap();
         assert_eq!(parsed_child.trace_id, root.trace_id);
-        assert_eq!(parsed_child.parent_id.as_deref(), Some(root.span_id.as_str()));
+        assert_eq!(
+            parsed_child.parent_id.as_deref(),
+            Some(root.span_id.as_str())
+        );
         assert_eq!(bg.as_deref(), Some("task=daily_sync"));
         assert!(current_trace_context().is_none());
     }

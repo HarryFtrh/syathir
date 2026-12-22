@@ -291,9 +291,9 @@ impl ClickHouseTableBuilder {
         let safe_expr = sanitize_partition_expr(&expr.into());
         let raw_type = validate_ch_expr(&index_type.into());
         let valid_type_chars = !raw_type.is_empty()
-            && raw_type
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '(' | ')' | ',' | '.' | ' '))
+            && raw_type.chars().all(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, '_' | '(' | ')' | ',' | '.' | ' ')
+            })
             && raw_type.chars().filter(|&c| c == '(').count()
                 == raw_type.chars().filter(|&c| c == ')').count();
         let allowed_type = valid_type_chars

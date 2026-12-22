@@ -7,6 +7,13 @@ use std::time::{Duration, Instant};
 use syathir_core::{Result, SyathirError};
 
 const MAX_MIDDLEWARE_ENTRIES: usize = 10_000;
+const MAX_DEADLINE_SECS: u64 = 10 * 365 * 24 * 60 * 60;
+
+fn checked_deadline(now: Instant, dur: Duration) -> Instant {
+    now.checked_add(dur)
+        .or_else(|| now.checked_add(Duration::from_secs(MAX_DEADLINE_SECS)))
+        .unwrap_or(now)
+}
 
 #[derive(Clone, Default)]
 pub struct WithoutOverlapping {
@@ -45,8 +52,11 @@ impl WithoutOverlapping {
                 return None;
             }
         }
-        let token = self.next_token.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        map.insert(key.to_string(), (token, now + ttl));
+        let token = self
+            .next_token
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        map.insert(key.to_string(), (token, checked_deadline(now, ttl)));
         Some(token)
     }
 
@@ -168,7 +178,7 @@ impl ThrottlesExceptions {
                 entry.failures += 1;
                 entry.last_updated = now;
                 if entry.failures >= self.max_exceptions {
-                    entry.blocked_until = Some(now + self.cooldown);
+                    entry.blocked_until = Some(checked_deadline(now, self.cooldown));
                 }
                 Err(err)
             }
@@ -185,14 +195,18 @@ mod tests {
         let guard = WithoutOverlapping::new();
         assert!(guard.try_acquire("invoice:42", Duration::from_secs(30)));
         let skipped = guard
-            .run("invoice:42", Duration::from_secs(30), async { Ok::<_, SyathirError>(1) })
+            .run("invoice:42", Duration::from_secs(30), async {
+                Ok::<_, SyathirError>(1)
+            })
             .await
             .unwrap();
         assert_eq!(skipped, None);
 
         guard.release("invoice:42");
         let executed = guard
-            .run("invoice:42", Duration::from_secs(30), async { Ok::<_, SyathirError>(99) })
+            .run("invoice:42", Duration::from_secs(30), async {
+                Ok::<_, SyathirError>(99)
+            })
             .await
             .unwrap();
         assert_eq!(executed, Some(99));
@@ -203,13 +217,17 @@ mod tests {
         let throttle = ThrottlesExceptions::new(2, Duration::from_secs(30));
 
         assert!(throttle
-            .run("sync:mp", async { Err::<(), _>(SyathirError::Internal("boom 1".into())) })
+            .run("sync:mp", async {
+                Err::<(), _>(SyathirError::Internal("boom 1".into()))
+            })
             .await
             .is_err());
         assert!(!throttle.is_throttled("sync:mp"));
 
         assert!(throttle
-            .run("sync:mp", async { Err::<(), _>(SyathirError::Internal("boom 2".into())) })
+            .run("sync:mp", async {
+                Err::<(), _>(SyathirError::Internal("boom 2".into()))
+            })
             .await
             .is_err());
         assert!(throttle.is_throttled("sync:mp"));

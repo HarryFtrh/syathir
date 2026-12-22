@@ -1,6 +1,6 @@
-use std::collections::HashMap;
-use serde::{Deserialize, Serialize};
 use crate::gate::Gate;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 fn default_role() -> String {
     String::new()
@@ -36,7 +36,6 @@ impl Default for User {
 }
 
 impl User {
-
     pub fn new(id: i64, email: impl Into<String>, name: impl Into<String>) -> Self {
         Self {
             id,
@@ -127,6 +126,9 @@ impl Authorizable for User {
     }
 
     fn has_role(&self, role: &str) -> bool {
+        if role.is_empty() {
+            return false;
+        }
         self.role == role || self.roles.iter().any(|r| r == role)
     }
 
@@ -140,5 +142,25 @@ impl Authorizable for User {
 
     fn has_permission(&self, permission: &str) -> bool {
         self.permissions.iter().any(|p| p == permission)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_role_never_matches() {
+        let user = User::new(1, "no-role@example.com", "No Role");
+        assert!(!user.has_role(""));
+        assert!(!user.has_any_role(&[""]));
+        assert!(!user.has_all_roles(&[""]));
+
+        let explicit_empty = User::new(2, "empty@example.com", "Empty").with_role("");
+        assert!(!explicit_empty.has_role(""));
+
+        let admin = User::new(3, "admin@example.com", "Admin").with_role("admin");
+        assert!(admin.has_role("admin"));
+        assert!(!admin.has_role(""));
     }
 }

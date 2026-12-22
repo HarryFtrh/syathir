@@ -1,7 +1,7 @@
 use super::super::ir::{Model, ResolvedType};
 use super::rust::to_snake;
 use super::sql::to_snake_plural;
-use super::{is_editable_field, resolve_pk_name, to_title};
+use super::{is_editable_field, is_sensitive_secret_field, resolve_pk_name, to_title};
 
 fn resolve_svelte_pk_name(model: &Model) -> String {
     resolve_pk_name(model)
@@ -17,7 +17,7 @@ pub fn generate_svelte_index(model: &Model) -> String {
     let mut cells = Vec::new();
 
     for f in &model.fields {
-        if f.name == "deleted_at" || f.scope.is_some() {
+        if f.name == "deleted_at" || f.scope.is_some() || is_sensitive_secret_field(&f.name) {
             continue;
         }
         let col_title = to_title(&f.name);
@@ -46,7 +46,7 @@ pub fn generate_svelte_index(model: &Model) -> String {
 
   function handleDelete(id: number | string) {{
     if (confirm('Are you sure you want to delete this {name}?')) {{
-      router.delete(`/{plural}/${{id}}`);
+      router.delete(`/{plural}/${{encodeURIComponent(String(id))}}`);
     }}
   }}
 </script>
@@ -84,8 +84,8 @@ pub fn generate_svelte_index(model: &Model) -> String {
           <tr>
 {cells}
             <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
-              <a href={{`/{plural}/${{item.{pk_name}}}`}} class="text-indigo-600 hover:text-indigo-900">View</a>
-              <a href={{`/{plural}/${{item.{pk_name}}}/edit`}} class="text-amber-600 hover:text-amber-900">Edit</a>
+              <a href={{`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}`}} class="text-indigo-600 hover:text-indigo-900">View</a>
+              <a href={{`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}/edit`}} class="text-amber-600 hover:text-amber-900">Edit</a>
               <button type="button" onclick={{() => handleDelete(item.{pk_name})}} class="text-red-600 hover:text-red-900">Delete</button>
             </td>
           </tr>
@@ -112,7 +112,7 @@ pub fn generate_svelte_show(model: &Model) -> String {
 
     let mut rows = Vec::new();
     for f in &model.fields {
-        if f.name == "deleted_at" || f.scope.is_some() {
+        if f.name == "deleted_at" || f.scope.is_some() || is_sensitive_secret_field(&f.name) {
             continue;
         }
         let label = to_title(&f.name);
@@ -247,7 +247,7 @@ pub fn generate_svelte_form(model: &Model) -> String {
   function handleSubmit(e: Event) {{
     e.preventDefault();
     if (item?.{pk_name}) {{
-      router.put(`/{plural}/${{item.{pk_name}}}`, form);
+      router.put(`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}`, form);
     }} else {{
       router.post('/{plural}', form);
     }}
@@ -276,8 +276,8 @@ pub fn generate_svelte_form(model: &Model) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::super::{generate_from_schema, parser, validate, GeneratorOptions};
+    use super::*;
 
     #[test]
     fn test_svelte5_codegen_outputs_runes_and_crud() {
@@ -351,5 +351,36 @@ mod tests {
         assert!(tmp_dir.join("web/pages/Invoice/Index.svelte").exists());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_svelte_excludes_sensitive_fields_and_encodes_route_ids() {
+        let src = r#"
+            model Account {
+                id Id @primary
+                email String(255)
+                password String(255)
+                refresh_token String(255)
+                role String(32)
+                permissions Text
+            }
+        "#;
+        let ast = parser::parse_str(src).unwrap();
+        let ir = validate::validate_schema(&ast).unwrap();
+        let model = &ir.models[0];
+
+        let index = generate_svelte_index(model);
+        let show = generate_svelte_show(model);
+        let form = generate_svelte_form(model);
+
+        for view in [&index, &show, &form] {
+            assert!(!view.contains("password"));
+            assert!(!view.contains("refresh_token"));
+        }
+        assert!(!form.contains("for=\"role\""));
+        assert!(!form.contains("for=\"permissions\""));
+        assert!(index.contains("encodeURIComponent(String(id))"));
+        assert!(index.contains("encodeURIComponent(String(item.id))"));
+        assert!(form.contains("encodeURIComponent(String(item.id))"));
     }
 }

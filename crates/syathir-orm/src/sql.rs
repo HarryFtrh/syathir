@@ -1,8 +1,8 @@
-use async_trait::async_trait;
 use crate::driver::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, FromQueryResult,
     QueryResult, Statement, Value,
 };
+use async_trait::async_trait;
 use syathir_core::{Result, SyathirError};
 
 use crate::db::Db;
@@ -280,7 +280,6 @@ impl SqlBuilder {
 pub struct Tx(pub DatabaseTransaction);
 
 impl Tx {
-
     pub fn table(&self, table: impl Into<String>) -> crate::query_builder::QueryBuilder<'_> {
         crate::query_builder::QueryBuilder::new_conn(
             crate::query_builder::QueryConn::Tx(&self.0),
@@ -376,12 +375,19 @@ impl std::ops::Deref for Tx {
 
 #[async_trait]
 pub trait SqlExt {
-
     async fn exec<P: IntoParams + Send>(&self, sql: &str, params: P) -> Result<u64>;
 
-    async fn query_one<P: IntoParams + Send>(&self, sql: &str, params: P) -> Result<Option<QueryResult>>;
+    async fn query_one<P: IntoParams + Send>(
+        &self,
+        sql: &str,
+        params: P,
+    ) -> Result<Option<QueryResult>>;
 
-    async fn query_all<P: IntoParams + Send>(&self, sql: &str, params: P) -> Result<Vec<QueryResult>>;
+    async fn query_all<P: IntoParams + Send>(
+        &self,
+        sql: &str,
+        params: P,
+    ) -> Result<Vec<QueryResult>>;
 
     async fn fetch_optional<T, P>(&self, sql: &str, params: P) -> Result<Option<T>>
     where
@@ -403,7 +409,12 @@ pub trait SqlExt {
         Ok(row.and_then(|r| r.i64("id")))
     }
 
-    async fn query_str<P: IntoParams + Send>(&self, sql: &str, col: &str, params: P) -> Result<Option<String>> {
+    async fn query_str<P: IntoParams + Send>(
+        &self,
+        sql: &str,
+        col: &str,
+        params: P,
+    ) -> Result<Option<String>> {
         let row = self.query_one(sql, params).await?;
         Ok(row.and_then(|r| r.str(col)))
     }
@@ -500,7 +511,10 @@ macro_rules! impl_sql_ext {
                 let $s = self;
                 let rows = query_all_conn($conn, sql, params.into_params()).await?;
                 rows.iter()
-                    .map(|r| T::from_query_result(r, "").map_err(|e| SyathirError::Database(e.to_string())))
+                    .map(|r| {
+                        T::from_query_result(r, "")
+                            .map_err(|e| SyathirError::Database(e.to_string()))
+                    })
                     .collect()
             }
         }
@@ -527,7 +541,10 @@ mod sql_builder_tests {
 
         let mut sqlite =
             SqlBuilder::for_backend(DatabaseBackend::Sqlite, "SELECT * FROM users WHERE name = ");
-        sqlite.push_bind("alice").push(" AND age > ").push_bind(30_i32);
+        sqlite
+            .push_bind("alice")
+            .push(" AND age > ")
+            .push_bind(30_i32);
         let (sqlite_sql, sqlite_params) = sqlite.build();
         assert_eq!(sqlite_sql, "SELECT * FROM users WHERE name = ? AND age > ?");
         assert_eq!(sqlite_params.len(), 2);
@@ -557,26 +574,49 @@ mod tests {
         .unwrap();
 
         let tx = db.begin().await.unwrap();
-        tx.exec("INSERT INTO items (name, active) VALUES (?, ?)", ("Widget", true))
-            .await
-            .unwrap();
-        tx.exec("INSERT INTO items (name, active) VALUES (?, ?)", params!["PE Foam", false])
-            .await
-            .unwrap();
+        tx.exec(
+            "INSERT INTO items (name, active) VALUES (?, ?)",
+            ("Widget", true),
+        )
+        .await
+        .unwrap();
+        tx.exec(
+            "INSERT INTO items (name, active) VALUES (?, ?)",
+            params!["PE Foam", false],
+        )
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
 
-        let items: Vec<Item> = db.fetch_all("SELECT id, name, active FROM items ORDER BY id", ()).await.unwrap();
+        let items: Vec<Item> = db
+            .fetch_all("SELECT id, name, active FROM items ORDER BY id", ())
+            .await
+            .unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].name, "Widget");
         assert!(items[0].active);
 
-        let one: Item = db.fetch_one("SELECT id, name, active FROM items WHERE id = ?", (1_i64,)).await.unwrap();
+        let one: Item = db
+            .fetch_one("SELECT id, name, active FROM items WHERE id = ?", (1_i64,))
+            .await
+            .unwrap();
         assert_eq!(one.name, "Widget");
 
-        let affected = db.exec("UPDATE items SET name = ? WHERE id = ?", ("Widget Pro", 1_i64)).await.unwrap();
+        let affected = db
+            .exec(
+                "UPDATE items SET name = ? WHERE id = ?",
+                ("Widget Pro", 1_i64),
+            )
+            .await
+            .unwrap();
         assert_eq!(affected, 1);
 
-        let missing = db.fetch_one::<Item, _>("SELECT id, name, active FROM items WHERE id = ?", (999_i64,)).await;
+        let missing = db
+            .fetch_one::<Item, _>(
+                "SELECT id, name, active FROM items WHERE id = ?",
+                (999_i64,),
+            )
+            .await;
         assert!(matches!(missing, Err(SyathirError::NotFound(_))));
     }
 }

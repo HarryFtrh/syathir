@@ -169,7 +169,11 @@ impl SqlDatabaseChannel {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let read_col = if backend == syathir_orm::DatabaseBackend::MySql { "`read`" } else { "read" };
+        let read_col = if backend == syathir_orm::DatabaseBackend::MySql {
+            "`read`"
+        } else {
+            "read"
+        };
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(
                 "SELECT id, notifiable_id, data, {read_col}, created_at FROM {table} WHERE notifiable_id = $1 ORDER BY created_at DESC LIMIT $2"
@@ -201,7 +205,11 @@ impl SqlDatabaseChannel {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let read_col = if backend == syathir_orm::DatabaseBackend::MySql { "`read`" } else { "read" };
+        let read_col = if backend == syathir_orm::DatabaseBackend::MySql {
+            "`read`"
+        } else {
+            "read"
+        };
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(
                 "SELECT id, notifiable_id, data, {read_col}, created_at FROM {table} WHERE notifiable_id = $1 AND {read_col} = 0 ORDER BY created_at DESC LIMIT $2"
@@ -228,7 +236,11 @@ impl SqlDatabaseChannel {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let read_col = if backend == syathir_orm::DatabaseBackend::MySql { "`read`" } else { "read" };
+        let read_col = if backend == syathir_orm::DatabaseBackend::MySql {
+            "`read`"
+        } else {
+            "read"
+        };
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(
                 "SELECT COUNT(*) as count FROM {table} WHERE notifiable_id = $1 AND {read_col} = 0"
@@ -259,7 +271,11 @@ impl SqlDatabaseChannel {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let read_col = if backend == syathir_orm::DatabaseBackend::MySql { "`read`" } else { "read" };
+        let read_col = if backend == syathir_orm::DatabaseBackend::MySql {
+            "`read`"
+        } else {
+            "read"
+        };
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => {
                 format!("UPDATE {table} SET {read_col} = 1 WHERE id = $1")
@@ -278,7 +294,11 @@ impl SqlDatabaseChannel {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let read_col = if backend == syathir_orm::DatabaseBackend::MySql { "`read`" } else { "read" };
+        let read_col = if backend == syathir_orm::DatabaseBackend::MySql {
+            "`read`"
+        } else {
+            "read"
+        };
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(
                 "UPDATE {table} SET {read_col} = 1 WHERE notifiable_id = $1 AND {read_col} = 0"
@@ -303,7 +323,11 @@ impl DatabaseChannel for SqlDatabaseChannel {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let read_col = if backend == syathir_orm::DatabaseBackend::MySql { "`read`" } else { "read" };
+        let read_col = if backend == syathir_orm::DatabaseBackend::MySql {
+            "`read`"
+        } else {
+            "read"
+        };
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(
                 "INSERT INTO {table} (id, notifiable_id, data, {read_col}, created_at) VALUES ($1, $2, $3, $4, $5)"
@@ -338,7 +362,9 @@ impl DatabaseChannel for SqlDatabaseChannel {
 }
 
 #[cfg(feature = "database-notification")]
-fn parse_notification_rows(rows: Vec<syathir_orm::QueryResult>) -> Result<Vec<DatabaseNotification>> {
+fn parse_notification_rows(
+    rows: Vec<syathir_orm::QueryResult>,
+) -> Result<Vec<DatabaseNotification>> {
     let mut results = Vec::with_capacity(rows.len());
     for row in rows {
         let id: String = row
@@ -372,7 +398,6 @@ fn parse_notification_rows(rows: Vec<syathir_orm::QueryResult>) -> Result<Vec<Da
     }
     Ok(results)
 }
-
 
 mod messaging;
 mod webhook;

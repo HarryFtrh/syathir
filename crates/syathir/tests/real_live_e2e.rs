@@ -39,10 +39,8 @@ async fn live_e2e_real_tcp_http_server_auth_rbac_idempotency_webhook_sse_range()
     };
     use std::time::Duration;
     use syathir::auth::{
-        hash_password,
-        rbac::DatabaseRbacStore,
-        Auth, DatabaseTotpStore, DatabaseUserProvider, RedisTokenStore, Totp, TotpStore,
-        UserTotpState,
+        hash_password, rbac::DatabaseRbacStore, Auth, DatabaseTotpStore, DatabaseUserProvider,
+        RedisTokenStore, Totp, TotpStore, UserTotpState,
     };
     use syathir::http::{
         idempotency::{idempotency_middleware, IdempotencyStore},
@@ -173,15 +171,15 @@ async fn live_e2e_real_tcp_http_server_auth_rbac_idempotency_webhook_sse_range()
         )
         .layer(middleware::from_fn(idempotency_middleware))
         .layer(Extension(idem_store))
-        .layer(middleware::from_fn(syathir::auth::require_permission("orders:write")))
+        .layer(middleware::from_fn(syathir::auth::require_permission(
+            "orders:write",
+        )))
         .layer(Extension(rbac));
 
     let webhook_router = Router::new()
         .route(
             "/webhooks/incoming",
-            post(|body: axum::body::Bytes| async move {
-                Json(json!({ "received": body.len() }))
-            }),
+            post(|body: axum::body::Bytes| async move { Json(json!({ "received": body.len() })) }),
         )
         .layer(middleware::from_fn_with_state(
             wh_cfg,
@@ -205,7 +203,10 @@ async fn live_e2e_real_tcp_http_server_auth_rbac_idempotency_webhook_sse_range()
                 }
             }),
         )
-        .route("/events/{channel}", get(sse_channel_handler).with_state(hub_for_sse))
+        .route(
+            "/events/{channel}",
+            get(sse_channel_handler).with_state(hub_for_sse),
+        )
         .layer(middleware::from_fn(syathir::auth::bearer_auth))
         .layer(Extension(syathir::auth::RefreshTokenStore::new(
             Duration::from_secs(900),
@@ -235,9 +236,17 @@ async fn live_e2e_real_tcp_http_server_auth_rbac_idempotency_webhook_sse_range()
         .send()
         .await
         .expect("POST /auth/login");
-    assert_eq!(login_res.status(), 200, "login body: {:?}", login_res.text_body());
+    assert_eq!(
+        login_res.status(),
+        200,
+        "login body: {:?}",
+        login_res.text_body()
+    );
     let login_json: Value = login_res.json_body().expect("login json");
-    let access_token = login_json["token"].as_str().expect("access token").to_string();
+    let access_token = login_json["token"]
+        .as_str()
+        .expect("access token")
+        .to_string();
     let refresh_token = login_json["refresh_token"]
         .as_str()
         .expect("auto-issued refresh_token")
@@ -261,7 +270,12 @@ async fn live_e2e_real_tcp_http_server_auth_rbac_idempotency_webhook_sse_range()
         .send()
         .await
         .expect("POST /auth/refresh");
-    assert_eq!(refresh_res.status(), 200, "refresh body: {:?}", refresh_res.text_body());
+    assert_eq!(
+        refresh_res.status(),
+        200,
+        "refresh body: {:?}",
+        refresh_res.text_body()
+    );
     let refresh_json: Value = refresh_res.json_body().expect("refresh json");
     let rotated_token = refresh_json["access_token"]
         .as_str()
@@ -303,7 +317,11 @@ async fn live_e2e_real_tcp_http_server_auth_rbac_idempotency_webhook_sse_range()
         .send()
         .await
         .expect("POST /orders #3 mismatch");
-    assert_eq!(ord3.status(), 422, "idempotency payload mismatch must return 422");
+    assert_eq!(
+        ord3.status(),
+        422,
+        "idempotency payload mismatch must return 422"
+    );
 
     // E. Real HTTP Standard Webhooks: valid (200), replay (409), invalid sig (401)
     let wh_body = br#"{"event":"invoice.paid","amount":150000}"#;
@@ -335,7 +353,11 @@ async fn live_e2e_real_tcp_http_server_auth_rbac_idempotency_webhook_sse_range()
         .send()
         .await
         .expect("webhook replay");
-    assert_eq!(wh_replay.status(), 409, "replayed webhook-id must return 409");
+    assert_eq!(
+        wh_replay.status(),
+        409,
+        "replayed webhook-id must return 409"
+    );
 
     let wh_bad = client
         .post(format!("{base}/webhooks/incoming"))
@@ -373,7 +395,11 @@ async fn live_e2e_real_tcp_http_server_auth_rbac_idempotency_webhook_sse_range()
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(120)).await;
             hub_pub
-                .publish("live-orders", "order.created", json!({ "order_no": "SO-9001" }))
+                .publish(
+                    "live-orders",
+                    "order.created",
+                    json!({ "order_no": "SO-9001" }),
+                )
                 .await;
         });
 
@@ -381,7 +407,9 @@ async fn live_e2e_real_tcp_http_server_auth_rbac_idempotency_webhook_sse_range()
         let mut buf = [0u8; 1024];
         let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
         while tokio::time::Instant::now() < deadline {
-            if let Ok(Ok(n)) = tokio::time::timeout(Duration::from_millis(400), stream.read(&mut buf)).await {
+            if let Ok(Ok(n)) =
+                tokio::time::timeout(Duration::from_millis(400), stream.read(&mut buf)).await
+            {
                 if n == 0 {
                     break;
                 }
@@ -400,7 +428,9 @@ async fn live_e2e_real_tcp_http_server_auth_rbac_idempotency_webhook_sse_range()
     // H. Real PostgreSQL DatabaseTotpStore roundtrip
     let secret_b32 = Totp::generate_secret();
     let totp = Totp::new(&secret_b32).expect("init totp");
-    let code = totp.generate_code_at_step(now_secs / 30).expect("totp code");
+    let code = totp
+        .generate_code_at_step(now_secs / 30)
+        .expect("totp code");
     totp_store
         .save(
             1,
@@ -496,9 +526,7 @@ async fn live_e2e_postgres_db_backed_services() {
         .await
         .expect("re-pop pg")
         .expect("retried job popped");
-    dq.ack(&re_reserved.id)
-        .await
-        .expect("ack pg job");
+    dq.ack(&re_reserved.id).await.expect("ack pg job");
 
     // 2. DatabaseCacheDriver on real PostgreSQL 18
     let c_table = format!("e2e_cache_{suffix}");
@@ -513,7 +541,11 @@ async fn live_e2e_postgres_db_backed_services() {
         .await
         .expect("pg cache set");
     assert_eq!(
-        cache.get::<String>("k1").await.expect("pg cache get").as_deref(),
+        cache
+            .get::<String>("k1")
+            .await
+            .expect("pg cache get")
+            .as_deref(),
         Some("hello-pg")
     );
     assert_eq!(
@@ -637,7 +669,10 @@ async fn live_e2e_postgres_db_backed_services() {
         .count()
         .await
         .expect("GROUP BY count on real postgres");
-    assert_eq!(grouped_count, 3, "3 distinct categories via GROUP BY subquery count");
+    assert_eq!(
+        grouped_count, 3,
+        "3 distinct categories via GROUP BY subquery count"
+    );
 
     // Cleanup
     let _ = db
@@ -719,14 +754,18 @@ async fn live_e2e_redis_queue_dlq_lua_and_pubsub_cluster() {
     // 2. Real RedisBroadcastClusterDriver: multi-node Pub/Sub across 2 BroadcastHub instances
     let prefix = format!("e2e:bcast:{suffix}");
     let node_a = BroadcastHub::new().with_cluster(
-        syathir::http::realtime::RedisBroadcastClusterDriver::new_with_node_id(&redis_url, "node-a")
-            .expect("redis cluster driver A")
-            .with_prefix(&prefix),
+        syathir::http::realtime::RedisBroadcastClusterDriver::new_with_node_id(
+            &redis_url, "node-a",
+        )
+        .expect("redis cluster driver A")
+        .with_prefix(&prefix),
     );
     let node_b = BroadcastHub::new().with_cluster(
-        syathir::http::realtime::RedisBroadcastClusterDriver::new_with_node_id(&redis_url, "node-b")
-            .expect("redis cluster driver B")
-            .with_prefix(&prefix),
+        syathir::http::realtime::RedisBroadcastClusterDriver::new_with_node_id(
+            &redis_url, "node-b",
+        )
+        .expect("redis cluster driver B")
+        .with_prefix(&prefix),
     );
 
     let sub_handle = node_b.spawn_redis_subscriber_with_prefix(&redis_url, &prefix);
@@ -734,7 +773,11 @@ async fn live_e2e_redis_queue_dlq_lua_and_pubsub_cluster() {
     tokio::time::sleep(Duration::from_millis(250)).await;
 
     node_a
-        .publish("inventory", "stock.adjusted", json!({ "sku": "LKB-48", "qty": 120 }))
+        .publish(
+            "inventory",
+            "stock.adjusted",
+            json!({ "sku": "LKB-48", "qty": 120 }),
+        )
         .await;
 
     let msg = tokio::time::timeout(Duration::from_secs(3), rx_b.recv())
@@ -760,7 +803,9 @@ async fn live_e2e_mariadb_custom_pk_cache_and_query_builder() {
     use syathir::orm::{ConnectionTrait, Db, RowExt, Statement};
     use syathir::DatabaseCacheDriver;
 
-    let db = Db::connect(&mysql_url).await.expect("connect MariaDB/MySQL");
+    let db = Db::connect(&mysql_url)
+        .await
+        .expect("connect MariaDB/MySQL");
     let backend = db.conn.get_database_backend();
     let suffix = format!(
         "{}",
@@ -914,10 +959,16 @@ async fn live_e2e_s3_rustfs_storage_full_lifecycle() {
     // 2. put_stream + get_stream
     let stream_key = format!("{key}.stream");
     let stream_data = b"streamed-payload-chunk-0123456789".to_vec();
-    s3.put_stream(&stream_key, Box::new(std::io::Cursor::new(stream_data.clone())))
-        .await
-        .expect("S3 put_stream");
-    assert_eq!(s3.get(&stream_key).await.expect("S3 get stream"), stream_data);
+    s3.put_stream(
+        &stream_key,
+        Box::new(std::io::Cursor::new(stream_data.clone())),
+    )
+    .await
+    .expect("S3 put_stream");
+    assert_eq!(
+        s3.get(&stream_key).await.expect("S3 get stream"),
+        stream_data
+    );
 
     // 3. list
     let listed = s3.list("e2e/").await.expect("S3 list");
@@ -976,8 +1027,8 @@ async fn live_e2e_smtp_mailpit_real_delivery() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(11025);
-    let mailpit_api = std::env::var("TEST_MAILPIT_API")
-        .unwrap_or_else(|_| "http://127.0.0.1:18025".into());
+    let mailpit_api =
+        std::env::var("TEST_MAILPIT_API").unwrap_or_else(|_| "http://127.0.0.1:18025".into());
 
     use serde_json::Value;
     use syathir::http::HttpClient;
@@ -1003,7 +1054,11 @@ async fn live_e2e_smtp_mailpit_real_delivery() {
         .subject(&subject)
         .text("Terima kasih, pembayaran sudah diterima.")
         .html("<h1>Pembayaran Diterima</h1><p>Terima kasih!</p>")
-        .attach("invoice.pdf", "application/pdf", b"%PDF-1.4 fake-pdf-bytes".to_vec())
+        .attach(
+            "invoice.pdf",
+            "application/pdf",
+            b"%PDF-1.4 fake-pdf-bytes".to_vec(),
+        )
         .send()
         .await
         .expect("real SMTP delivery to Mailpit");
@@ -1051,26 +1106,24 @@ async fn live_e2e_real_websocket_rfc6455_and_redis_cluster() {
 
     // 1. Two independent WebSocketHub nodes wired via real Redis 8 Pub/Sub
     let hub_a = Arc::new(
-        WebSocketHub::new()
-            .with_cluster(
-                syathir::http::realtime::RedisBroadcastClusterDriver::new_with_node_id(
-                    &redis_url,
-                    "ws-node-a",
-                )
-                .expect("ws cluster A")
-                .with_prefix(&prefix),
-            ),
+        WebSocketHub::new().with_cluster(
+            syathir::http::realtime::RedisBroadcastClusterDriver::new_with_node_id(
+                &redis_url,
+                "ws-node-a",
+            )
+            .expect("ws cluster A")
+            .with_prefix(&prefix),
+        ),
     );
     let hub_b = Arc::new(
-        WebSocketHub::new()
-            .with_cluster(
-                syathir::http::realtime::RedisBroadcastClusterDriver::new_with_node_id(
-                    &redis_url,
-                    "ws-node-b",
-                )
-                .expect("ws cluster B")
-                .with_prefix(&prefix),
-            ),
+        WebSocketHub::new().with_cluster(
+            syathir::http::realtime::RedisBroadcastClusterDriver::new_with_node_id(
+                &redis_url,
+                "ws-node-b",
+            )
+            .expect("ws cluster B")
+            .with_prefix(&prefix),
+        ),
     );
     let sub_b = hub_b.spawn_redis_subscriber_with_prefix(&redis_url, &prefix);
     let (tx_b, mut rx_b) = tokio::sync::mpsc::channel::<WsMsg>(8);
@@ -1209,7 +1262,10 @@ async fn live_e2e_redis_client_kill_auto_reconnect_chaos() {
         .expect("connect RedisTokenStore")
         .with_prefix(format!("e2e:chaostok:{suffix}"));
     let tok = tokens.issue("user:77").await.expect("issue token");
-    assert_eq!(tokens.subject(&tok).await.unwrap().as_deref(), Some("user:77"));
+    assert_eq!(
+        tokens.subject(&tok).await.unwrap().as_deref(),
+        Some("user:77")
+    );
 
     // Chaos: connect raw TCP RESP client and forcefully kill ALL normal client connections!
     let host_port = redis_url
@@ -1227,13 +1283,20 @@ async fn live_e2e_redis_client_kill_auto_reconnect_chaos() {
     let mut reply = [0u8; 64];
     let n = killer.read(&mut reply).await.unwrap();
     let reply_str = String::from_utf8_lossy(&reply[..n]);
-    assert!(reply_str.starts_with(':'), "unexpected CLIENT KILL reply: {reply_str}");
+    assert!(
+        reply_str.starts_with(':'),
+        "unexpected CLIENT KILL reply: {reply_str}"
+    );
     drop(killer);
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     // Both drivers MUST transparently reset_conn() + retry and succeed with zero error!
     assert_eq!(
-        cache.get("alive").await.expect("RedisDriver::get after CLIENT KILL").as_deref(),
+        cache
+            .get("alive")
+            .await
+            .expect("RedisDriver::get after CLIENT KILL")
+            .as_deref(),
         Some("yes")
     );
     assert_eq!(
@@ -1243,7 +1306,10 @@ async fn live_e2e_redis_client_kill_auto_reconnect_chaos() {
             .expect("RedisDriver::increment after CLIENT KILL"),
         10
     );
-    assert!(cache.delete("alive").await.expect("RedisDriver::delete after CLIENT KILL"));
+    assert!(cache
+        .delete("alive")
+        .await
+        .expect("RedisDriver::delete after CLIENT KILL"));
     assert_eq!(
         tokens
             .subject(&tok)
@@ -1634,7 +1700,10 @@ async fn live_e2e_worker_graceful_drain_on_real_postgres() {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert!(started.load(Ordering::SeqCst), "worker should have started job 1");
+    assert!(
+        started.load(Ordering::SeqCst),
+        "worker should have started job 1"
+    );
     signal_queue_restart(&marker).expect("signal graceful drain");
 
     // Worker must finish in-flight job 1 cleanly and exit without dropping it
@@ -1643,13 +1712,19 @@ async fn live_e2e_worker_graceful_drain_on_real_postgres() {
         .expect("worker drain timed out")
         .expect("worker join");
     assert!(res.is_ok(), "worker exited cleanly: {res:?}");
-    assert!(completed.load(Ordering::SeqCst), "in-flight job must have completed before exit");
+    assert!(
+        completed.load(Ordering::SeqCst),
+        "in-flight job must have completed before exit"
+    );
 
     // Job 2 must still be safely pending in PostgreSQL (zero job loss!)
     let stats = dq.stats().await.expect("queue stats after drain");
     assert_eq!(stats.in_flight, 0, "no stuck in-flight jobs after drain");
     assert_eq!(stats.failed, 0, "zero failed jobs");
-    assert!(stats.pending <= 1, "remaining job safely pending: {stats:?}");
+    assert!(
+        stats.pending <= 1,
+        "remaining job safely pending: {stats:?}"
+    );
 
     let _ = std::fs::remove_file(&marker);
     let _ = db

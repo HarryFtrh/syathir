@@ -1,4 +1,4 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use syathir_core::SyathirError;
@@ -141,16 +141,36 @@ impl RetryPolicy {
         } else {
             raw_ms
         };
-        let jitter = if self.jitter_ms > 0 {
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .subsec_nanos() as u64;
-            nanos % self.jitter_ms.saturating_add(1)
+        let jitter = random_jitter_ms(self.jitter_ms);
+        let total = capped.saturating_add(jitter);
+        let bounded = if self.max_backoff_ms > 0 {
+            total.min(self.max_backoff_ms)
         } else {
-            0
+            total
         };
-        Duration::from_millis(capped.saturating_add(jitter))
+        Duration::from_millis(bounded)
+    }
+}
+
+fn random_u64() -> u64 {
+    let [a, b, c, d, e, f, g, h, ..] = *uuid::Uuid::new_v4().as_bytes();
+    u64::from_le_bytes([a, b, c, d, e, f, g, h])
+}
+
+fn random_jitter_ms(max_jitter_ms: u64) -> u64 {
+    if max_jitter_ms == 0 {
+        return 0;
+    }
+    let Some(bound) = max_jitter_ms.checked_add(1) else {
+        return random_u64();
+    };
+    // Rejection sampling avoids modulo bias across `0..=max_jitter_ms`.
+    let limit = u64::MAX - (u64::MAX % bound);
+    loop {
+        let sample = random_u64();
+        if sample < limit {
+            return sample % bound;
+        }
     }
 }
 
@@ -215,5 +235,40 @@ mod tests {
         assert!(policy.should_retry(&SyathirError::Database("conn lost".into()), 1));
         assert!(policy.should_retry(&SyathirError::Timeout("slow".into()), 2));
         assert!(!policy.should_retry(&SyathirError::Timeout("slow".into()), 3));
+    }
+
+    #[test]
+    fn jitter_is_clamped_to_max_backoff_and_varies() {
+        let clamped = RetryPolicy::exponential(5, 100)
+            .with_max_backoff(Duration::from_millis(120))
+            .with_jitter_ms(500);
+        for attempt in 1..=5 {
+            for _ in 0..40 {
+                let d = clamped.delay_for_attempt(attempt);
+                assert!(
+                    d <= Duration::from_millis(120),
+                    "attempt {attempt} delay {d:?} exceeded max_backoff 120ms"
+                );
+            }
+        }
+
+        let varied = RetryPolicy::fixed(3, 100)
+            .with_max_backoff(Duration::from_millis(500))
+            .with_jitter_ms(50);
+        let mut samples = std::collections::HashSet::new();
+        for _ in 0..64 {
+            let ms = varied.delay_for_attempt(1).as_millis();
+            assert!((100..=150).contains(&ms));
+            samples.insert(ms);
+        }
+        assert!(
+            samples.len() > 1,
+            "expected random jitter to vary across samples"
+        );
+
+        let huge_jitter = RetryPolicy::fixed(2, 50)
+            .with_max_backoff(Duration::from_millis(200))
+            .with_jitter_ms(u64::MAX);
+        assert!(huge_jitter.delay_for_attempt(1) <= Duration::from_millis(200));
     }
 }

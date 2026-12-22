@@ -2,6 +2,7 @@ use serde_json::{json, Map, Value};
 
 use super::super::ir::{Field, Model, ResolvedType, Schema};
 use super::sql::to_snake_plural;
+use super::{is_editable_field, is_sensitive_secret_field};
 
 pub fn generate_openapi_spec(schema: &Schema, title: &str, version: &str) -> Value {
     let prefix = std::env::var("OPENAPI_API_PREFIX")
@@ -410,18 +411,6 @@ fn field_to_json_schema(field: &Field) -> Value {
     Value::Object(obj)
 }
 
-fn is_sensitive_secret_field(name: &str) -> bool {
-    matches!(
-        name,
-        "password" | "password_hash" | "secret" | "token" | "api_key" | "refresh_token"
-    )
-}
-
-fn is_sensitive_mass_assign_field(name: &str) -> bool {
-    is_sensitive_secret_field(name)
-        || matches!(name, "role" | "roles" | "is_admin" | "is_superuser" | "permissions")
-}
-
 fn build_model_schema(model: &Model) -> Value {
     let mut props = Map::new();
     let mut required = Vec::new();
@@ -449,13 +438,7 @@ fn build_create_request_schema(model: &Model) -> Value {
     let mut required = Vec::new();
 
     for f in &model.fields {
-        if f.is_primary
-            || is_sensitive_mass_assign_field(&f.name)
-            || f.name == "created_at"
-            || f.name == "updated_at"
-            || f.name == "deleted_at"
-            || f.scope.is_some()
-        {
+        if !is_editable_field(f) {
             continue;
         }
         props.insert(f.name.clone(), field_to_json_schema(f));
@@ -476,12 +459,7 @@ fn build_update_request_schema(model: &Model) -> Value {
     let mut props = Map::new();
 
     for f in &model.fields {
-        if f.is_primary
-            || f.name == "created_at"
-            || f.name == "updated_at"
-            || f.name == "deleted_at"
-            || f.scope.is_some()
-        {
+        if !is_editable_field(f) {
             continue;
         }
         props.insert(f.name.clone(), field_to_json_schema(f));

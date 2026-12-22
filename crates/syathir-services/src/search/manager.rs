@@ -5,13 +5,13 @@ use crate::search::document::{SearchDocument, Searchable};
 use crate::search::engine::SearchEngine;
 #[cfg(feature = "database-search")]
 use crate::search::engines::DatabaseEngine;
+#[cfg(feature = "meilisearch")]
+use crate::search::engines::MeilisearchEngine;
+use crate::search::engines::MemoryEngine;
 #[cfg(feature = "elasticsearch")]
 use crate::search::engines::{ElasticsearchAuth, ElasticsearchEngine};
 #[cfg(feature = "opensearch")]
 use crate::search::engines::{OpenSearchAuth, OpenSearchEngine};
-#[cfg(feature = "meilisearch")]
-use crate::search::engines::MeilisearchEngine;
-use crate::search::engines::MemoryEngine;
 use crate::search::query::{RawSearchResult, SearchQuery};
 
 #[derive(Clone)]
@@ -20,7 +20,6 @@ pub struct Search {
 }
 
 impl Search {
-
     pub fn new(engine: Arc<dyn SearchEngine>) -> Self {
         Self { engine }
     }
@@ -124,7 +123,9 @@ impl Search {
         Self::memory()
     }
 
-    pub fn try_from_config(config: &syathir_core::config::SearchConfig) -> syathir_core::Result<Self> {
+    pub fn try_from_config(
+        config: &syathir_core::config::SearchConfig,
+    ) -> syathir_core::Result<Self> {
         let driver = config.driver.trim().to_ascii_lowercase();
         match driver.as_str() {
             "" | "memory" => Ok(Self::memory()),
@@ -195,12 +196,25 @@ impl Search {
         self.engine.delete_documents(T::index_name(), ids).await
     }
 
-    pub async fn delete_scoped<T: Searchable>(&self, ids: &[String], tenant_id: Option<&str>) -> Result<()> {
-        self.engine.delete_documents_scoped(T::index_name(), ids, tenant_id).await
+    pub async fn delete_scoped<T: Searchable>(
+        &self,
+        ids: &[String],
+        tenant_id: Option<&str>,
+    ) -> Result<()> {
+        self.engine
+            .delete_documents_scoped(T::index_name(), ids, tenant_id)
+            .await
     }
 
-    pub async fn delete_documents_scoped(&self, index: &str, ids: &[String], tenant_id: Option<&str>) -> Result<()> {
-        self.engine.delete_documents_scoped(index, ids, tenant_id).await
+    pub async fn delete_documents_scoped(
+        &self,
+        index: &str,
+        ids: &[String],
+        tenant_id: Option<&str>,
+    ) -> Result<()> {
+        self.engine
+            .delete_documents_scoped(index, ids, tenant_id)
+            .await
     }
 
     pub async fn flush<T: Searchable>(&self) -> Result<()> {

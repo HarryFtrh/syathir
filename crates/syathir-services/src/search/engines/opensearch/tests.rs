@@ -56,7 +56,13 @@ mod opensearch_tests {
         )
         .expect("bool hybrid dsl");
         assert_eq!(hybrid_bool["size"], 10);
-        assert_eq!(hybrid_bool["query"]["bool"]["should"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            hybrid_bool["query"]["bool"]["should"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
 
         let hybrid_pipe = OpenSearchEngine::build_hybrid_dsl(
             &["title"],
@@ -68,10 +74,16 @@ mod opensearch_tests {
             true,
         )
         .expect("pipeline hybrid dsl");
-        assert_eq!(hybrid_pipe["query"]["hybrid"]["queries"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            hybrid_pipe["query"]["hybrid"]["queries"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
 
-        let suggest = OpenSearchEngine::build_suggest_dsl("title", "Lakb", 5, None)
-            .expect("suggest dsl");
+        let suggest =
+            OpenSearchEngine::build_suggest_dsl("title", "Lakb", 5, None).expect("suggest dsl");
         assert_eq!(suggest["size"], 5);
         assert_eq!(
             suggest["query"]["bool"]["must"][0]["match_phrase_prefix"]["title"]["query"],
@@ -97,7 +109,10 @@ mod opensearch_tests {
         .expect("sigv4 headers");
 
         let map: std::collections::HashMap<String, String> = headers.into_iter().collect();
-        assert_eq!(map.get("x-amz-date").map(String::as_str), Some("20240115T120000Z"));
+        assert_eq!(
+            map.get("x-amz-date").map(String::as_str),
+            Some("20240115T120000Z")
+        );
         assert!(map.contains_key("x-amz-content-sha256"));
         assert_eq!(
             map.get("x-amz-security-token").map(String::as_str),

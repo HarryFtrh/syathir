@@ -42,7 +42,8 @@ pub async fn login(
                 };
                 if let Some(state) = loaded {
                     if state.enabled {
-                        let totp_email_key = format!("totp:email:{}", creds.email.trim().to_ascii_lowercase());
+                        let totp_email_key =
+                            format!("totp:email:{}", creds.email.trim().to_ascii_lowercase());
                         if let Err(retry_after) = auth.throttler().check(&totp_email_key).await {
                             let _ = auth.logout(&token).await;
                             return throttled_err(
@@ -102,18 +103,28 @@ pub async fn login(
                 Some(auth.config().session_max_age_secs)
             };
 
-            let cookie =
-                build_session_cookie_with_config(auth.config(), &token, max_age, is_prod);
+            let cookie = build_session_cookie_with_config(auth.config(), &token, max_age, is_prod);
 
             let mut payload = json!({ "token": token, "user": user });
             if let Some(Extension(rstore)) = refresh_store {
                 match rstore.try_issue_refresh_only(&user.id.to_string()).await {
                     Ok(refresh_token) => {
+                        if let Some(reg) = auth.session_registry() {
+                            if let Some(fam) = rstore.family_of(&refresh_token).await {
+                                let sid =
+                                    crate::enterprise::SessionRegistry::derive_session_id(&token);
+                                let _ = reg.attach_refresh_family_async(&sid, &fam).await;
+                            }
+                        }
                         payload["refresh_token"] = json!(refresh_token);
                     }
                     Err(e) => {
+                        let _ = auth.logout(&token).await;
                         tracing::error!("Failed to generate refresh token: {e}");
-                        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to issue refresh token");
+                        return json_err(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Failed to issue refresh token",
+                        );
                     }
                 }
             }
@@ -170,7 +181,10 @@ pub async fn list_sessions(
     headers: HeaderMap,
 ) -> Response {
     let Some(reg) = auth.session_registry() else {
-        return success_err(StatusCode::NOT_IMPLEMENTED, "Session registry is not configured");
+        return success_err(
+            StatusCode::NOT_IMPLEMENTED,
+            "Session registry is not configured",
+        );
     };
     let current_id = extract_bearer_or_cookie(&headers, auth.cookie_name())
         .map(|tok| crate::enterprise::SessionRegistry::derive_session_id(&tok));
@@ -194,23 +208,44 @@ pub async fn list_sessions(
 pub async fn revoke_session(
     AuthUser(user): AuthUser,
     Extension(auth): Extension<Auth>,
+    refresh_store: Option<Extension<crate::token::RefreshTokenStore>>,
     Path(session_id): Path<String>,
 ) -> Response {
     let Some(reg) = auth.session_registry() else {
-        return success_err(StatusCode::NOT_IMPLEMENTED, "Session registry is not configured");
+        return success_err(
+            StatusCode::NOT_IMPLEMENTED,
+            "Session registry is not configured",
+        );
     };
     let Ok(user_sessions) = reg.list_for_user_async(user.id).await else {
-        return success_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to verify session ownership");
+        return success_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to verify session ownership",
+        );
     };
-    if !user_sessions.iter().any(|s| s.session_id == session_id) {
+    let Some(target) = user_sessions.iter().find(|s| s.session_id == session_id) else {
         return success_err(StatusCode::NOT_FOUND, "Session not found");
-    }
+    };
+    let target_family = target.refresh_family_id.clone();
     match reg.revoke_async(&session_id).await {
-        Ok(true) => (StatusCode::OK, Json(json!({ "success": true, "revoked": true }))).into_response(),
+        Ok(true) => {
+            if let (Some(Extension(rstore)), Some(fam)) = (refresh_store, target_family.as_deref())
+            {
+                rstore.revoke_family(fam).await;
+            }
+            (
+                StatusCode::OK,
+                Json(json!({ "success": true, "revoked": true })),
+            )
+                .into_response()
+        }
         Ok(false) => success_err(StatusCode::NOT_FOUND, "Session not found"),
         Err(err) => {
             tracing::error!(error = %err, session_id = %session_id, "Failed to revoke session");
-            success_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to revoke session")
+            success_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to revoke session",
+            )
         }
     }
 }
@@ -218,10 +253,14 @@ pub async fn revoke_session(
 pub async fn revoke_other_sessions(
     AuthUser(user): AuthUser,
     Extension(auth): Extension<Auth>,
+    refresh_store: Option<Extension<crate::token::RefreshTokenStore>>,
     headers: HeaderMap,
 ) -> Response {
     let Some(reg) = auth.session_registry() else {
-        return success_err(StatusCode::NOT_IMPLEMENTED, "Session registry is not configured");
+        return success_err(
+            StatusCode::NOT_IMPLEMENTED,
+            "Session registry is not configured",
+        );
     };
     let Some(token) = extract_bearer_or_cookie(&headers, auth.cookie_name()) else {
         return success_err(
@@ -230,15 +269,34 @@ pub async fn revoke_other_sessions(
         );
     };
     let keep_id = crate::enterprise::SessionRegistry::derive_session_id(&token);
+    let prior_sessions = if refresh_store.is_some() {
+        reg.list_for_user_async(user.id).await.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     match reg.revoke_others_async(user.id, &keep_id).await {
-        Ok(revoked) => (
-            StatusCode::OK,
-            Json(json!({ "success": true, "revoked_count": revoked })),
-        )
-            .into_response(),
+        Ok(revoked) => {
+            if let Some(Extension(rstore)) = refresh_store {
+                for sess in prior_sessions {
+                    if sess.session_id != keep_id {
+                        if let Some(fam) = sess.refresh_family_id.as_deref() {
+                            rstore.revoke_family(fam).await;
+                        }
+                    }
+                }
+            }
+            (
+                StatusCode::OK,
+                Json(json!({ "success": true, "revoked_count": revoked })),
+            )
+                .into_response()
+        }
         Err(err) => {
             tracing::error!(error = %err, user_id = user.id, "Failed to revoke other sessions");
-            success_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to revoke other sessions")
+            success_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to revoke other sessions",
+            )
         }
     }
 }
@@ -246,6 +304,10 @@ pub async fn revoke_other_sessions(
 pub async fn introspect(
     AuthUser(caller): AuthUser,
     Extension(auth): Extension<Auth>,
+    #[cfg(feature = "database")] rbac_store: Option<Extension<crate::rbac::DatabaseRbacStore>>,
+    #[cfg(feature = "database")] isolation_scopes: Option<
+        Extension<syathir_core::scope::IsolationScopes>,
+    >,
     Json(body): Json<IntrospectRequest>,
 ) -> Response {
     let token = body.token.trim();
@@ -254,21 +316,72 @@ pub async fn introspect(
     }
     if let Some(ref hint) = body.token_type_hint {
         let norm = hint.trim().to_ascii_lowercase();
-        if !matches!(norm.as_str(), "" | "access_token" | "refresh_token" | "bearer") {
+        if !matches!(
+            norm.as_str(),
+            "" | "access_token" | "refresh_token" | "bearer"
+        ) {
             return (StatusCode::OK, Json(json!({ "active": false }))).into_response();
         }
     }
 
     let cfg = auth.config();
-    let is_privileged = cfg.introspect_roles.iter().any(|r| r == &caller.role)
+    let role_privileged = cfg.introspect_roles.iter().any(|r| r == &caller.role)
         || caller
             .roles
             .iter()
-            .any(|r| cfg.introspect_roles.iter().any(|ir| ir == r))
-        || caller
-            .permissions
-            .iter()
-            .any(|p| cfg.introspect_permissions.iter().any(|ip| ip == p));
+            .any(|r| cfg.introspect_roles.iter().any(|ir| ir == r));
+    let caller_perm_privileged = caller
+        .permissions
+        .iter()
+        .any(|p| cfg.introspect_permissions.iter().any(|ip| ip == p));
+
+    #[cfg(feature = "database")]
+    let is_privileged = if let Some(Extension(store)) = rbac_store {
+        let scopes: Vec<(&str, &str)> = isolation_scopes
+            .as_ref()
+            .map(|Extension(iso)| iso.as_slice())
+            .unwrap_or_default();
+        match store.effective_for_scopes(caller.id, &scopes).await {
+            Ok(eff) => {
+                let deny_all = eff.permissions.iter().any(|p| p.trim() == "!*");
+                if deny_all {
+                    false
+                } else {
+                    let is_denied = |perm: &str| {
+                        eff.permissions
+                            .iter()
+                            .any(|dp| dp.strip_prefix('!') == Some(perm))
+                    };
+                    let eff_role_ok = eff
+                        .roles
+                        .iter()
+                        .any(|r| cfg.introspect_roles.iter().any(|ir| ir == r));
+                    let eff_perm_ok = eff.permissions.iter().any(|p| {
+                        !p.starts_with('!')
+                            && cfg
+                                .introspect_permissions
+                                .iter()
+                                .any(|ip| ip == p && !is_denied(ip))
+                    });
+                    let caller_perm_ok = caller.permissions.iter().any(|p| {
+                        cfg.introspect_permissions
+                            .iter()
+                            .any(|ip| ip == p && !is_denied(ip))
+                    });
+                    role_privileged || eff_role_ok || eff_perm_ok || caller_perm_ok
+                }
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, user_id = caller.id, "Failed to evaluate RBAC store during introspect; falling back to caller claims only if deny rules unavailable");
+                role_privileged || caller_perm_privileged
+            }
+        }
+    } else {
+        role_privileged || caller_perm_privileged
+    };
+
+    #[cfg(not(feature = "database"))]
+    let is_privileged = role_privileged || caller_perm_privileged;
 
     match auth.user_from_token(token).await {
         Ok(Some(user)) if is_privileged || user.id == caller.id => (
@@ -288,8 +401,20 @@ pub async fn introspect(
     }
 }
 
-pub async fn logout(Extension(auth): Extension<Auth>, req: axum::extract::Request) -> Response {
+pub async fn logout(
+    Extension(auth): Extension<Auth>,
+    refresh_store: Option<Extension<crate::token::RefreshTokenStore>>,
+    req: axum::extract::Request,
+) -> Response {
     if let Some(token) = extract_bearer_or_cookie(req.headers(), auth.cookie_name()) {
+        if let (Some(reg), Some(Extension(rstore))) = (auth.session_registry(), refresh_store) {
+            let sid = crate::enterprise::SessionRegistry::derive_session_id(&token);
+            if let Ok(Some(sess)) = reg.get_async(&sid).await {
+                if let Some(fam) = sess.refresh_family_id.as_deref() {
+                    rstore.revoke_family(fam).await;
+                }
+            }
+        }
         let _ = auth.logout(&token).await;
     }
 
@@ -352,8 +477,23 @@ pub async fn logout_all(
 
 pub async fn forgot_password(
     Extension(auth): Extension<Auth>,
+    connect_info: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    app_state: Option<Extension<std::sync::Arc<syathir_core::AppState>>>,
+    headers: HeaderMap,
     Json(body): Json<ForgotPasswordRequest>,
 ) -> Response {
+    let (client_ip, has_known_ip) =
+        resolve_client_ip(&headers, connect_info.as_ref(), app_state.as_ref());
+    let ip_key = has_known_ip.then(|| format!("ip:{client_ip}"));
+    if let Some(ref key) = ip_key {
+        if let Err(retry_after) = auth.throttler().check(key).await {
+            return throttled_err(
+                retry_after,
+                "Too many password reset requests from this IP. Please try again later.",
+                true,
+            );
+        }
+    }
     let normalized_email = body.email.trim().to_lowercase();
     let throttle_key = format!("forgot:email:{normalized_email}");
     if let Err(retry_after) = auth.throttler().check(&throttle_key).await {
@@ -364,6 +504,9 @@ pub async fn forgot_password(
         );
     }
     auth.throttler().record_failure(&throttle_key).await;
+    if let Some(ref key) = ip_key {
+        auth.throttler().record_failure(key).await;
+    }
     let user = match auth.users().find_by_email(&normalized_email).await {
         Ok(u) => u,
         Err(_) => {
@@ -375,8 +518,10 @@ pub async fn forgot_password(
         }
     };
 
-    // Only expose reset_token in HTTP response during local development/test (never in production or staging).
-    let is_prod_or_staging = syathir_core::is_production_like();
+    // Fail closed: only expose reset_token in HTTP response when explicitly opted in via
+    // AUTH_EXPOSE_RESET_TOKEN=true AND running in a non-production environment.
+    let expose_reset_token = !syathir_core::is_production_like()
+        && syathir_core::env_bool("AUTH_EXPOSE_RESET_TOKEN", false);
 
     let mut res_data = serde_json::Map::new();
     res_data.insert("ok".into(), json!(true));
@@ -393,17 +538,19 @@ pub async fn forgot_password(
             auth.secret(),
             auth.config().reset_token_ttl_secs,
         ) {
-            if !is_prod_or_staging {
+            if expose_reset_token {
                 res_data.insert("reset_token".into(), json!(token));
             }
             if let Some(sender) = auth.password_reset_sender() {
-                if let Err(e) = sender.send_reset_instructions(&normalized_email, &token).await {
+                if let Err(e) = sender
+                    .send_reset_instructions(&normalized_email, &token)
+                    .await
+                {
                     tracing::error!(error = %e, email = %normalized_email, "Failed to dispatch password reset instructions");
                 }
             }
         }
     } else {
-
         let _ = crate::reset::generate_reset_token_bound(
             &normalized_email,
             "dummy_constant_time_binding_hash",
@@ -418,8 +565,23 @@ pub async fn forgot_password(
 pub async fn reset_password(
     Extension(auth): Extension<Auth>,
     refresh_store: Option<Extension<crate::token::RefreshTokenStore>>,
+    connect_info: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    app_state: Option<Extension<std::sync::Arc<syathir_core::AppState>>>,
+    headers: HeaderMap,
     Json(body): Json<ResetPasswordRequest>,
 ) -> Response {
+    let (client_ip, has_known_ip) =
+        resolve_client_ip(&headers, connect_info.as_ref(), app_state.as_ref());
+    let ip_key = has_known_ip.then(|| format!("ip:{client_ip}"));
+    if let Some(ref key) = ip_key {
+        if let Err(retry_after) = auth.throttler().check(key).await {
+            return throttled_err(
+                retry_after,
+                "Too many password reset attempts from this IP. Please try again later.",
+                true,
+            );
+        }
+    }
     let token_key = format!("reset:token:{}", crate::token::hash_token(&body.token));
     if let Err(retry_after) = auth.throttler().check(&token_key).await {
         return throttled_err(
@@ -443,6 +605,9 @@ pub async fn reset_password(
         Ok(email) => email.trim().to_lowercase(),
         Err(_) => {
             auth.throttler().record_failure(&token_key).await;
+            if let Some(ref key) = ip_key {
+                auth.throttler().record_failure(key).await;
+            }
             return invalid_reset();
         }
     };
@@ -461,16 +626,22 @@ pub async fn reset_password(
         _ => {
             auth.throttler().record_failure(&token_key).await;
             auth.throttler().record_failure(&email_key).await;
+            if let Some(ref key) = ip_key {
+                auth.throttler().record_failure(key).await;
+            }
             return invalid_reset();
         }
     };
 
-    let reset_ok = auth
-        .verification_secrets()
-        .any(|s| crate::reset::verify_reset_token_bound(&body.token, user_record.password(), s).is_ok());
+    let reset_ok = auth.verification_secrets().any(|s| {
+        crate::reset::verify_reset_token_bound(&body.token, user_record.password(), s).is_ok()
+    });
     if !reset_ok {
         auth.throttler().record_failure(&token_key).await;
         auth.throttler().record_failure(&email_key).await;
+        if let Some(ref key) = ip_key {
+            auth.throttler().record_failure(key).await;
+        }
         return invalid_reset();
     }
     auth.throttler().clear(&token_key).await;
@@ -503,7 +674,11 @@ pub async fn reset_password(
             } else {
                 format!("Hashing failure: {e}")
             };
-            return code_err(StatusCode::INTERNAL_SERVER_ERROR, ERR_CODE_HASHING_FAILED, msg);
+            return code_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ERR_CODE_HASHING_FAILED,
+                msg,
+            );
         }
     };
 
@@ -522,7 +697,9 @@ pub async fn reset_password(
     }
 
     if let Some(Extension(rstore)) = refresh_store {
-        rstore.revoke_all_for_subject(&user_record.user.id.to_string()).await;
+        rstore
+            .revoke_all_for_subject(&user_record.user.id.to_string())
+            .await;
     }
     if let Err(e) = auth.logout_all(&user_record.user).await {
         tracing::warn!(error = %e, user = %user_record.user.id, "Failed to revoke sessions after password reset");
@@ -565,9 +742,13 @@ pub async fn refresh_token(
     Json(body): Json<RefreshRequest>,
 ) -> Response {
     let Some(Extension(store)) = refresh_store else {
-        return success_err(StatusCode::NOT_IMPLEMENTED, "RefreshTokenStore extension is not configured");
+        return success_err(
+            StatusCode::NOT_IMPLEMENTED,
+            "RefreshTokenStore extension is not configured",
+        );
     };
     let subject_before_rotate = store.subject_of(&body.refresh_token).await;
+    let family_before_rotate = store.family_of(&body.refresh_token).await;
     if let Some(ref subj) = subject_before_rotate {
         if let Ok(uid) = subj.parse::<i64>() {
             match auth.users().find_by_id(uid).await {
@@ -583,10 +764,16 @@ pub async fn refresh_token(
                 }
                 Ok(None) => {
                     store.revoke_all_for_subject(subj).await;
-                    return success_err(StatusCode::UNAUTHORIZED, "Invalid or reused refresh token");
+                    return success_err(
+                        StatusCode::UNAUTHORIZED,
+                        "Invalid or reused refresh token",
+                    );
                 }
                 Err(_) => {
-                    return success_err(StatusCode::SERVICE_UNAVAILABLE, "User store temporarily unavailable");
+                    return success_err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "User store temporarily unavailable",
+                    );
                 }
             }
         }
@@ -595,12 +782,14 @@ pub async fn refresh_token(
         Ok(pair) => {
             if let (Some(reg), Some(uid)) = (
                 auth.session_registry(),
-                subject_before_rotate.as_deref().and_then(|s| s.parse::<i64>().ok()),
+                subject_before_rotate
+                    .as_deref()
+                    .and_then(|s| s.parse::<i64>().ok()),
             ) {
                 let sid = crate::enterprise::SessionRegistry::derive_session_id(&pair.access_token);
                 let _ = reg
                     .register_async(
-                        sid,
+                        sid.clone(),
                         uid,
                         None,
                         None,
@@ -608,6 +797,9 @@ pub async fn refresh_token(
                         Some(std::time::Duration::from_secs(pair.expires_in)),
                     )
                     .await;
+                if let Some(ref fam) = family_before_rotate {
+                    let _ = reg.attach_refresh_family_async(&sid, fam).await;
+                }
             }
             let is_prod = syathir_core::is_production_like();
             let cookie = build_session_cookie_with_config(
@@ -626,9 +818,17 @@ pub async fn refresh_token(
     }
 }
 
-pub(super) async fn issue_user_session_response(auth: &Auth, user: User, status: StatusCode) -> Response {
+pub(super) async fn issue_user_session_response(
+    auth: &Auth,
+    user: User,
+    status: StatusCode,
+) -> Response {
     let ttl = std::time::Duration::from_secs(auth.config().session_max_age_secs);
-    let token = match auth.tokens().issue_with_ttl(&user.id.to_string(), Some(ttl)).await {
+    let token = match auth
+        .tokens()
+        .issue_with_ttl(&user.id.to_string(), Some(ttl))
+        .await
+    {
         Ok(t) => t,
         Err(e) => return internal_err("issue_user_session.issue", e),
     };
@@ -677,8 +877,23 @@ impl std::fmt::Debug for RegisterRequest {
 
 pub async fn register(
     Extension(auth): Extension<Auth>,
+    connect_info: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    app_state: Option<Extension<std::sync::Arc<syathir_core::AppState>>>,
+    headers: HeaderMap,
     Json(body): Json<RegisterRequest>,
 ) -> Response {
+    let (client_ip, has_known_ip) =
+        resolve_client_ip(&headers, connect_info.as_ref(), app_state.as_ref());
+    let ip_key = has_known_ip.then(|| format!("ip:{client_ip}"));
+    if let Some(ref key) = ip_key {
+        if let Err(retry_after) = auth.throttler().check(key).await {
+            return throttled_err(
+                retry_after,
+                "Too many registration attempts from this IP. Please try again later.",
+                false,
+            );
+        }
+    }
     let email = body.email.trim().to_lowercase();
     let reg_key = format!("register:email:{email}");
     if let Err(retry_after) = auth.throttler().check(&reg_key).await {
@@ -689,9 +904,15 @@ pub async fn register(
         );
     }
     auth.throttler().record_failure(&reg_key).await;
+    if let Some(ref key) = ip_key {
+        auth.throttler().record_failure(key).await;
+    }
     let name = body.name.trim();
     if name.is_empty() || !email.contains('@') || email.len() > 254 {
-        return json_err(StatusCode::UNPROCESSABLE_ENTITY, "Valid name and email are required");
+        return json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Valid name and email are required",
+        );
     }
     let min_len = auth.config().min_password_length.max(8);
     let max_len = crate::hasher::max_password_len();
@@ -772,7 +993,13 @@ pub async fn change_password(
     }
     let record = match auth.users().find_by_email(&user.email).await {
         Ok(Some(r)) => r,
-        _ => return code_err_plain(StatusCode::UNAUTHORIZED, ERR_CODE_INVALID_CREDENTIALS, "User not found"),
+        _ => {
+            return code_err_plain(
+                StatusCode::UNAUTHORIZED,
+                ERR_CODE_INVALID_CREDENTIALS,
+                "User not found",
+            )
+        }
     };
     let ok = auth
         .users()

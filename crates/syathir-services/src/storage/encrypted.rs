@@ -10,7 +10,73 @@ const ENC_MAGIC: &[u8; 6] = b"SYENC1";
 const ENC_MAGIC_V2: &[u8; 6] = b"SYENC2";
 const NONCE_LEN: usize = 12;
 const STREAM_CHUNK_SIZE: usize = 64 * 1024;
+const MAX_V2_CHUNK_SIZE: usize = 16 * 1024 * 1024;
 const V2_HEADER_LEN: usize = ENC_MAGIC_V2.len() + NONCE_LEN + 4 + 8;
+
+async fn read_exact_or_eof<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+    buf: &mut [u8],
+) -> std::io::Result<usize> {
+    use tokio::io::AsyncReadExt;
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        let n = reader.read(&mut buf[filled..]).await?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    Ok(filled)
+}
+
+struct Syenc2StreamReader {
+    rx: tokio::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    buf: Vec<u8>,
+    offset: usize,
+    done: bool,
+}
+
+impl tokio::io::AsyncRead for Syenc2StreamReader {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        out: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        loop {
+            if self.offset < self.buf.len() {
+                let remaining = &self.buf[self.offset..];
+                let to_copy = remaining.len().min(out.remaining());
+                out.put_slice(&remaining[..to_copy]);
+                self.offset += to_copy;
+                if self.offset == self.buf.len() {
+                    self.buf.clear();
+                    self.offset = 0;
+                }
+                return std::task::Poll::Ready(Ok(()));
+            }
+            if self.done {
+                return std::task::Poll::Ready(Ok(()));
+            }
+            match self.rx.poll_recv(cx) {
+                std::task::Poll::Ready(Some(Ok(chunk))) => {
+                    if !chunk.is_empty() {
+                        self.buf = chunk;
+                        self.offset = 0;
+                    }
+                }
+                std::task::Poll::Ready(Some(Err(err))) => {
+                    self.done = true;
+                    return std::task::Poll::Ready(Err(err));
+                }
+                std::task::Poll::Ready(None) => {
+                    self.done = true;
+                    return std::task::Poll::Ready(Ok(()));
+                }
+                std::task::Poll::Pending => return std::task::Poll::Pending,
+            }
+        }
+    }
+}
 
 fn derive_chunk_nonce(base_nonce: &[u8; NONCE_LEN], chunk_idx: u64) -> [u8; NONCE_LEN] {
     let mut nonce = *base_nonce;
@@ -47,8 +113,17 @@ pub struct EncryptedDisk<D: Driver> {
     previous_keys: Vec<[u8; 32]>,
 }
 
-impl<D: Driver> EncryptedDisk<D> {
+impl<D: Driver> Drop for EncryptedDisk<D> {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.key.zeroize();
+        for key in &mut self.previous_keys {
+            key.zeroize();
+        }
+    }
+}
 
+impl<D: Driver> EncryptedDisk<D> {
     pub fn new(inner: D, key: [u8; 32]) -> Self {
         Self {
             inner,
@@ -65,9 +140,9 @@ impl<D: Driver> EncryptedDisk<D> {
 
     pub fn from_secret(inner: D, secret: &str) -> Result<Self> {
         let trimmed = secret.trim();
-        if trimmed.is_empty() {
+        if trimmed.len() < 16 {
             return Err(SyathirError::Config(
-                "EncryptedDisk secret cannot be empty".into(),
+                "EncryptedDisk secret must be at least 16 characters".into(),
             ));
         }
         let key = syathir_core::derive_domain_key(trimmed, syathir_core::KeyDomain::Storage);
@@ -126,6 +201,16 @@ impl<D: Driver> EncryptedDisk<D> {
         path: &str,
         reader: &mut R,
     ) -> Result<u64> {
+        self.put_stream_with_limit(path, reader, crate::storage::max_stream_bytes())
+            .await
+    }
+
+    pub(crate) async fn put_stream_with_limit<R: tokio::io::AsyncRead + Unpin + Send>(
+        &self,
+        path: &str,
+        reader: &mut R,
+        max_bytes: u64,
+    ) -> Result<u64> {
         use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
         let mut base_nonce = [0u8; NONCE_LEN];
@@ -155,10 +240,9 @@ impl<D: Driver> EncryptedDisk<D> {
         {
             open_opts.mode(0o600);
         }
-        let mut spool = open_opts
-            .open(&tmp_path)
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Failed to create SYENC2 spool file: {e}")))?;
+        let mut spool = open_opts.open(&tmp_path).await.map_err(|e| {
+            SyathirError::Internal(format!("Failed to create SYENC2 spool file: {e}"))
+        })?;
 
         let mut header = Vec::with_capacity(V2_HEADER_LEN);
         header.extend_from_slice(ENC_MAGIC_V2);
@@ -174,11 +258,12 @@ impl<D: Driver> EncryptedDisk<D> {
         let mut total_plain: u64 = 0;
         let mut chunk_idx: u64 = 0;
         let mut buf = vec![0u8; STREAM_CHUNK_SIZE];
+        let mut limited = reader.take(max_bytes.saturating_add(1));
 
         loop {
             let mut filled = 0usize;
             while filled < STREAM_CHUNK_SIZE {
-                let n = reader
+                let n = limited
                     .read(&mut buf[filled..])
                     .await
                     .map_err(|e| SyathirError::Internal(format!("Stream read error: {e}")))?;
@@ -186,6 +271,11 @@ impl<D: Driver> EncryptedDisk<D> {
                     break;
                 }
                 filled += n;
+            }
+            if total_plain.saturating_add(filled as u64) > max_bytes {
+                return Err(SyathirError::Validation(format!(
+                    "Upload stream exceeds maximum allowed size ({max_bytes} bytes)"
+                )));
             }
             // When the stream length is an exact multiple of STREAM_CHUNK_SIZE,
             // the next iteration reads `filled == 0` and writes a final empty
@@ -267,9 +357,8 @@ impl<D: Driver> EncryptedDisk<D> {
                     ok = false;
                     break;
                 }
-                let ct_len = u32::from_be_bytes(
-                    blob[pos..pos + 4].try_into().unwrap_or([0; 4]),
-                ) as usize;
+                let ct_len =
+                    u32::from_be_bytes(blob[pos..pos + 4].try_into().unwrap_or([0; 4])) as usize;
                 pos += 4;
                 if ct_len < 16 || pos + ct_len > blob.len() {
                     ok = false;
@@ -325,7 +414,8 @@ impl<D: Driver> EncryptedDisk<D> {
             }
         }
         Err(SyathirError::Internal(
-            "Storage decryption/authentication failed (wrong key, wrong path, or tampered data)".into(),
+            "Storage decryption/authentication failed (wrong key, wrong path, or tampered data)"
+                .into(),
         ))
     }
 }
@@ -361,6 +451,222 @@ impl<D: Driver> Driver for EncryptedDisk<D> {
     ) -> Result<()> {
         EncryptedDisk::put_stream(self, path, &mut reader).await?;
         Ok(())
+    }
+
+    async fn get_stream(&self, path: &str) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {
+        use tokio::io::AsyncReadExt;
+
+        let mut inner = self.inner.get_stream(path).await?;
+        let mut hdr = [0u8; V2_HEADER_LEN];
+        let hdr_read = read_exact_or_eof(&mut inner, &mut hdr).await.map_err(|e| {
+            SyathirError::Internal(format!("Encrypted stream header read error: {e}"))
+        })?;
+
+        // Legacy non-SYENC2 payloads (e.g. SYENC1): buffer and decrypt via existing fallback.
+        if hdr_read < V2_HEADER_LEN || &hdr[..ENC_MAGIC_V2.len()] != ENC_MAGIC_V2 {
+            let max_bytes = crate::storage::max_stream_bytes();
+            let mut blob = Vec::with_capacity(hdr_read);
+            blob.extend_from_slice(&hdr[..hdr_read]);
+            let remaining_limit = max_bytes.saturating_add(1).saturating_sub(hdr_read as u64);
+            let mut limited = inner.take(remaining_limit);
+            limited
+                .read_to_end(&mut blob)
+                .await
+                .map_err(|e| SyathirError::Internal(format!("Encrypted stream read error: {e}")))?;
+            if (blob.len() as u64) > max_bytes {
+                return Err(SyathirError::Validation(format!(
+                    "Encrypted stream exceeds maximum allowed size ({max_bytes} bytes)"
+                )));
+            }
+            let plain = self.decrypt_bytes(path, &blob)?;
+            return Ok(Box::new(std::io::Cursor::new(plain)));
+        }
+
+        let mut base_nonce = [0u8; NONCE_LEN];
+        base_nonce.copy_from_slice(&hdr[ENC_MAGIC_V2.len()..ENC_MAGIC_V2.len() + NONCE_LEN]);
+        let chunk_size_offset = ENC_MAGIC_V2.len() + NONCE_LEN;
+        let chunk_size = u32::from_be_bytes(
+            hdr[chunk_size_offset..chunk_size_offset + 4]
+                .try_into()
+                .map_err(|_| SyathirError::Internal("Invalid SYENC2 chunk size header".into()))?,
+        ) as usize;
+        if chunk_size == 0 || chunk_size > MAX_V2_CHUNK_SIZE {
+            return Err(SyathirError::Internal(format!(
+                "Invalid SYENC2 chunk size ({chunk_size})"
+            )));
+        }
+        let max_ct_len = chunk_size + 16;
+
+        let plain_len_offset = chunk_size_offset + 4;
+        let expected_plain_len = u64::from_be_bytes(
+            hdr[plain_len_offset..plain_len_offset + 8]
+                .try_into()
+                .map_err(|_| SyathirError::Internal("Invalid SYENC2 length header".into()))?,
+        );
+
+        let mut len_buf = [0u8; 4];
+        let n = read_exact_or_eof(&mut inner, &mut len_buf)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("SYENC2 chunk header read error: {e}")))?;
+        if n != 4 {
+            return Err(SyathirError::Internal(
+                "Stored SYENC2 object is truncated".into(),
+            ));
+        }
+        let ct_len = u32::from_be_bytes(len_buf) as usize;
+        if ct_len < 16 || ct_len > max_ct_len {
+            return Err(SyathirError::Internal(
+                "Stored SYENC2 chunk has invalid length".into(),
+            ));
+        }
+        let mut ct_buf = vec![0u8; ct_len];
+        inner
+            .read_exact(&mut ct_buf)
+            .await
+            .map_err(|_| SyathirError::Internal("Stored SYENC2 object is truncated".into()))?;
+
+        let mut next_len_buf = [0u8; 4];
+        let next_n = read_exact_or_eof(&mut inner, &mut next_len_buf)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("SYENC2 stream peek error: {e}")))?;
+        let is_final = match next_n {
+            0 => true,
+            4 => false,
+            _ => {
+                return Err(SyathirError::Internal(
+                    "Stored SYENC2 object has truncated trailing data".into(),
+                ));
+            }
+        };
+
+        let nonce0 = Nonce::from(derive_chunk_nonce(&base_nonce, 0));
+        let aad0 = chunk_aad(path, 0, is_final);
+        let mut matched: Option<(Aes256Gcm, Vec<u8>)> = None;
+        for candidate in std::iter::once(&self.key).chain(self.previous_keys.iter()) {
+            let cipher = Aes256Gcm::new_from_slice(candidate)
+                .map_err(|e| SyathirError::Internal(format!("Cipher init failed: {e}")))?;
+            if let Ok(pt0) = cipher.decrypt(
+                &nonce0,
+                aes_gcm::aead::Payload {
+                    msg: &ct_buf,
+                    aad: &aad0,
+                },
+            ) {
+                matched = Some((cipher, pt0));
+                break;
+            }
+        }
+        let Some((cipher, pt0)) = matched else {
+            return Err(SyathirError::Internal(
+                "Storage SYENC2 decryption/authentication failed (wrong key, wrong path, or tampered data)".into(),
+            ));
+        };
+
+        if is_final {
+            if pt0.len() as u64 != expected_plain_len {
+                return Err(SyathirError::Internal(
+                    "Storage SYENC2 decrypted length mismatch".into(),
+                ));
+            }
+            return Ok(Box::new(std::io::Cursor::new(pt0)));
+        }
+
+        let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<Vec<u8>>>(2);
+        let path_owned = path.to_string();
+        let mut total_plain = pt0.len() as u64;
+
+        tokio::spawn(async move {
+            let mut chunk_idx: u64 = 1;
+            let mut cur_len_buf = next_len_buf;
+            loop {
+                let ct_len = u32::from_be_bytes(cur_len_buf) as usize;
+                if ct_len < 16 || ct_len > max_ct_len {
+                    let _ = tx
+                        .send(Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "Stored SYENC2 chunk has invalid length",
+                        )))
+                        .await;
+                    return;
+                }
+                let mut ct = vec![0u8; ct_len];
+                if let Err(e) = inner.read_exact(&mut ct).await {
+                    let _ = tx.send(Err(e)).await;
+                    return;
+                }
+
+                let mut peek_len_buf = [0u8; 4];
+                let peek_n = match read_exact_or_eof(&mut inner, &mut peek_len_buf).await {
+                    Ok(n) => n,
+                    Err(e) => {
+                        let _ = tx.send(Err(e)).await;
+                        return;
+                    }
+                };
+                let chunk_is_final = match peek_n {
+                    0 => true,
+                    4 => false,
+                    _ => {
+                        let _ = tx
+                            .send(Err(std::io::Error::new(
+                                std::io::ErrorKind::UnexpectedEof,
+                                "Stored SYENC2 object has truncated trailing data",
+                            )))
+                            .await;
+                        return;
+                    }
+                };
+
+                let nonce = Nonce::from(derive_chunk_nonce(&base_nonce, chunk_idx));
+                let aad = chunk_aad(&path_owned, chunk_idx, chunk_is_final);
+                let pt = match cipher.decrypt(
+                    &nonce,
+                    aes_gcm::aead::Payload {
+                        msg: &ct,
+                        aad: &aad,
+                    },
+                ) {
+                    Ok(pt) => pt,
+                    Err(_) => {
+                        let _ = tx
+                            .send(Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "Storage SYENC2 chunk authentication failed",
+                            )))
+                            .await;
+                        return;
+                    }
+                };
+
+                total_plain = total_plain.saturating_add(pt.len() as u64);
+                if chunk_is_final && total_plain != expected_plain_len {
+                    let _ = tx
+                        .send(Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "Storage SYENC2 decrypted length mismatch",
+                        )))
+                        .await;
+                    return;
+                }
+
+                if tx.send(Ok(pt)).await.is_err() {
+                    return;
+                }
+
+                if chunk_is_final {
+                    return;
+                }
+                chunk_idx += 1;
+                cur_len_buf = peek_len_buf;
+            }
+        });
+
+        Ok(Box::new(Syenc2StreamReader {
+            rx,
+            buf: pt0,
+            offset: 0,
+            done: false,
+        }))
     }
 
     async fn size(&self, path: &str) -> Result<u64> {
@@ -421,7 +727,8 @@ mod tests {
 
     #[tokio::test]
     async fn encrypted_disk_roundtrip_random_nonce_and_tamper_detection() {
-        let disk = EncryptedDisk::from_secret(MemoryDisk::default(), "super-secret-app-key").unwrap();
+        let disk =
+            EncryptedDisk::from_secret(MemoryDisk::default(), "super-secret-app-key").unwrap();
 
         let plaintext = b"confidential invoice pdf bytes";
         disk.put("invoices/inv-01.pdf", plaintext).await.unwrap();
@@ -435,27 +742,39 @@ mod tests {
             .map(|i| (i % 251) as u8)
             .collect();
         let mut cursor = std::io::Cursor::new(large_plain.as_slice());
-        let written = disk.put_stream("backups/big.bin", &mut cursor).await.unwrap();
+        let written = disk
+            .put_stream("backups/big.bin", &mut cursor)
+            .await
+            .unwrap();
         assert_eq!(written, large_plain.len() as u64);
         let decoded = disk.get("backups/big.bin").await.unwrap();
         assert_eq!(decoded, large_plain);
         let raw_stream = disk.inner().get("backups/big.bin").await.unwrap();
         assert_eq!(&raw_stream[..6], ENC_MAGIC_V2);
         // Cross-path ciphertext swap must fail AAD authentication
-        disk.inner().put("backups/swapped.bin", &raw_stream).await.unwrap();
+        disk.inner()
+            .put("backups/swapped.bin", &raw_stream)
+            .await
+            .unwrap();
         assert!(disk.get("backups/swapped.bin").await.is_err());
         assert_ne!(raw1, plaintext);
         assert_ne!(raw1, raw2);
         assert_eq!(&raw1[..6], b"SYENC1");
 
-        assert_eq!(disk.size("invoices/inv-01.pdf").await.unwrap(), plaintext.len() as u64);
+        assert_eq!(
+            disk.size("invoices/inv-01.pdf").await.unwrap(),
+            plaintext.len() as u64
+        );
         let dec = disk.get("invoices/inv-01.pdf").await.unwrap();
         assert_eq!(dec, plaintext);
 
         let mut tampered = raw1;
         let last = tampered.len() - 1;
         tampered[last] ^= 0xFF;
-        disk.inner().put("invoices/inv-01.pdf", &tampered).await.unwrap();
+        disk.inner()
+            .put("invoices/inv-01.pdf", &tampered)
+            .await
+            .unwrap();
         assert!(disk.get("invoices/inv-01.pdf").await.is_err());
     }
 
@@ -472,13 +791,19 @@ mod tests {
         );
 
         let old_disk = EncryptedDisk::new(mem, old_key);
-        old_disk.put("docs/secret.txt", b"top-secret").await.unwrap();
+        old_disk
+            .put("docs/secret.txt", b"top-secret")
+            .await
+            .unwrap();
         let raw_blob = old_disk.inner().get("docs/secret.txt").await.unwrap();
 
         let mem2 = MemoryDisk::default();
         mem2.put("docs/secret.txt", &raw_blob).await.unwrap();
         let rotated_disk = EncryptedDisk::new(mem2, new_key).with_previous_key(old_key);
-        assert_eq!(rotated_disk.get("docs/secret.txt").await.unwrap(), b"top-secret");
+        assert_eq!(
+            rotated_disk.get("docs/secret.txt").await.unwrap(),
+            b"top-secret"
+        );
     }
 
     #[tokio::test]
@@ -496,9 +821,30 @@ mod tests {
             drv.put_stream(&path, Box::new(std::io::Cursor::new(payload.clone())))
                 .await
                 .unwrap();
-            assert_eq!(drv.size(&path).await.unwrap(), size as u64, "size mismatch for {size}");
+            assert_eq!(
+                drv.size(&path).await.unwrap(),
+                size as u64,
+                "size mismatch for {size}"
+            );
             let decrypted = drv.get(&path).await.unwrap();
             assert_eq!(decrypted, payload, "roundtrip mismatch for {size}");
         }
+    }
+
+    #[tokio::test]
+    async fn encrypted_disk_rejects_short_secret_and_enforces_stream_limit() {
+        assert!(EncryptedDisk::from_secret(MemoryDisk::default(), "").is_err());
+        assert!(EncryptedDisk::from_secret(MemoryDisk::default(), "too-short").is_err());
+        let disk =
+            EncryptedDisk::from_secret(MemoryDisk::default(), "super-secret-app-key").unwrap();
+
+        let oversized = vec![0xABu8; 2048];
+        let mut cursor = std::io::Cursor::new(oversized.as_slice());
+        let err = disk
+            .put_stream_with_limit("too/big.bin", &mut cursor, 1024)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SyathirError::Validation(_)));
+        assert!(!disk.exists("too/big.bin").await.unwrap());
     }
 }

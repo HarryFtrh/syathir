@@ -41,7 +41,7 @@ use syathir_services::limiter::{Limiter, TieredLimiter};
 use syathir_services::event::EventBus;
 
 #[cfg(feature = "i18n")]
-use syathir_core::i18n::Translator;
+use syathir_http::i18n::Translator;
 
 #[cfg(feature = "telemetry")]
 use syathir_http::telemetry::{metrics_handler, metrics_middleware, MetricsRegistry};
@@ -52,19 +52,22 @@ use syathir_services::search::Search;
 #[cfg(feature = "schedule")]
 use syathir_services::schedule::Schedule;
 
-
 mod ext;
 pub use ext::*;
 
 #[derive(Clone, Debug)]
 pub struct BootOptions {
     pub mount_auth_routes: bool,
+    pub auto_migrate: bool,
+    pub skip_auto_migrate_for_cli_subcommand: bool,
 }
 
 impl Default for BootOptions {
     fn default() -> Self {
         Self {
             mount_auth_routes: true,
+            auto_migrate: true,
+            skip_auto_migrate_for_cli_subcommand: true,
         }
     }
 }
@@ -74,15 +77,65 @@ impl BootOptions {
         self.mount_auth_routes = false;
         self
     }
+
+    pub fn with_auto_migrate(mut self, enabled: bool) -> Self {
+        self.auto_migrate = enabled;
+        self
+    }
+
+    pub fn skip_auto_migrate_for_cli_subcommand(mut self, skip: bool) -> Self {
+        self.skip_auto_migrate_for_cli_subcommand = skip;
+        self
+    }
 }
 
+#[cfg(feature = "orm")]
+fn collect_module_migration_dirs(app: &App) -> Vec<std::path::PathBuf> {
+    let _ = app;
+    #[cfg(feature = "module")]
+    if let Some(mod_migrations) = app
+        .services()
+        .get::<syathir_http::module::ModuleMigrations>()
+    {
+        return mod_migrations.0.clone();
+    }
+    Vec::new()
+}
+
+#[cfg(feature = "orm")]
+async fn run_auto_migrations_with_dirs(
+    extra_dirs: &[std::path::PathBuf],
+    db: &syathir_orm::Db,
+) -> syathir_core::Result<()> {
+    let root = std::env::var("APP_ROOT")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    if syathir_orm::env_flag("DB_AUTO_MIGRATE") {
+        let mut dirs: Vec<std::path::PathBuf> =
+            syathir_orm::default_migrator(&root).dirs().to_vec();
+        for dir in extra_dirs {
+            if !dirs.contains(dir) {
+                dirs.push(dir.clone());
+            }
+        }
+        let ran = syathir_orm::Migrator::with_dirs(dirs).up(db).await?;
+        tracing::info!(count = ran.len(), "DB_AUTO_MIGRATE: migrations applied");
+    }
+    if syathir_orm::env_flag("DB_AUTO_SEED") {
+        let ran = syathir_orm::default_seeder(&root).run(db, false).await?;
+        tracing::info!(count = ran.len(), "DB_AUTO_SEED: seeders applied");
+    }
+    Ok(())
+}
 
 mod cli_cmds;
-pub use cli_cmds::*;
+use cli_cmds::*;
 
 pub trait AppBootExt {
-
-    fn boot() -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>>;
+    fn boot(
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>>;
 
     fn boot_with_config(
         config: syathir_core::config::AppConfig,
@@ -95,7 +148,9 @@ pub trait AppBootExt {
 }
 
 impl AppBootExt for App {
-    fn boot() -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>> {
+    fn boot(
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>>
+    {
         Box::pin(async {
             let config = syathir_core::config::AppConfig::from_env()?;
             Self::boot_with_config(config).await
@@ -104,23 +159,30 @@ impl AppBootExt for App {
 
     fn boot_with_config(
         config: syathir_core::config::AppConfig,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>>
+    {
         Self::boot_with_options(config, BootOptions::default())
     }
 
     fn boot_with_options(
         config: syathir_core::config::AppConfig,
         options: BootOptions,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>>
+    {
         Box::pin(async move {
             #[cfg(feature = "telemetry")]
             if !syathir_http::telemetry::init_subscriber(
                 syathir_http::telemetry::TelemetryConfig::from_app_config(&config),
             ) {
-                tracing::debug!("Tracing subscriber already initialized prior to boot_with_options");
+                tracing::debug!(
+                    "Tracing subscriber already initialized prior to boot_with_options"
+                );
             }
 
             let _mount_auth_routes = options.mount_auth_routes;
+            let _auto_migrate = options.auto_migrate;
+            let _skip_auto_migrate_for_cli_subcommand =
+                options.skip_auto_migrate_for_cli_subcommand;
             let mut app = App::with_app_config(config.clone()).with_health_checks();
 
             #[allow(unused_variables)]
@@ -129,7 +191,8 @@ impl AppBootExt for App {
 
             #[cfg(feature = "storage")]
             {
-                let mut storage = syathir_services::storage::Storage::with_local(&config.storage.local_root);
+                let mut storage =
+                    syathir_services::storage::Storage::with_local(&config.storage.local_root);
                 let default_disk = config.storage.default_disk.trim();
                 if !default_disk.is_empty() && default_disk != "local" {
                     match default_disk {
@@ -141,20 +204,34 @@ impl AppBootExt for App {
                         }
                         #[cfg(feature = "s3")]
                         "s3" => {
-                            let s3_bucket = std::env::var("AWS_BUCKET").or_else(|_| std::env::var("S3_BUCKET"));
+                            let s3_bucket =
+                                std::env::var("AWS_BUCKET").or_else(|_| std::env::var("S3_BUCKET"));
                             let s3_region = std::env::var("AWS_DEFAULT_REGION")
                                 .or_else(|_| std::env::var("S3_REGION"))
                                 .unwrap_or_else(|_| "us-east-1".to_string());
-                            let s3_key = std::env::var("AWS_ACCESS_KEY_ID").or_else(|_| std::env::var("S3_ACCESS_KEY_ID"));
-                            let s3_secret = std::env::var("AWS_SECRET_ACCESS_KEY").or_else(|_| std::env::var("S3_SECRET_ACCESS_KEY"));
-                            let s3_endpoint = std::env::var("AWS_ENDPOINT").or_else(|_| std::env::var("S3_ENDPOINT")).ok();
+                            let s3_key = std::env::var("AWS_ACCESS_KEY_ID")
+                                .or_else(|_| std::env::var("S3_ACCESS_KEY_ID"));
+                            let s3_secret = std::env::var("AWS_SECRET_ACCESS_KEY")
+                                .or_else(|_| std::env::var("S3_SECRET_ACCESS_KEY"));
+                            let s3_endpoint = std::env::var("AWS_ENDPOINT")
+                                .or_else(|_| std::env::var("S3_ENDPOINT"))
+                                .ok();
                             let s3_path_style = std::env::var("AWS_USE_PATH_STYLE_ENDPOINT")
                                 .or_else(|_| std::env::var("S3_PATH_STYLE"))
-                                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+                                .map(|v| {
+                                    matches!(
+                                        v.trim().to_ascii_lowercase().as_str(),
+                                        "1" | "true" | "yes"
+                                    )
+                                })
                                 .unwrap_or(false);
 
-                            if let (Ok(bucket), Ok(key), Ok(secret)) = (s3_bucket, s3_key, s3_secret) {
-                                let mut s3_conf = syathir_services::storage::S3Config::new(bucket, s3_region, key, secret);
+                            if let (Ok(bucket), Ok(key), Ok(secret)) =
+                                (s3_bucket, s3_key, s3_secret)
+                            {
+                                let mut s3_conf = syathir_services::storage::S3Config::new(
+                                    bucket, s3_region, key, secret,
+                                );
                                 if let Some(endpoint) = s3_endpoint {
                                     s3_conf = s3_conf.endpoint(endpoint);
                                 }
@@ -162,7 +239,12 @@ impl AppBootExt for App {
                                     s3_conf = s3_conf.path_style(true);
                                 }
                                 let s3_driver = syathir_services::storage::S3Driver::new(s3_conf)?;
-                                storage.register("s3", syathir_services::storage::Disk::new(std::sync::Arc::new(s3_driver)));
+                                storage.register(
+                                    "s3",
+                                    syathir_services::storage::Disk::new(std::sync::Arc::new(
+                                        s3_driver,
+                                    )),
+                                );
                             } else {
                                 return Err(syathir_core::SyathirError::Config(
                                     "STORAGE_DISK=s3 requires AWS_BUCKET, AWS_ACCESS_KEY_ID, and AWS_SECRET_ACCESS_KEY environment variables".into(),
@@ -193,14 +275,22 @@ impl AppBootExt for App {
                         async move {
                             match tokio::fs::metadata(&p).await {
                                 Ok(m) if m.is_dir() => Ok(()),
-                                Ok(_) => Err(format!("Storage path '{}' is not a directory", p.display())),
+                                Ok(_) => Err(format!(
+                                    "Storage path '{}' is not a directory",
+                                    p.display()
+                                )),
                                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                                     // Local storage directory may be created lazily; ensure it can be created.
-                                    tokio::fs::create_dir_all(&p)
-                                        .await
-                                        .map_err(|ce| format!("Storage path '{}' not creatable: {ce}", p.display()))
+                                    tokio::fs::create_dir_all(&p).await.map_err(|ce| {
+                                        format!(
+                                            "Storage path '{}' not creatable: {ce}",
+                                            p.display()
+                                        )
+                                    })
                                 }
-                                Err(e) => Err(format!("Storage path '{}' inaccessible: {e}", p.display())),
+                                Err(e) => {
+                                    Err(format!("Storage path '{}' inaccessible: {e}", p.display()))
+                                }
                             }
                         }
                     });
@@ -266,9 +356,12 @@ impl AppBootExt for App {
             #[cfg(feature = "orm")]
             {
                 let slow_ms = syathir_core::env_parse("DB_SLOW_QUERY_MS", 100.0).unwrap_or(100.0);
-                let n_plus_one = syathir_core::env_parse("DB_PROFILER_N_PLUS_ONE", 5usize).unwrap_or(5);
-                let max_entries = syathir_core::env_parse("DB_PROFILER_MAX_ENTRIES", 1000usize).unwrap_or(1000);
-                let sample_rate = syathir_core::env_parse("DB_PROFILER_SAMPLE_RATE", 1.0).unwrap_or(1.0);
+                let n_plus_one =
+                    syathir_core::env_parse("DB_PROFILER_N_PLUS_ONE", 5usize).unwrap_or(5);
+                let max_entries =
+                    syathir_core::env_parse("DB_PROFILER_MAX_ENTRIES", 1000usize).unwrap_or(1000);
+                let sample_rate =
+                    syathir_core::env_parse("DB_PROFILER_SAMPLE_RATE", 1.0).unwrap_or(1.0);
                 let profiler = syathir_orm::QueryProfiler::new(slow_ms, n_plus_one)
                     .with_max_entries(max_entries)
                     .with_sample_rate(sample_rate);
@@ -276,9 +369,11 @@ impl AppBootExt for App {
                 app = app.with_extension(profiler);
 
                 if let Some(ref db) = maybe_db {
-                    let is_serve = matches!(std::env::args().nth(1).as_deref(), None | Some("serve"));
-                    if is_serve {
-                        run_auto_migrations(db).await?;
+                    let is_serve =
+                        matches!(std::env::args().nth(1).as_deref(), None | Some("serve"));
+                    if _auto_migrate && (!_skip_auto_migrate_for_cli_subcommand || is_serve) {
+                        let extra_dirs = collect_module_migration_dirs(&app);
+                        run_auto_migrations_with_dirs(&extra_dirs, db).await?;
                     }
                 }
                 app = register_database_commands(app);
@@ -307,8 +402,9 @@ impl AppBootExt for App {
                                 "CACHE_TABLE",
                                 syathir_services::cache::DEFAULT_CACHE_TABLE,
                             );
-                            let driver = syathir_services::cache::DatabaseDriver::new(db.conn.clone())
-                                .with_table(cache_table);
+                            let driver =
+                                syathir_services::cache::DatabaseDriver::new(db.conn.clone())
+                                    .with_table(cache_table);
                             if auto_ensure_tables {
                                 driver.ensure_table().await?;
                             }
@@ -392,10 +488,12 @@ impl AppBootExt for App {
                                         .into(),
                                 ));
                             };
-                            let queue = syathir_services::queue::DatabaseQueue::try_from_env(db.conn.clone())?
-                                .with_queue(&config.queue.default_queue)
-                                .with_table(&config.queue.table_name)
-                                .with_registry(std::sync::Arc::new(job_registry.clone()));
+                            let queue = syathir_services::queue::DatabaseQueue::try_from_env(
+                                db.conn.clone(),
+                            )?
+                            .with_queue(&config.queue.default_queue)
+                            .with_table(&config.queue.table_name)
+                            .with_registry(std::sync::Arc::new(job_registry.clone()));
                             if auto_ensure_tables {
                                 queue.ensure_table().await?;
                             }
@@ -435,14 +533,18 @@ impl AppBootExt for App {
                             while i < args.len() {
                                 match args[i].as_str() {
                                     "--concurrency" | "-c" => {
-                                        if let Some(val) = args.get(i + 1).and_then(|v| v.parse::<usize>().ok()) {
+                                        if let Some(val) =
+                                            args.get(i + 1).and_then(|v| v.parse::<usize>().ok())
+                                        {
                                             concurrency = val.max(1);
                                             i += 2;
                                             continue;
                                         }
                                     }
                                     "--drain-timeout" => {
-                                        if let Some(val) = args.get(i + 1).and_then(|v| v.parse::<u64>().ok()) {
+                                        if let Some(val) =
+                                            args.get(i + 1).and_then(|v| v.parse::<u64>().ok())
+                                        {
                                             drain_timeout_secs = val.max(1);
                                             i += 2;
                                             continue;
@@ -453,7 +555,9 @@ impl AppBootExt for App {
                                 i += 1;
                             }
                             let worker = syathir_services::queue::Worker::new((*dyn_queue).clone())
-                                .with_drain_timeout(std::time::Duration::from_secs(drain_timeout_secs));
+                                .with_drain_timeout(std::time::Duration::from_secs(
+                                    drain_timeout_secs,
+                                ));
                             syathir_services::queue::WorkerSupervisor::new()
                                 .add_pool("default", worker, concurrency)
                                 .run_until(shutdown_signal())
@@ -472,6 +576,15 @@ impl AppBootExt for App {
                     .get::<std::sync::Arc<dyn syathir_services::queue::Queue>>()
                 {
                     bus = bus.with_queue((*dyn_queue).clone());
+                    let bus_for_queue = bus.clone();
+                    syathir_services::event::set_queued_event_dispatcher(
+                        move |event_name: &str, payload: &str| {
+                            let bus = bus_for_queue.clone();
+                            let name = event_name.to_string();
+                            let data = payload.to_string();
+                            async move { bus.dispatch_by_name(&name, &data).await }
+                        },
+                    );
                 }
                 app = app.with_event_bus(bus);
             }
@@ -549,7 +662,7 @@ impl AppBootExt for App {
 
             #[cfg(feature = "i18n")]
             {
-                let translator = syathir_core::i18n::Translator::from_config(&config.i18n);
+                let translator = syathir_http::i18n::Translator::from_config(&config.i18n);
                 app = app.with_i18n(translator);
             }
 
@@ -578,8 +691,9 @@ impl AppBootExt for App {
                                 "LIMITER_TABLE",
                                 syathir_services::limiter::DEFAULT_LIMITER_TABLE,
                             );
-                            let driver = syathir_services::limiter::DatabaseLimiter::new(db.conn.clone())
-                                .with_table(limiter_table);
+                            let driver =
+                                syathir_services::limiter::DatabaseLimiter::new(db.conn.clone())
+                                    .with_table(limiter_table);
                             if auto_ensure_tables {
                                 driver.ensure_table().await?;
                             }
@@ -596,16 +710,12 @@ impl AppBootExt for App {
                     "redis" => {
                         #[cfg(feature = "redis-limiter")]
                         {
-                            let redis_url = config
-                                .cache
-                                .redis_url
-                                .as_deref()
-                                .ok_or_else(|| {
-                                    syathir_core::SyathirError::Config(
-                                        "LIMITER_DRIVER=redis requires REDIS_URL to be configured"
-                                            .into(),
-                                    )
-                                })?;
+                            let redis_url = config.cache.redis_url.as_deref().ok_or_else(|| {
+                                syathir_core::SyathirError::Config(
+                                    "LIMITER_DRIVER=redis requires REDIS_URL to be configured"
+                                        .into(),
+                                )
+                            })?;
                             let driver = syathir_services::limiter::RedisLimiter::new(redis_url)?;
                             limiter = limiter.with_driver(std::sync::Arc::new(driver));
                         }
@@ -630,8 +740,7 @@ impl AppBootExt for App {
 
             #[cfg(feature = "auth")]
             {
-                let is_prod =
-                    config.server.env.is_production() || syathir_core::is_production();
+                let is_prod = config.server.env.is_production() || syathir_core::is_production();
                 let auth_driver = std::env::var("AUTH_DRIVER")
                     .ok()
                     .map(|s| s.trim().to_ascii_lowercase())
@@ -654,14 +763,25 @@ impl AppBootExt for App {
                 #[cfg(all(feature = "database-auth", feature = "orm"))]
                 if let Some(ref db) = maybe_db {
                     let rbac_tables = syathir_auth::RbacTables::default();
-                    let rbac_store = syathir_auth::DatabaseRbacStore::from_db(db)
-                        .with_tables(rbac_tables);
+                    let rbac_store =
+                        syathir_auth::DatabaseRbacStore::from_db(db).with_tables(rbac_tables);
                     if auto_ensure_tables {
                         rbac_store.ensure_tables().await?;
                     }
                     #[cfg(feature = "redis-auth")]
                     let rbac_store = if let Some(ref rurl) = redis_url_opt {
-                        rbac_store.clone().with_redis_url(rurl).unwrap_or(rbac_store)
+                        match rbac_store.clone().with_redis_url(rurl) {
+                            Ok(store) => store,
+                            Err(err) if is_prod => {
+                                return Err(syathir_core::SyathirError::Config(format!(
+                                    "Failed to connect DatabaseRbacStore to Redis in production: {err}"
+                                )));
+                            }
+                            Err(err) => {
+                                tracing::warn!(error = %err, "DatabaseRbacStore Redis wiring failed; falling back to local cache (dev only)");
+                                rbac_store
+                            }
+                        }
                     } else {
                         rbac_store
                     };
@@ -671,31 +791,57 @@ impl AppBootExt for App {
                 #[cfg(all(feature = "database-auth", feature = "orm"))]
                 if !auth_wired && auth_driver != "memory" {
                     if let Some(ref db) = maybe_db {
-                        let auth = syathir_auth::Auth::from_database_ready(
+                        let auth = syathir_auth::Auth::from_database_with_options(
                             std::sync::Arc::new(db.conn.clone()),
+                            config.auth.clone(),
+                            auto_ensure_tables,
                         )
-                        .await?
-                        .with_config(config.auth.clone());
+                        .await?;
 
                         #[cfg(feature = "redis-auth")]
                         let auth = if let Some(ref rurl) = redis_url_opt {
-                            let auth = if let Ok(throttler) = syathir_auth::LoginThrottler::redis(
+                            let auth = match syathir_auth::LoginThrottler::redis(
                                 rurl,
                                 syathir_auth::ThrottleConfig::default(),
                             ) {
-                                auth.with_throttler(std::sync::Arc::new(throttler))
-                            } else {
-                                auth
+                                Ok(throttler) => {
+                                    auth.with_throttler(std::sync::Arc::new(throttler))
+                                }
+                                Err(err) if is_prod => {
+                                    return Err(syathir_core::SyathirError::Config(format!(
+                                        "Failed to initialize LoginThrottler::redis in production: {err}"
+                                    )));
+                                }
+                                Err(err) => {
+                                    tracing::warn!(error = %err, "LoginThrottler::redis failed; falling back to database throttler (dev only)");
+                                    auth
+                                }
                             };
-                            let auth = if let Ok(sess_reg) = syathir_auth::SessionRegistry::redis(rurl) {
-                                auth.with_session_registry(sess_reg)
-                            } else {
-                                auth
+                            let auth = match syathir_auth::SessionRegistry::redis(rurl) {
+                                Ok(sess_reg) => auth.with_session_registry(sess_reg),
+                                Err(err) if is_prod => {
+                                    return Err(syathir_core::SyathirError::Config(format!(
+                                        "Failed to initialize SessionRegistry::redis in production: {err}"
+                                    )));
+                                }
+                                Err(err) => {
+                                    tracing::warn!(error = %err, "SessionRegistry::redis failed; falling back to database session registry (dev only)");
+                                    auth
+                                }
                             };
-                            if let Ok(tok_store) = syathir_auth::RedisTokenStore::new(rurl) {
-                                auth.with_token_store(std::sync::Arc::new(tok_store))
-                            } else {
-                                auth
+                            match syathir_auth::RedisTokenStore::new(rurl) {
+                                Ok(tok_store) => {
+                                    auth.with_token_store(std::sync::Arc::new(tok_store))
+                                }
+                                Err(err) if is_prod => {
+                                    return Err(syathir_core::SyathirError::Config(format!(
+                                        "Failed to initialize RedisTokenStore in production: {err}"
+                                    )));
+                                }
+                                Err(err) => {
+                                    tracing::warn!(error = %err, "RedisTokenStore failed; falling back to database token store (dev only)");
+                                    auth
+                                }
                             }
                         } else {
                             auth
@@ -703,17 +849,32 @@ impl AppBootExt for App {
 
                         let refresh_store = {
                             #[cfg(feature = "redis-auth")]
-                            let from_redis = redis_url_opt
-                                .as_deref()
-                                .and_then(|rurl| syathir_auth::RefreshTokenStore::redis(rurl).ok());
+                            let from_redis = if let Some(rurl) = redis_url_opt.as_deref() {
+                                match syathir_auth::RefreshTokenStore::redis(rurl) {
+                                    Ok(rs) => Some(rs),
+                                    Err(err) if is_prod => {
+                                        return Err(syathir_core::SyathirError::Config(format!(
+                                            "Failed to initialize RefreshTokenStore::redis in production: {err}"
+                                        )));
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(error = %err, "RefreshTokenStore::redis failed; falling back to database store (dev only)");
+                                        None
+                                    }
+                                }
+                            } else {
+                                None
+                            };
                             #[cfg(not(feature = "redis-auth"))]
-                            let from_redis: Option<syathir_auth::RefreshTokenStore> = None;
+                            let from_redis: Option<
+                                syathir_auth::RefreshTokenStore,
+                            > = None;
                             if let Some(rs) = from_redis {
                                 rs
                             } else {
-                                match syathir_auth::RefreshTokenStore::database(std::sync::Arc::new(
-                                    db.conn.clone(),
-                                ))
+                                match syathir_auth::RefreshTokenStore::database(
+                                    std::sync::Arc::new(db.conn.clone()),
+                                )
                                 .await
                                 {
                                     Ok(rs) => rs,
@@ -731,11 +892,26 @@ impl AppBootExt for App {
                         };
                         let oauth_state_store = {
                             #[cfg(feature = "redis-auth")]
-                            let from_redis = redis_url_opt
-                                .as_deref()
-                                .and_then(|rurl| syathir_auth::OAuthStateStore::redis(rurl).ok());
+                            let from_redis = if let Some(rurl) = redis_url_opt.as_deref() {
+                                match syathir_auth::OAuthStateStore::redis(rurl) {
+                                    Ok(os) => Some(os),
+                                    Err(err) if is_prod => {
+                                        return Err(syathir_core::SyathirError::Config(format!(
+                                            "Failed to initialize OAuthStateStore::redis in production: {err}"
+                                        )));
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(error = %err, "OAuthStateStore::redis failed; falling back to database store (dev only)");
+                                        None
+                                    }
+                                }
+                            } else {
+                                None
+                            };
                             #[cfg(not(feature = "redis-auth"))]
-                            let from_redis: Option<syathir_auth::OAuthStateStore> = None;
+                            let from_redis: Option<
+                                syathir_auth::OAuthStateStore,
+                            > = None;
                             if let Some(os) = from_redis {
                                 os
                             } else {
@@ -781,8 +957,9 @@ impl AppBootExt for App {
                         tracing::info!(
                             "No DATABASE_URL configured (or AUTH_DRIVER=memory): booting dev Auth::memory_user(dev@localhost). Set DATABASE_URL for persistent DB-backed auth."
                         );
-                        let auth = syathir_auth::Auth::memory_user("dev@localhost", "Dev", "password")
-                            .with_config(config.auth.clone());
+                        let auth =
+                            syathir_auth::Auth::memory_user("dev@localhost", "Dev", "password")
+                                .with_config(config.auth.clone());
                         app = if _mount_auth_routes {
                             app.with_auth(auth)
                         } else {
@@ -811,8 +988,9 @@ impl AppBootExt for App {
                 }
                 #[cfg(all(feature = "database-notification", feature = "orm"))]
                 if let Some(ref db) = maybe_db {
-                    let channel = syathir_services::notify::SqlDatabaseChannel::new(db.conn.clone())
-                        .with_table(&config.notifications.table_name);
+                    let channel =
+                        syathir_services::notify::SqlDatabaseChannel::new(db.conn.clone())
+                            .with_table(&config.notifications.table_name);
                     if auto_ensure_tables {
                         channel.ensure_table().await?;
                     }
@@ -834,12 +1012,16 @@ impl AppBootExt for App {
                         {
                             let redis_url = config.cache.redis_url.as_deref().ok_or_else(|| {
                                 syathir_core::SyathirError::Config(
-                                    "FEATURE_DRIVER=redis requires REDIS_URL to be configured".into(),
+                                    "FEATURE_DRIVER=redis requires REDIS_URL to be configured"
+                                        .into(),
                                 )
                             })?;
-                            let drv = syathir_services::feature::RedisFeatureDriver::connect(redis_url)
-                                .map_err(syathir_core::SyathirError::Config)?;
-                            syathir_services::feature::FeatureManager::with_driver(std::sync::Arc::new(drv))
+                            let drv =
+                                syathir_services::feature::RedisFeatureDriver::connect(redis_url)
+                                    .map_err(syathir_core::SyathirError::Config)?;
+                            syathir_services::feature::FeatureManager::with_driver(
+                                std::sync::Arc::new(drv),
+                            )
                         }
                         #[cfg(not(feature = "redis-feature"))]
                         {
@@ -857,13 +1039,17 @@ impl AppBootExt for App {
                                     "FEATURE_DRIVER=database requires DATABASE_URL to be configured".into(),
                                 ));
                             };
-                            let drv = syathir_services::feature::DatabaseFeatureDriver::new(db.conn.clone());
+                            let drv = syathir_services::feature::DatabaseFeatureDriver::new(
+                                db.conn.clone(),
+                            );
                             if auto_ensure_tables {
                                 drv.ensure_table()
                                     .await
                                     .map_err(syathir_core::SyathirError::Database)?;
                             }
-                            syathir_services::feature::FeatureManager::with_driver(std::sync::Arc::new(drv))
+                            syathir_services::feature::FeatureManager::with_driver(
+                                std::sync::Arc::new(drv),
+                            )
                         }
                         #[cfg(not(all(feature = "database-feature", feature = "orm")))]
                         {
@@ -878,13 +1064,17 @@ impl AppBootExt for App {
                         #[cfg(all(feature = "database-feature", feature = "orm"))]
                         {
                             if let Some(ref db) = maybe_db {
-                                let drv = syathir_services::feature::DatabaseFeatureDriver::new(db.conn.clone());
+                                let drv = syathir_services::feature::DatabaseFeatureDriver::new(
+                                    db.conn.clone(),
+                                );
                                 if auto_ensure_tables {
                                     drv.ensure_table()
                                         .await
                                         .map_err(syathir_core::SyathirError::Database)?;
                                 }
-                                syathir_services::feature::FeatureManager::with_driver(std::sync::Arc::new(drv))
+                                syathir_services::feature::FeatureManager::with_driver(
+                                    std::sync::Arc::new(drv),
+                                )
                             } else {
                                 syathir_services::feature::FeatureManager::new()
                             }
@@ -909,10 +1099,10 @@ impl AppBootExt for App {
                 registry.install_sql_metrics_observer();
                 app = app.with_telemetry(registry);
 
-                let is_prod =
-                    config.server.env.is_production() || syathir_core::is_production();
+                let is_prod = config.server.env.is_production() || syathir_core::is_production();
                 if !is_prod || syathir_core::env_bool("INSPECTOR_ENABLED", false) {
-                    let inspector = std::sync::Arc::new(syathir_http::telemetry::Inspector::default());
+                    let inspector =
+                        std::sync::Arc::new(syathir_http::telemetry::Inspector::default());
                     app = app.with_inspector(inspector);
                 }
             }
@@ -924,10 +1114,9 @@ impl AppBootExt for App {
                     .map(|s| s.trim().to_ascii_lowercase())
                     .unwrap_or_default();
 
-                let mut scheduler = syathir_services::schedule::Schedule::new()
-                    .with_alert_sink(std::sync::Arc::new(
-                        syathir_services::schedule::TracingAlertSink,
-                    ));
+                let mut scheduler = syathir_services::schedule::Schedule::new().with_alert_sink(
+                    std::sync::Arc::new(syathir_services::schedule::TracingAlertSink),
+                );
                 match lock_driver.as_str() {
                     "memory" => {}
                     "redis" => {
@@ -943,7 +1132,10 @@ impl AppBootExt for App {
                                             .into(),
                                     )
                                 })?;
-                            let driver = syathir_services::schedule::RedisScheduleLockDriver::from_url(redis_url)?;
+                            let driver =
+                                syathir_services::schedule::RedisScheduleLockDriver::from_url(
+                                    redis_url,
+                                )?;
                             scheduler = scheduler.with_lock_driver(std::sync::Arc::new(driver));
                         }
                         #[cfg(not(feature = "redis-schedule"))]
@@ -967,7 +1159,10 @@ impl AppBootExt for App {
                                 "SCHEDULE_LOCKS_TABLE",
                                 syathir_services::schedule::DEFAULT_SCHEDULE_LOCKS_TABLE,
                             );
-                            let driver = syathir_services::schedule::DatabaseScheduleLockDriver::new(db.conn.clone())
+                            let driver =
+                                syathir_services::schedule::DatabaseScheduleLockDriver::new(
+                                    db.conn.clone(),
+                                )
                                 .with_table(locks_table);
                             if auto_ensure_tables {
                                 driver.ensure_table().await?;
@@ -982,14 +1177,18 @@ impl AppBootExt for App {
                             ));
                         }
                     }
-                    "" => {
+                    "" =>
+                    {
                         #[cfg(all(feature = "database-schedule", feature = "orm"))]
                         if let Some(ref db) = maybe_db {
                             let locks_table = syathir_core::env_or(
                                 "SCHEDULE_LOCKS_TABLE",
                                 syathir_services::schedule::DEFAULT_SCHEDULE_LOCKS_TABLE,
                             );
-                            let driver = syathir_services::schedule::DatabaseScheduleLockDriver::new(db.conn.clone())
+                            let driver =
+                                syathir_services::schedule::DatabaseScheduleLockDriver::new(
+                                    db.conn.clone(),
+                                )
                                 .with_table(locks_table);
                             if auto_ensure_tables {
                                 driver.ensure_table().await?;
@@ -1013,8 +1212,9 @@ impl AppBootExt for App {
                         "SCHEDULE_DEAD_LETTERS_TABLE",
                         syathir_services::schedule::DEFAULT_SCHEDULE_DEAD_LETTERS_TABLE,
                     );
-                    let store = syathir_services::schedule::DatabaseScheduleStore::new(db.conn.clone())
-                        .with_tables(runs_table, dlq_table);
+                    let store =
+                        syathir_services::schedule::DatabaseScheduleStore::new(db.conn.clone())
+                            .with_tables(runs_table, dlq_table);
                     if auto_ensure_tables {
                         store.ensure_tables().await?;
                     }
@@ -1118,7 +1318,6 @@ impl AppBootExt for App {
         })
     }
 }
-
 
 #[cfg(any(feature = "queue", feature = "schedule"))]
 #[cfg(test)]

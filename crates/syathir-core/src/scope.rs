@@ -13,7 +13,6 @@ pub struct AuthEvaluated;
 pub struct IsolationScopes(pub Vec<(String, String)>);
 
 impl IsolationScopes {
-
     pub fn new() -> Self {
         Self(Vec::new())
     }
@@ -51,13 +50,7 @@ impl IsolationScopes {
         pairs.sort_by(|a, b| a.0.cmp(&b.0));
         pairs
             .iter()
-            .map(|(k, v)| {
-                format!(
-                    "{}={}",
-                    escape_scope_key_part(k),
-                    escape_scope_key_part(v)
-                )
-            })
+            .map(|(k, v)| format!("{}={}", escape_scope_key_part(k), escape_scope_key_part(v)))
             .collect::<Vec<_>>()
             .join(":")
     }

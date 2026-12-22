@@ -4,7 +4,6 @@ use syathir_core::Result;
 
 #[async_trait]
 pub trait CacheDriver: Send + Sync {
-
     fn name(&self) -> &'static str;
 
     async fn get(&self, key: &str) -> Result<Option<String>>;
@@ -30,6 +29,15 @@ pub trait CacheDriver: Send + Sync {
             }
         }
         Ok(false)
+    }
+
+    /// Extends an active lock lease only if the stored owner token matches `owner`.
+    ///
+    /// Defaults to `Ok(true)` for custom drivers that do not support lease renewal;
+    /// built-in Memory, Database, and Redis drivers verify `owner` atomically.
+    async fn extend_lock(&self, key: &str, owner: &str, ttl: Duration) -> Result<bool> {
+        let _ = (key, owner, ttl);
+        Ok(true)
     }
 
     async fn flush(&self) -> Result<()>;

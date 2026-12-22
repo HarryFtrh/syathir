@@ -3,8 +3,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
-use syathir_orm::ConnectionTrait;
 use syathir_core::{Result, SyathirError};
+use syathir_orm::ConnectionTrait;
 use uuid::Uuid;
 
 use crate::queue::job::{
@@ -45,7 +45,11 @@ impl DatabaseQueue {
             table_name: syathir_core::config::DEFAULT_QUEUE_TABLE_NAME.into(),
             failed_table_name: None,
             registry: Arc::new(JobRegistry::new()),
-            visibility_timeout: std::time::Duration::from_secs(60),
+            visibility_timeout: std::time::Duration::from_secs(
+                syathir_core::env_parse("QUEUE_VISIBILITY_TIMEOUT_SECS", 60u64)
+                    .unwrap_or(60)
+                    .max(1),
+            ),
             job_backoffs: Arc::new(RwLock::new(HashMap::new())),
         }
     }
@@ -55,8 +59,12 @@ impl DatabaseQueue {
     }
 
     pub fn try_from_env(db: syathir_orm::DatabaseConnection) -> Result<Self> {
-        let queue_name = syathir_core::env_or("QUEUE_NAME", syathir_core::config::DEFAULT_QUEUE_NAME);
-        let table_name = syathir_core::env_or("QUEUE_TABLE", syathir_core::config::DEFAULT_QUEUE_TABLE_NAME);
+        let queue_name =
+            syathir_core::env_or("QUEUE_NAME", syathir_core::config::DEFAULT_QUEUE_NAME);
+        let table_name = syathir_core::env_or(
+            "QUEUE_TABLE",
+            syathir_core::config::DEFAULT_QUEUE_TABLE_NAME,
+        );
         let mut q = Self::new(db).with_queue(queue_name).with_table(table_name);
         if let Ok(ft) = std::env::var("QUEUE_FAILED_TABLE") {
             let trimmed = ft.trim();
@@ -205,15 +213,24 @@ impl DatabaseQueue {
                 "retry_policy_json TEXT",
             ] {
                 let alter = format!("ALTER TABLE {tbl} ADD COLUMN {col_def}");
-                let _ = self.db.execute(Statement::from_string(backend, alter)).await;
+                let _ = self
+                    .db
+                    .execute(Statement::from_string(backend, alter))
+                    .await;
             }
         }
 
         Ok(())
     }
 
-    pub async fn push_payload(&self, name: &str, payload: &str, max_retries: u32) -> Result<String> {
-        self.push_payload_conn(&self.db, name, payload, max_retries).await
+    pub async fn push_payload(
+        &self,
+        name: &str,
+        payload: &str,
+        max_retries: u32,
+    ) -> Result<String> {
+        self.push_payload_conn(&self.db, name, payload, max_retries)
+            .await
     }
 
     pub async fn push_payload_conn<C: syathir_orm::ConnectionTrait>(
@@ -281,14 +298,19 @@ impl DatabaseQueue {
             format!("uniq-{}", hex::encode(&digest[..16]))
         } else {
             let seq = JOB_COUNTER.fetch_add(1, Ordering::SeqCst) % 10_000_000_000;
-            format!("job-{now:013}-{seq:010}-{}", &Uuid::new_v4().simple().to_string()[..12])
+            format!(
+                "job-{now:013}-{seq:010}-{}",
+                &Uuid::new_v4().simple().to_string()[..12]
+            )
         };
         let backend = conn.get_database_backend();
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let policy_json = retry_policy
             .map(serde_json::to_string)
             .transpose()
-            .map_err(|e| SyathirError::Internal(format!("Failed to serialize retry policy: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Internal(format!("Failed to serialize retry policy: {e}"))
+            })?;
 
         let sql = if unique_key.is_some_and(|s| !s.trim().is_empty()) {
             match backend {
@@ -378,7 +400,11 @@ impl DatabaseQueue {
             .await?;
         if let Ok(mut map) = self.job_backoffs.write() {
             if map.len() > 4096 {
-                map.clear();
+                // Evict stale per-job UUID entries first while preserving job-name defaults.
+                map.retain(|k, _| !k.starts_with("job-"));
+                if map.len() > 4096 {
+                    map.clear();
+                }
             }
             map.insert(id.clone(), backoff);
             map.insert(name.to_string(), backoff);
@@ -404,11 +430,11 @@ impl DatabaseQueue {
         // Reclaim expired-lease poison jobs that already reached max_attempts into DLQ.
         let expired_sql = if backend == syathir_orm::DatabaseBackend::Postgres {
             format!(
-                "SELECT id FROM {table} WHERE queue = $1 AND reserved_at IS NOT NULL AND reserved_at <= $2 AND attempts >= max_attempts"
+                "SELECT id FROM {table} WHERE queue = $1 AND reserved_at IS NOT NULL AND reserved_at <= $2 AND attempts >= max_attempts LIMIT 100 FOR UPDATE SKIP LOCKED"
             )
         } else {
             format!(
-                "SELECT id FROM {table} WHERE queue = ? AND reserved_at IS NOT NULL AND reserved_at <= ? AND attempts >= max_attempts"
+                "SELECT id FROM {table} WHERE queue = ? AND reserved_at IS NOT NULL AND reserved_at <= ? AND attempts >= max_attempts LIMIT 100"
             )
         };
         if let Ok(expired_rows) = self
@@ -423,7 +449,10 @@ impl DatabaseQueue {
             for r in expired_rows {
                 if let Ok(expired_id) = r.try_get::<String>("", "id") {
                     if let Err(e) = self
-                        .move_to_failed(&expired_id, "Visibility timeout exceeded after max_attempts")
+                        .move_to_failed(
+                            &expired_id,
+                            "Visibility timeout exceeded after max_attempts",
+                        )
                         .await
                     {
                         tracing::warn!(job_id = %expired_id, error = %e, "Failed to move visibility-expired job to DLQ");
@@ -433,8 +462,9 @@ impl DatabaseQueue {
         }
 
         if backend == syathir_orm::DatabaseBackend::MySql {
-            let map_err =
-                |e: syathir_orm::DbErr| SyathirError::Database(format!("Failed to pop MySQL job: {e}"));
+            let map_err = |e: syathir_orm::DbErr| {
+                SyathirError::Database(format!("Failed to pop MySQL job: {e}"))
+            };
             let txn = self.db.begin().await.map_err(map_err)?;
             let select_sql = format!(
                 "SELECT id, queue, name, payload, attempts, max_attempts, available_at, traceparent, baggage, retry_policy_json
@@ -468,12 +498,12 @@ impl DatabaseQueue {
             let traceparent: Option<String> = row.try_get("", "traceparent").ok().flatten();
             let baggage: Option<String> = row.try_get("", "baggage").ok().flatten();
             let policy_json: Option<String> = row.try_get("", "retry_policy_json").ok().flatten();
-            let retry_policy: Option<RetryPolicy> =
-                policy_json.as_deref().and_then(|s| serde_json::from_str(s).ok());
+            let retry_policy: Option<RetryPolicy> = policy_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok());
 
-            let update_sql = format!(
-                "UPDATE {table} SET reserved_at = ?, attempts = attempts + 1 WHERE id = ?"
-            );
+            let update_sql =
+                format!("UPDATE {table} SET reserved_at = ?, attempts = attempts + 1 WHERE id = ?");
             txn.execute(Statement::from_sql_and_values(
                 backend,
                 &update_sql,
@@ -566,8 +596,9 @@ impl DatabaseQueue {
             let traceparent: Option<String> = row.try_get("", "traceparent").ok().flatten();
             let baggage: Option<String> = row.try_get("", "baggage").ok().flatten();
             let policy_json: Option<String> = row.try_get("", "retry_policy_json").ok().flatten();
-            let retry_policy: Option<RetryPolicy> =
-                policy_json.as_deref().and_then(|s| serde_json::from_str(s).ok());
+            let retry_policy: Option<RetryPolicy> = policy_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok());
 
             let base_backoff_ms = retry_policy
                 .as_ref()
@@ -599,16 +630,26 @@ impl DatabaseQueue {
         let now = current_timestamp_ms() as i64;
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => {
-                format!("UPDATE {table} SET reserved_at = $1 WHERE id = $2 AND reserved_at IS NOT NULL")
+                format!(
+                    "UPDATE {table} SET reserved_at = $1 WHERE id = $2 AND reserved_at IS NOT NULL"
+                )
             }
             _ => {
-                format!("UPDATE {table} SET reserved_at = ? WHERE id = ? AND reserved_at IS NOT NULL")
+                format!(
+                    "UPDATE {table} SET reserved_at = ? WHERE id = ? AND reserved_at IS NOT NULL"
+                )
             }
         };
         self.db
-            .execute(Statement::from_sql_and_values(backend, &sql, [now.into(), id.into()]))
+            .execute(Statement::from_sql_and_values(
+                backend,
+                &sql,
+                [now.into(), id.into()],
+            ))
             .await
-            .map_err(|e| SyathirError::Database(format!("Failed to extend lease for job '{id}': {e}")))?;
+            .map_err(|e| {
+                SyathirError::Database(format!("Failed to extend lease for job '{id}': {e}"))
+            })?;
         Ok(())
     }
 
@@ -621,10 +662,9 @@ impl DatabaseQueue {
             _ => format!("DELETE FROM {table} WHERE id = ?"),
         };
         let stmt = Statement::from_sql_and_values(backend, &sql, [id.into()]);
-        self.db
-            .execute(stmt)
-            .await
-            .map_err(|e| SyathirError::Database(format!("Failed to ack database job '{id}': {e}")))?;
+        self.db.execute(stmt).await.map_err(|e| {
+            SyathirError::Database(format!("Failed to ack database job '{id}': {e}"))
+        })?;
         self.job_backoffs
             .write()
             .unwrap_or_else(|e| e.into_inner())
@@ -648,7 +688,6 @@ impl DatabaseQueue {
             let attempts: i64 = row.try_get("", "attempts").unwrap_or(0);
             let max_attempts: i64 = row.try_get("", "max_attempts").unwrap_or(1);
             if attempts >= max_attempts {
-
                 return match self.move_to_failed(id, error).await {
                     Ok(()) => Ok(()),
                     Err(e) => {
@@ -689,11 +728,14 @@ impl DatabaseQueue {
             }
             _ => format!("UPDATE {table} SET reserved_at = NULL, available_at = ? WHERE id = ?"),
         };
-        let stmt = Statement::from_sql_and_values(backend, &release_sql, [next_available.into(), id.into()]);
-        self.db
-            .execute(stmt)
-            .await
-            .map_err(|e| SyathirError::Database(format!("Failed to release database job '{id}': {e}")))?;
+        let stmt = Statement::from_sql_and_values(
+            backend,
+            &release_sql,
+            [next_available.into(), id.into()],
+        );
+        self.db.execute(stmt).await.map_err(|e| {
+            SyathirError::Database(format!("Failed to release database job '{id}': {e}"))
+        })?;
         Ok(())
     }
 
@@ -764,13 +806,21 @@ impl DatabaseQueue {
         txn.execute(Statement::from_sql_and_values(
             backend,
             &insert_sql,
-            [error.into(), (current_timestamp_ms() as i64).into(), id.into()],
+            [
+                error.into(),
+                (current_timestamp_ms() as i64).into(),
+                id.into(),
+            ],
         ))
         .await
         .map_err(map_err)?;
-        txn.execute(Statement::from_sql_and_values(backend, &delete_sql, [id.into()]))
-            .await
-            .map_err(map_err)?;
+        txn.execute(Statement::from_sql_and_values(
+            backend,
+            &delete_sql,
+            [id.into()],
+        ))
+        .await
+        .map_err(map_err)?;
         txn.commit().await.map_err(map_err)?;
         self.job_backoffs
             .write()
@@ -818,9 +868,11 @@ impl DatabaseQueue {
                 let failed_at_ms = row.try_get::<i64>("", "failed_at").map_err(get_err)? as u64;
                 let traceparent: Option<String> = row.try_get("", "traceparent").ok().flatten();
                 let baggage: Option<String> = row.try_get("", "baggage").ok().flatten();
-                let policy_json: Option<String> = row.try_get("", "retry_policy_json").ok().flatten();
-                let retry_policy: Option<RetryPolicy> =
-                    policy_json.as_deref().and_then(|s| serde_json::from_str(s).ok());
+                let policy_json: Option<String> =
+                    row.try_get("", "retry_policy_json").ok().flatten();
+                let retry_policy: Option<RetryPolicy> = policy_json
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str(s).ok());
                 Ok(FailedJob {
                     job_name: name.clone(),
                     attempts,
@@ -885,9 +937,13 @@ impl DatabaseQueue {
             txn.rollback().await.map_err(map_err)?;
             return Ok(false);
         }
-        txn.execute(Statement::from_sql_and_values(backend, &delete_sql, [id.into()]))
-            .await
-            .map_err(map_err)?;
+        txn.execute(Statement::from_sql_and_values(
+            backend,
+            &delete_sql,
+            [id.into()],
+        ))
+        .await
+        .map_err(map_err)?;
         txn.commit().await.map_err(map_err)?;
         Ok(true)
     }
@@ -916,7 +972,9 @@ impl DatabaseQueue {
                 [self.queue_name.clone().into()],
             ))
             .await
-            .map_err(|e| SyathirError::Database(format!("Failed to flush database dead-letter queue: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Database(format!("Failed to flush database dead-letter queue: {e}"))
+            })?;
         Ok(res.rows_affected())
     }
 
@@ -943,7 +1001,9 @@ impl DatabaseQueue {
                 ],
             ))
             .await
-            .map_err(|e| SyathirError::Database(format!("Failed to prune database dead-letter queue: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Database(format!("Failed to prune database dead-letter queue: {e}"))
+            })?;
         Ok(res.rows_affected())
     }
 
@@ -960,11 +1020,9 @@ impl DatabaseQueue {
             }
         };
         let stmt = Statement::from_sql_and_values(backend, &sql, [self.queue_name.clone().into()]);
-        let row = self
-            .db
-            .query_one(stmt)
-            .await
-            .map_err(|e| SyathirError::Database(format!("Failed to count database queue jobs: {e}")))?;
+        let row = self.db.query_one(stmt).await.map_err(|e| {
+            SyathirError::Database(format!("Failed to count database queue jobs: {e}"))
+        })?;
         if let Some(row) = row {
             let count: i64 = row
                 .try_get("", "total")
@@ -975,6 +1033,5 @@ impl DatabaseQueue {
         }
     }
 }
-
 
 mod queue_impl;

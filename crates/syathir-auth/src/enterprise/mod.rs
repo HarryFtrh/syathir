@@ -25,12 +25,22 @@ pub struct DeviceSession {
     pub last_used_at: chrono::DateTime<chrono::Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_family_id: Option<String>,
 }
 
 #[async_trait]
 pub trait SessionRegistryStore: Send + Sync {
     async fn register_session(&self, session: DeviceSession) -> Result<DeviceSession>;
     async fn touch_session(&self, session_id: &str) -> Result<bool>;
+    async fn get_session(&self, session_id: &str) -> Result<Option<DeviceSession>> {
+        let _ = session_id;
+        Ok(None)
+    }
+    async fn attach_refresh_family(&self, session_id: &str, family_id: &str) -> Result<bool> {
+        let _ = (session_id, family_id);
+        Ok(false)
+    }
     async fn list_user_sessions(&self, user_id: i64) -> Result<Vec<DeviceSession>>;
     async fn revoke_session(&self, session_id: &str) -> Result<bool>;
     async fn revoke_other_sessions(&self, user_id: i64, keep_session_id: &str) -> Result<usize>;
@@ -60,7 +70,10 @@ impl MemorySessionRegistryStore {
         chrono::Duration::days(days)
     }
 
-    fn prune_locked(map: &mut HashMap<String, DeviceSession>, now: chrono::DateTime<chrono::Utc>) -> usize {
+    fn prune_locked(
+        map: &mut HashMap<String, DeviceSession>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> usize {
         let before = map.len();
         map.retain(|_, s| s.expires_at.is_none_or(|exp| exp > now));
         let mut removed = before - map.len();
@@ -120,6 +133,26 @@ impl MemorySessionRegistryStore {
                 return false;
             }
             s.last_used_at = now;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn get_sync(&self, session_id: &str) -> Option<DeviceSession> {
+        let now = chrono::Utc::now();
+        self.sessions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .filter(|s| s.expires_at.is_none_or(|exp| exp > now))
+            .cloned()
+    }
+
+    pub fn attach_refresh_family_sync(&self, session_id: &str, family_id: &str) -> bool {
+        let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = map.get_mut(session_id) {
+            s.refresh_family_id = Some(family_id.to_string());
             true
         } else {
             false
@@ -220,6 +253,14 @@ impl SessionRegistryStore for MemorySessionRegistryStore {
         Ok(self.touch_sync(session_id))
     }
 
+    async fn get_session(&self, session_id: &str) -> Result<Option<DeviceSession>> {
+        Ok(self.get_sync(session_id))
+    }
+
+    async fn attach_refresh_family(&self, session_id: &str, family_id: &str) -> Result<bool> {
+        Ok(self.attach_refresh_family_sync(session_id, family_id))
+    }
+
     async fn list_user_sessions(&self, user_id: i64) -> Result<Vec<DeviceSession>> {
         Ok(self.list_for_user_sync(user_id))
     }
@@ -238,9 +279,8 @@ impl SessionRegistryStore for MemorySessionRegistryStore {
 
     async fn is_session_revoked(&self, session_id: &str) -> Result<bool> {
         let now = chrono::Utc::now();
-        let mut rev = self.revoked.write().unwrap_or_else(|e| e.into_inner());
-        rev.retain(|_, exp| *exp > now);
-        Ok(rev.contains_key(session_id))
+        let rev = self.revoked.read().unwrap_or_else(|e| e.into_inner());
+        Ok(rev.get(session_id).is_some_and(|exp| *exp > now))
     }
 
     async fn prune_expired(&self) -> Result<usize> {
@@ -256,7 +296,6 @@ impl SessionRegistryStore for MemorySessionRegistryStore {
 
 #[cfg(feature = "database")]
 use syathir_orm::SqlExt;
-
 
 #[cfg(any(feature = "database", feature = "redis"))]
 mod stores;

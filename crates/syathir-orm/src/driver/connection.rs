@@ -110,8 +110,7 @@ impl DatabaseConnection {
                     .foreign_keys(opts.sqlite_foreign_keys)
                     .busy_timeout(opts.sqlite_busy_timeout);
                 if !is_memory && opts.sqlite_wal {
-                    connect_opts =
-                        connect_opts.journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+                    connect_opts = connect_opts.journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
                 }
                 let mut pool_opts = sqlx::sqlite::SqlitePoolOptions::new()
                     .max_connections(opts.max_connections)
@@ -191,6 +190,98 @@ impl DatabaseConnection {
             _ => None,
         }
     }
+
+    /// Acquire a MySQL session-level named lock (`SELECT GET_LOCK(?, ?)`) on a
+    /// dedicated pooled connection and return a cancel-safe [`MySqlNamedLockGuard`].
+    ///
+    /// Call [`MySqlNamedLockGuard::release`] **after** committing the protected
+    /// transaction. If dropped early (future cancellation or panic), `Drop`
+    /// spawns `SELECT RELEASE_LOCK(?)` on the same connection (or detaches it
+    /// if no Tokio runtime is active) so the lock never leaks into the pool.
+    pub async fn acquire_mysql_named_lock(
+        &self,
+        lock_name: &str,
+        timeout_secs: u32,
+    ) -> std::result::Result<MySqlNamedLockGuard, DbErr> {
+        #[cfg(feature = "mysql")]
+        #[allow(irrefutable_let_patterns)]
+        if let PoolInner::MySql(pool) = &self.inner {
+            let mut conn = pool.acquire().await.map_err(DbErr::from)?;
+            let got: Option<i32> = sqlx::query_scalar("SELECT GET_LOCK(?, ?)")
+                .bind(lock_name)
+                .bind(timeout_secs)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(DbErr::from)?;
+            if got != Some(1) {
+                return Err(DbErr::custom(format!(
+                    "Failed to acquire MySQL named lock `{lock_name}` within {timeout_secs}s"
+                )));
+            }
+            return Ok(MySqlNamedLockGuard {
+                #[cfg(feature = "mysql")]
+                inner: Some((conn, lock_name.to_string())),
+            });
+        }
+        let _ = (lock_name, timeout_secs);
+        Err(DbErr::custom(
+            "acquire_mysql_named_lock requires a MySQL connection",
+        ))
+    }
+}
+
+/// Cancel-safe RAII guard for a MySQL session-level named lock (`GET_LOCK`)
+/// held on a dedicated pooled connection.
+pub struct MySqlNamedLockGuard {
+    #[cfg(feature = "mysql")]
+    inner: Option<(sqlx::pool::PoolConnection<sqlx::MySql>, String)>,
+}
+
+impl MySqlNamedLockGuard {
+    /// Explicitly release the MySQL named lock on the exact connection that acquired it.
+    pub async fn release(mut self) {
+        #[cfg(feature = "mysql")]
+        if let Some((mut conn, lock_name)) = self.inner.take() {
+            if let Err(err) = sqlx::query("SELECT RELEASE_LOCK(?)")
+                .bind(&lock_name)
+                .execute(&mut *conn)
+                .await
+            {
+                tracing::warn!(
+                    lock_name = %lock_name,
+                    error = %err,
+                    "Failed to release MySQL named lock"
+                );
+            }
+        }
+        #[cfg(not(feature = "mysql"))]
+        let _ = &mut self;
+    }
+}
+
+impl Drop for MySqlNamedLockGuard {
+    fn drop(&mut self) {
+        #[cfg(feature = "mysql")]
+        if let Some((mut conn, lock_name)) = self.inner.take() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    if let Err(err) = sqlx::query("SELECT RELEASE_LOCK(?)")
+                        .bind(&lock_name)
+                        .execute(&mut *conn)
+                        .await
+                    {
+                        tracing::warn!(
+                            lock_name = %lock_name,
+                            error = %err,
+                            "Failed to release MySQL named lock during drop cleanup"
+                        );
+                    }
+                });
+            } else {
+                let _ = conn.detach();
+            }
+        }
+    }
 }
 
 macro_rules! exec_prepared {
@@ -198,10 +289,13 @@ macro_rules! exec_prepared {
         match $val {
             #[cfg(feature = "sqlite")]
             $enum_ty::Sqlite($conn) => {
-                let res = bind_sqlite(sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())), &$stmt.values)
-                    .execute($exec)
-                    .await
-                    .map_err(DbErr::from)?;
+                let res = bind_sqlite(
+                    sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())),
+                    &$stmt.values,
+                )
+                .execute($exec)
+                .await
+                .map_err(DbErr::from)?;
                 Ok(ExecResult {
                     rows_affected: res.rows_affected(),
                     last_insert_id: res.last_insert_rowid().max(0) as u64,
@@ -209,10 +303,13 @@ macro_rules! exec_prepared {
             }
             #[cfg(feature = "postgres")]
             $enum_ty::Postgres($conn) => {
-                let res = bind_postgres(sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())), &$stmt.values)
-                    .execute($exec)
-                    .await
-                    .map_err(DbErr::from)?;
+                let res = bind_postgres(
+                    sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())),
+                    &$stmt.values,
+                )
+                .execute($exec)
+                .await
+                .map_err(DbErr::from)?;
                 Ok(ExecResult {
                     rows_affected: res.rows_affected(),
                     last_insert_id: 0,
@@ -220,10 +317,13 @@ macro_rules! exec_prepared {
             }
             #[cfg(feature = "mysql")]
             $enum_ty::MySql($conn) => {
-                let res = bind_mysql(sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())), &$stmt.values)
-                    .execute($exec)
-                    .await
-                    .map_err(DbErr::from)?;
+                let res = bind_mysql(
+                    sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())),
+                    &$stmt.values,
+                )
+                .execute($exec)
+                .await
+                .map_err(DbErr::from)?;
                 Ok(ExecResult {
                     rows_affected: res.rows_affected(),
                     last_insert_id: res.last_insert_id(),
@@ -239,23 +339,38 @@ macro_rules! fetch_one_prepared {
     ($enum_ty:ident, $val:expr, $conn:ident => $exec:expr, $stmt:expr) => {
         match $val {
             #[cfg(feature = "sqlite")]
-            $enum_ty::Sqlite($conn) => Ok(bind_sqlite(sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())), &$stmt.values)
-                .fetch_optional($exec)
-                .await
-                .map_err(DbErr::from)?
-                .map(|r| QueryResult { inner: RowInner::Sqlite(r) })),
+            $enum_ty::Sqlite($conn) => Ok(bind_sqlite(
+                sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())),
+                &$stmt.values,
+            )
+            .fetch_optional($exec)
+            .await
+            .map_err(DbErr::from)?
+            .map(|r| QueryResult {
+                inner: RowInner::Sqlite(r),
+            })),
             #[cfg(feature = "postgres")]
-            $enum_ty::Postgres($conn) => Ok(bind_postgres(sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())), &$stmt.values)
-                .fetch_optional($exec)
-                .await
-                .map_err(DbErr::from)?
-                .map(|r| QueryResult { inner: RowInner::Postgres(r) })),
+            $enum_ty::Postgres($conn) => Ok(bind_postgres(
+                sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())),
+                &$stmt.values,
+            )
+            .fetch_optional($exec)
+            .await
+            .map_err(DbErr::from)?
+            .map(|r| QueryResult {
+                inner: RowInner::Postgres(r),
+            })),
             #[cfg(feature = "mysql")]
-            $enum_ty::MySql($conn) => Ok(bind_mysql(sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())), &$stmt.values)
-                .fetch_optional($exec)
-                .await
-                .map_err(DbErr::from)?
-                .map(|r| QueryResult { inner: RowInner::MySql(r) })),
+            $enum_ty::MySql($conn) => Ok(bind_mysql(
+                sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())),
+                &$stmt.values,
+            )
+            .fetch_optional($exec)
+            .await
+            .map_err(DbErr::from)?
+            .map(|r| QueryResult {
+                inner: RowInner::MySql(r),
+            })),
             #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mysql")))]
             $enum_ty::Unsupported => Err(DbErr::custom("No SQL backend feature enabled")),
         }
@@ -266,29 +381,44 @@ macro_rules! fetch_all_prepared {
     ($enum_ty:ident, $val:expr, $conn:ident => $exec:expr, $stmt:expr) => {
         match $val {
             #[cfg(feature = "sqlite")]
-            $enum_ty::Sqlite($conn) => Ok(bind_sqlite(sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())), &$stmt.values)
-                .fetch_all($exec)
-                .await
-                .map_err(DbErr::from)?
-                .into_iter()
-                .map(|r| QueryResult { inner: RowInner::Sqlite(r) })
-                .collect()),
+            $enum_ty::Sqlite($conn) => Ok(bind_sqlite(
+                sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())),
+                &$stmt.values,
+            )
+            .fetch_all($exec)
+            .await
+            .map_err(DbErr::from)?
+            .into_iter()
+            .map(|r| QueryResult {
+                inner: RowInner::Sqlite(r),
+            })
+            .collect()),
             #[cfg(feature = "postgres")]
-            $enum_ty::Postgres($conn) => Ok(bind_postgres(sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())), &$stmt.values)
-                .fetch_all($exec)
-                .await
-                .map_err(DbErr::from)?
-                .into_iter()
-                .map(|r| QueryResult { inner: RowInner::Postgres(r) })
-                .collect()),
+            $enum_ty::Postgres($conn) => Ok(bind_postgres(
+                sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())),
+                &$stmt.values,
+            )
+            .fetch_all($exec)
+            .await
+            .map_err(DbErr::from)?
+            .into_iter()
+            .map(|r| QueryResult {
+                inner: RowInner::Postgres(r),
+            })
+            .collect()),
             #[cfg(feature = "mysql")]
-            $enum_ty::MySql($conn) => Ok(bind_mysql(sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())), &$stmt.values)
-                .fetch_all($exec)
-                .await
-                .map_err(DbErr::from)?
-                .into_iter()
-                .map(|r| QueryResult { inner: RowInner::MySql(r) })
-                .collect()),
+            $enum_ty::MySql($conn) => Ok(bind_mysql(
+                sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())),
+                &$stmt.values,
+            )
+            .fetch_all($exec)
+            .await
+            .map_err(DbErr::from)?
+            .into_iter()
+            .map(|r| QueryResult {
+                inner: RowInner::MySql(r),
+            })
+            .collect()),
             #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mysql")))]
             $enum_ty::Unsupported => Err(DbErr::custom("No SQL backend feature enabled")),
         }
@@ -373,7 +503,10 @@ impl ConnectionTrait for DatabaseConnection {
         let res = match &self.inner {
             #[cfg(feature = "sqlite")]
             PoolInner::Sqlite(pool) => {
-                let r = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string())).execute(pool).await.map_err(DbErr::from)?;
+                let r = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
+                    .execute(pool)
+                    .await
+                    .map_err(DbErr::from)?;
                 Ok(ExecResult {
                     rows_affected: r.rows_affected(),
                     last_insert_id: r.last_insert_rowid().max(0) as u64,
@@ -381,7 +514,10 @@ impl ConnectionTrait for DatabaseConnection {
             }
             #[cfg(feature = "postgres")]
             PoolInner::Postgres(pool) => {
-                let r = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string())).execute(pool).await.map_err(DbErr::from)?;
+                let r = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
+                    .execute(pool)
+                    .await
+                    .map_err(DbErr::from)?;
                 Ok(ExecResult {
                     rows_affected: r.rows_affected(),
                     last_insert_id: 0,
@@ -389,7 +525,10 @@ impl ConnectionTrait for DatabaseConnection {
             }
             #[cfg(feature = "mysql")]
             PoolInner::MySql(pool) => {
-                let r = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string())).execute(pool).await.map_err(DbErr::from)?;
+                let r = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
+                    .execute(pool)
+                    .await
+                    .map_err(DbErr::from)?;
                 Ok(ExecResult {
                     rows_affected: r.rows_affected(),
                     last_insert_id: r.last_insert_id(),
@@ -461,7 +600,6 @@ impl fmt::Debug for DatabaseTransaction {
 }
 
 impl DatabaseTransaction {
-
     pub async fn commit(self) -> std::result::Result<(), DbErr> {
         let mut guard = self.inner.lock().await;
         let tx = guard
@@ -525,11 +663,7 @@ impl DatabaseTransaction {
         Ok(())
     }
 
-    pub async fn with_savepoint<T, E, Fut>(
-        &self,
-        name: &str,
-        fut: Fut,
-    ) -> std::result::Result<T, E>
+    pub async fn with_savepoint<T, E, Fut>(&self, name: &str, fut: Fut) -> std::result::Result<T, E>
     where
         Fut: std::future::Future<Output = std::result::Result<T, E>>,
         E: From<DbErr>,
@@ -556,7 +690,9 @@ impl TransactionTrait for DatabaseConnection {
             #[cfg(feature = "sqlite")]
             PoolInner::Sqlite(pool) => TxInner::Sqlite(pool.begin().await.map_err(DbErr::from)?),
             #[cfg(feature = "postgres")]
-            PoolInner::Postgres(pool) => TxInner::Postgres(pool.begin().await.map_err(DbErr::from)?),
+            PoolInner::Postgres(pool) => {
+                TxInner::Postgres(pool.begin().await.map_err(DbErr::from)?)
+            }
             #[cfg(feature = "mysql")]
             PoolInner::MySql(pool) => TxInner::MySql(pool.begin().await.map_err(DbErr::from)?),
             #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mysql")))]
@@ -583,7 +719,13 @@ impl ConnectionTrait for DatabaseTransaction {
             .as_mut()
             .ok_or_else(|| DbErr::custom("Transaction already completed"))?;
         let res = exec_prepared!(TxInner, tx, t => &mut **t, stmt);
-        record_sql_execution(self.backend, self.log_sql, &stmt.sql, start.elapsed(), res.is_ok());
+        record_sql_execution(
+            self.backend,
+            self.log_sql,
+            &stmt.sql,
+            start.elapsed(),
+            res.is_ok(),
+        );
         res
     }
 
@@ -630,7 +772,13 @@ impl ConnectionTrait for DatabaseTransaction {
             #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mysql")))]
             TxInner::Unsupported => Err(DbErr::custom("No SQL backend feature enabled")),
         };
-        record_sql_execution(self.backend, self.log_sql, sql, start.elapsed(), res.is_ok());
+        record_sql_execution(
+            self.backend,
+            self.log_sql,
+            sql,
+            start.elapsed(),
+            res.is_ok(),
+        );
         res
     }
 
@@ -641,7 +789,13 @@ impl ConnectionTrait for DatabaseTransaction {
             .as_mut()
             .ok_or_else(|| DbErr::custom("Transaction already completed"))?;
         let res = fetch_one_prepared!(TxInner, tx, t => &mut **t, stmt);
-        record_sql_execution(self.backend, self.log_sql, &stmt.sql, start.elapsed(), res.is_ok());
+        record_sql_execution(
+            self.backend,
+            self.log_sql,
+            &stmt.sql,
+            start.elapsed(),
+            res.is_ok(),
+        );
         res
     }
 
@@ -652,8 +806,13 @@ impl ConnectionTrait for DatabaseTransaction {
             .as_mut()
             .ok_or_else(|| DbErr::custom("Transaction already completed"))?;
         let res = fetch_all_prepared!(TxInner, tx, t => &mut **t, stmt);
-        record_sql_execution(self.backend, self.log_sql, &stmt.sql, start.elapsed(), res.is_ok());
+        record_sql_execution(
+            self.backend,
+            self.log_sql,
+            &stmt.sql,
+            start.elapsed(),
+            res.is_ok(),
+        );
         res
     }
 }
-

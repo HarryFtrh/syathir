@@ -233,7 +233,12 @@ async fn test_logout_and_logout_all() {
     let logout_res = app.clone().oneshot(logout_req).await.unwrap();
     assert_eq!(logout_res.status(), StatusCode::OK);
     assert_eq!(
-        logout_res.headers().get("clear-site-data").unwrap().to_str().unwrap(),
+        logout_res
+            .headers()
+            .get("clear-site-data")
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "\"cache\", \"cookies\", \"storage\""
     );
     assert!(auth.user_from_token(&token1).await.unwrap().is_none());
@@ -256,7 +261,12 @@ async fn test_logout_and_logout_all() {
     let logout_all_res = app.clone().oneshot(logout_all_req).await.unwrap();
     assert_eq!(logout_all_res.status(), StatusCode::OK);
     assert_eq!(
-        logout_all_res.headers().get("clear-site-data").unwrap().to_str().unwrap(),
+        logout_all_res
+            .headers()
+            .get("clear-site-data")
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "\"cache\", \"cookies\", \"storage\""
     );
 
@@ -267,7 +277,26 @@ async fn test_logout_and_logout_all() {
 
 #[tokio::test]
 async fn test_forgot_and_reset_password_flow() {
-    let (app, auth, _) = setup_test_app();
+    let password_hash = hash_password("secret123").expect("hash password");
+    let user = User::new(1, "alice@example.com", "Alice").with_role("admin");
+    let provider = MemoryUserProvider::from_users([(user, password_hash)]);
+
+    let captured_token = Arc::new(tokio::sync::Mutex::new(None::<String>));
+    let token_sink = captured_token.clone();
+    let auth = Auth::memory(provider).with_password_reset_sender(Arc::new(
+        move |_email: String, token: String| {
+            let sink = token_sink.clone();
+            async move {
+                *sink.lock().await = Some(token);
+                Ok(())
+            }
+        },
+    ));
+
+    let app = Router::new()
+        .nest("/auth", auth_router())
+        .layer(axum::middleware::from_fn(bearer_auth))
+        .layer(axum::Extension(auth.clone()));
 
     let forgot_req = Request::builder()
         .method("POST")
@@ -280,9 +309,11 @@ async fn test_forgot_and_reset_password_flow() {
 
     let forgot_res = app.clone().oneshot(forgot_req).await.unwrap();
     assert_eq!(forgot_res.status(), StatusCode::OK);
-    let bytes = to_bytes(forgot_res.into_body(), usize::MAX).await.unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
-    let reset_token = body["reset_token"].as_str().expect("reset_token present");
+    let reset_token = captured_token
+        .lock()
+        .await
+        .clone()
+        .expect("reset_token dispatched via password_reset_sender");
 
     let reset_req = Request::builder()
         .method("POST")
@@ -524,8 +555,8 @@ async fn test_forgot_password_custom_dispatcher() {
     let email_capture = sent_email.clone();
     let token_capture = sent_token.clone();
 
-    let auth = Auth::memory(provider)
-        .with_password_reset_sender(Arc::new(move |email: String, token: String| {
+    let auth = Auth::memory(provider).with_password_reset_sender(Arc::new(
+        move |email: String, token: String| {
             let email_cap = email_capture.clone();
             let token_cap = token_capture.clone();
             async move {
@@ -533,7 +564,8 @@ async fn test_forgot_password_custom_dispatcher() {
                 *token_cap.lock().await = Some(token);
                 Ok(())
             }
-        }));
+        },
+    ));
 
     let app = Router::new()
         .nest("/auth", auth_router())
@@ -543,12 +575,17 @@ async fn test_forgot_password_custom_dispatcher() {
         .method("POST")
         .uri("/auth/forgot-password")
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(serde_json::to_vec(&json!({ "email": "alice@example.com" })).unwrap()))
+        .body(Body::from(
+            serde_json::to_vec(&json!({ "email": "alice@example.com" })).unwrap(),
+        ))
         .unwrap();
 
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(sent_email.lock().await.as_deref(), Some("alice@example.com"));
+    assert_eq!(
+        sent_email.lock().await.as_deref(),
+        Some("alice@example.com")
+    );
     assert!(sent_token.lock().await.is_some());
 }
 
@@ -568,7 +605,9 @@ async fn test_rfc7662_token_introspection() {
         .method("POST")
         .uri("/auth/introspect")
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(serde_json::to_vec(&json!({ "token": token })).unwrap()))
+        .body(Body::from(
+            serde_json::to_vec(&json!({ "token": token })).unwrap(),
+        ))
         .unwrap();
     let res_unauth = app.clone().oneshot(req_unauth).await.unwrap();
     assert_eq!(res_unauth.status(), StatusCode::UNAUTHORIZED);
@@ -578,7 +617,9 @@ async fn test_rfc7662_token_introspection() {
         .uri("/auth/introspect")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .body(Body::from(serde_json::to_vec(&json!({ "token": token })).unwrap()))
+        .body(Body::from(
+            serde_json::to_vec(&json!({ "token": token })).unwrap(),
+        ))
         .unwrap();
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
@@ -593,7 +634,9 @@ async fn test_rfc7662_token_introspection() {
         .uri("/auth/introspect")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .body(Body::from(serde_json::to_vec(&json!({ "token": "invalid_or_expired_token" })).unwrap()))
+        .body(Body::from(
+            serde_json::to_vec(&json!({ "token": "invalid_or_expired_token" })).unwrap(),
+        ))
         .unwrap();
     let res_invalid = app.oneshot(req_invalid).await.unwrap();
     assert_eq!(res_invalid.status(), StatusCode::OK);
@@ -605,8 +648,12 @@ async fn test_rfc7662_token_introspection() {
 #[tokio::test]
 async fn test_rfc8414_oauth_metadata_and_rfc7517_jwks() {
     let jwks = Arc::new(
-        syathir_auth::JwksSet::new()
-            .with_key(syathir_auth::JwksKey::rsa("key-1", "RS256", "modulus_sample", "AQAB")),
+        syathir_auth::JwksSet::new().with_key(syathir_auth::JwksKey::rsa(
+            "key-1",
+            "RS256",
+            "modulus_sample",
+            "AQAB",
+        )),
     );
 
     let app = Router::new()

@@ -14,7 +14,6 @@ impl Default for EventFake {
 }
 
 impl EventFake {
-
     pub fn new() -> Self {
         let bus = EventBus::new();
         bus.fake();

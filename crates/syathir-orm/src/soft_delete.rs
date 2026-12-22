@@ -4,7 +4,6 @@ use crate::query_builder::QueryBuilder;
 use crate::record::{ModelQuery, Record};
 
 pub trait SoftDeletable {
-
     fn deleted_at(&self) -> Option<DateTime<Utc>>;
 
     fn is_trashed(&self) -> bool {
@@ -17,7 +16,6 @@ pub trait SoftDeletable {
 }
 
 pub trait SoftDeleteQuery: Sized {
-
     fn filter_active(self, deleted_at_col: &str) -> Self;
 
     fn filter_trashed(self, deleted_at_col: &str) -> Self;

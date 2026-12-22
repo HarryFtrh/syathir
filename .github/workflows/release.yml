@@ -58,11 +58,14 @@ jobs:
       - name: Package Archive (Unix)
         if: matrix.archive == 'tar.gz'
         shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
         run: |
-          STAGE="syathir-${{ github.ref_name }}-${{ matrix.target }}"
+          STAGE="syathir-${REF_NAME}-${TARGET}"
           mkdir -p "$STAGE"
-          cp "target/${{ matrix.target }}/release/syathir" "$STAGE/"
-          cp "target/${{ matrix.target }}/release/cargo-syathir" "$STAGE/"
+          cp "target/${TARGET}/release/syathir" "$STAGE/"
+          cp "target/${TARGET}/release/cargo-syathir" "$STAGE/"
           cp README.md LICENSE "$STAGE/"
           tar -czf "${STAGE}.tar.gz" "$STAGE"
           shasum -a 256 "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256"
@@ -70,11 +73,14 @@ jobs:
       - name: Package Archive (Windows)
         if: matrix.archive == 'zip'
         shell: pwsh
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
         run: |
-          $Stage = "syathir-${{ github.ref_name }}-${{ matrix.target }}"
+          $Stage = "syathir-$env:REF_NAME-$env:TARGET"
           New-Item -ItemType Directory -Force -Path $Stage | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/syathir.exe" "$Stage/"
-          Copy-Item "target/${{ matrix.target }}/release/cargo-syathir.exe" "$Stage/"
+          Copy-Item "target/$env:TARGET/release/syathir.exe" "$Stage/"
+          Copy-Item "target/$env:TARGET/release/cargo-syathir.exe" "$Stage/"
           Copy-Item README.md, LICENSE "$Stage/"
           Compress-Archive -Path "$Stage/*" -DestinationPath "$Stage.zip"
           $Hash = (Get-FileHash "$Stage.zip" -Algorithm SHA256).Hash.ToLower()

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <title>{{TITLE}}</title>
-  <link rel="stylesheet" href="{{CSS_URL}}" />
+  <link rel="stylesheet" href="{{CSS_URL}}"{{CSS_INTEGRITY_ATTR}} crossorigin="anonymous" referrerpolicy="no-referrer" />
   <style>
     html { box-sizing: border-box; overflow: -moz-scrollbars-vertical; overflow-y: scroll; }
     *, *:before, *:after { box-sizing: inherit; }
@@ -12,8 +12,8 @@
 </head>
 <body>
   <div id="swagger-ui"></div>
-  <script src="{{BUNDLE_URL}}"></script>
-  <script src="{{PRESET_URL}}"></script>
+  <script src="{{BUNDLE_URL}}"{{BUNDLE_INTEGRITY_ATTR}} crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <script src="{{PRESET_URL}}"{{PRESET_INTEGRITY_ATTR}} crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   <script>
     window.onload = function() {
       SwaggerUIBundle({

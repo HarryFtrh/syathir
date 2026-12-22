@@ -5,17 +5,12 @@ use syathir::prelude::*;
 pub struct Config {
     #[serde(flatten)]
     pub app: AppConfig,
-
 }
 
 impl Config {
     pub fn load() -> Result<Self> {
-
         let app = AppConfig::from_env()?;
 
-        Ok(Self {
-            app,
-
-        })
+        Ok(Self { app })
     }
 }

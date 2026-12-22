@@ -22,7 +22,6 @@ impl InvalidParam {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProblemDetails {
-
     #[serde(rename = "type")]
     pub r#type: String,
 
@@ -44,7 +43,6 @@ pub struct ProblemDetails {
 }
 
 impl ProblemDetails {
-
     pub fn new(status: StatusCode, title: impl Into<String>) -> Self {
         Self {
             r#type: "about:blank".to_string(),
@@ -81,7 +79,11 @@ impl ProblemDetails {
         self.invalid_param(name, reason)
     }
 
-    pub fn extension(mut self, key: impl Into<String>, value: impl Into<serde_json::Value>) -> Self {
+    pub fn extension(
+        mut self,
+        key: impl Into<String>,
+        value: impl Into<serde_json::Value>,
+    ) -> Self {
         self.extensions.insert(key.into(), value.into());
         self
     }
@@ -234,7 +236,10 @@ mod tests {
         let json_str = serde_json::to_string(&problem).unwrap();
         let val: serde_json::Value = serde_json::from_str(&json_str).unwrap();
 
-        assert_eq!(val["type"], "https://syathir.dev/problems/validation-failed");
+        assert_eq!(
+            val["type"],
+            "https://syathir.dev/problems/validation-failed"
+        );
         assert_eq!(val["title"], "Unprocessable Entity");
         assert_eq!(val["status"], 422);
         assert_eq!(val["detail"], "Validation failed for input payload");
@@ -261,12 +266,14 @@ mod tests {
 
     #[test]
     fn test_from_db_error_sqlite_and_mysql() {
-        let sqlite_null = ProblemDetails::from_db_error(
-            "create_item",
-            "UNIQUE constraint failed: items.sku",
-        );
+        let sqlite_null =
+            ProblemDetails::from_db_error("create_item", "UNIQUE constraint failed: items.sku");
         assert_eq!(sqlite_null.status, 409);
-        assert!(sqlite_null.detail.as_deref().unwrap().contains("duplicate record"));
+        assert!(sqlite_null
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("duplicate record"));
 
         let mysql_fk = ProblemDetails::from_db_error(
             "delete_user",

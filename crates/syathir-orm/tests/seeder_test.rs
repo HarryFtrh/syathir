@@ -1,7 +1,7 @@
 use async_trait::async_trait;
-use syathir_orm::{DatabaseConnection, Db};
 use syathir_core::Result;
 use syathir_orm::seeder::{DatabaseSeeder, Seeder};
+use syathir_orm::{DatabaseConnection, Db};
 
 #[derive(Default)]
 struct RoleSeeder;
@@ -9,7 +9,6 @@ struct RoleSeeder;
 #[async_trait]
 impl Seeder for RoleSeeder {
     async fn run(&self, _db: &DatabaseConnection) -> Result<()> {
-
         Ok(())
     }
 
@@ -24,7 +23,6 @@ struct AdminUserSeeder;
 #[async_trait]
 impl Seeder for AdminUserSeeder {
     async fn run(&self, _db: &DatabaseConnection) -> Result<()> {
-
         Ok(())
     }
 

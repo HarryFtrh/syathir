@@ -93,7 +93,9 @@ fn decrypt_payload_b64_with_aad(b64: &str, aad: Option<&[u8]>, secret: &str) -> 
         .decode(b64)
         .map_err(|_| SyathirError::Validation("Invalid base64 in encrypted column".into()))?;
     if raw.len() < 12 + 16 {
-        return Err(SyathirError::Validation("Truncated encrypted column payload".into()));
+        return Err(SyathirError::Validation(
+            "Truncated encrypted column payload".into(),
+        ));
     }
     let nonce = Nonce::try_from(&raw[..12])
         .map_err(|_| SyathirError::Validation("Invalid encrypted column nonce".into()))?;
@@ -154,13 +156,44 @@ pub fn decrypt_field(encoded: &str, secret: &str) -> Result<String> {
     ))
 }
 
-/// Decrypt a column value with expected AAD (`enc:v3:` enforces AAD match; legacy `enc:v1:` / `enc:v2:`
-/// remain readable for zero-downtime migration).
+fn strip_aad_prefix(encoded: &str) -> Option<(Option<u32>, &str)> {
+    let rest = encoded.strip_prefix(FIELD_ENC_V3_PREFIX)?;
+    if let Some(after_k) = rest.strip_prefix('k') {
+        if let Some((ver_str, b64)) = after_k.split_once(':') {
+            if !ver_str.is_empty() && ver_str.bytes().all(|b| b.is_ascii_digit()) {
+                let ver: u32 = ver_str.parse().ok()?;
+                return Some((Some(ver), b64));
+            }
+        }
+    }
+    Some((None, rest))
+}
+
+/// Strict-by-default AAD decryption: ONLY accepts `enc:v3:` and `enc:v3:k<ver>:` ciphertexts,
+/// rejecting legacy non-AAD `enc:v1:` / `enc:v2:` formats to prevent cross-column downgrade attacks.
+/// Use [`decrypt_field_with_aad_or_legacy`] explicitly during zero-downtime migrations.
 pub fn decrypt_field_with_aad(encoded: &str, aad: &str, secret: &str) -> Result<String> {
-    if let Some(b64) = encoded.strip_prefix(FIELD_ENC_V3_PREFIX) {
+    decrypt_field_with_aad_strict(encoded, aad, secret)
+}
+
+/// Migration helper: decrypt a column value with expected AAD (`enc:v3:` and `enc:v3:k<ver>:`
+/// enforce AAD match; legacy `enc:v1:` / `enc:v2:` remain readable for zero-downtime migration).
+pub fn decrypt_field_with_aad_or_legacy(encoded: &str, aad: &str, secret: &str) -> Result<String> {
+    if let Some((_ver, b64)) = strip_aad_prefix(encoded) {
         return decrypt_payload_b64_with_aad(b64, Some(aad.as_bytes()), secret);
     }
     decrypt_field(encoded, secret)
+}
+
+/// Strict AAD decryption: ONLY accepts `enc:v3:` and `enc:v3:k<ver>:` ciphertexts,
+/// rejecting legacy non-AAD `enc:v1:` / `enc:v2:` formats to prevent cross-column downgrade attacks.
+pub fn decrypt_field_with_aad_strict(encoded: &str, aad: &str, secret: &str) -> Result<String> {
+    let Some((_ver, b64)) = strip_aad_prefix(encoded) else {
+        return Err(SyathirError::Validation(
+            "Strict AAD decryption requires `enc:v3:` ciphertext".into(),
+        ));
+    };
+    decrypt_payload_b64_with_aad(b64, Some(aad.as_bytes()), secret)
 }
 
 fn strip_versioned_prefix(encoded: &str) -> Option<(u32, &str)> {
@@ -198,15 +231,15 @@ impl EncryptionKeyring {
     }
 
     pub fn from_env() -> Result<Self> {
-        let domain_ring =
-            syathir_core::DomainKeyRing::resolve_required(syathir_core::KeyDomain::Orm).map_err(
-                |_| {
-                    SyathirError::Config(
-                        "DB_ENCRYPTION_KEY or APP_KEY (>=16 chars) is required for EncryptionKeyring"
-                            .into(),
-                    )
-                },
-            )?;
+        let domain_ring = syathir_core::DomainKeyRing::resolve_required(
+            syathir_core::KeyDomain::Orm,
+        )
+        .map_err(|_| {
+            SyathirError::Config(
+                "DB_ENCRYPTION_KEY or APP_KEY (>=16 chars) is required for EncryptionKeyring"
+                    .into(),
+            )
+        })?;
         let current = domain_ring.raw_primary().to_string();
         if current.len() < 16 {
             return Err(SyathirError::Config(
@@ -236,7 +269,11 @@ impl EncryptionKeyring {
         self
     }
 
-    pub fn with_versioned_previous_key(mut self, version: u32, old_secret: impl Into<String>) -> Self {
+    pub fn with_versioned_previous_key(
+        mut self,
+        version: u32,
+        old_secret: impl Into<String>,
+    ) -> Self {
         let s = old_secret.into();
         if s.trim().len() >= 16 {
             self.previous_secrets.push((Some(version), s));
@@ -295,35 +332,89 @@ impl EncryptionKeyring {
     }
 
     pub fn encrypt_with_aad(&self, plaintext: &str, aad: &str) -> Result<String> {
+        let prefix = format!("enc:v3:k{}:", self.current_version);
         encrypt_with_prefix_and_aad(
             plaintext,
             Some(aad.as_bytes()),
             &self.current_secret,
-            FIELD_ENC_V3_PREFIX,
+            &prefix,
         )
     }
 
-    pub fn decrypt_with_aad(&self, encoded: &str, aad: &str) -> Result<String> {
-        if let Some(b64) = encoded.strip_prefix(FIELD_ENC_V3_PREFIX) {
-            if let Ok(plain) =
-                decrypt_payload_b64_with_aad(b64, Some(aad.as_bytes()), &self.current_secret)
-            {
+    fn decrypt_aad_payload(&self, opt_ver: Option<u32>, b64: &str, aad: &str) -> Result<String> {
+        let aad_bytes = Some(aad.as_bytes());
+        if opt_ver.is_none() || opt_ver == Some(self.current_version) {
+            if let Ok(plain) = decrypt_payload_b64_with_aad(b64, aad_bytes, &self.current_secret) {
                 return Ok(plain);
             }
-            for (_, prev_secret) in &self.previous_secrets {
-                if let Ok(plain) =
-                    decrypt_payload_b64_with_aad(b64, Some(aad.as_bytes()), prev_secret)
-                {
+        }
+        for (prev_ver, prev_secret) in &self.previous_secrets {
+            if prev_ver.is_none() || opt_ver.is_none() || *prev_ver == opt_ver {
+                if let Ok(plain) = decrypt_payload_b64_with_aad(b64, aad_bytes, prev_secret) {
                     return Ok(plain);
                 }
             }
-            return Err(SyathirError::Unauthorized);
+        }
+        if opt_ver.is_some() && opt_ver != Some(self.current_version) {
+            if let Ok(plain) = decrypt_payload_b64_with_aad(b64, aad_bytes, &self.current_secret) {
+                return Ok(plain);
+            }
+        }
+        Err(SyathirError::Unauthorized)
+    }
+
+    /// Strict-by-default AAD decryption via keyring: ONLY accepts `enc:v3:` and `enc:v3:k<ver>:`
+    /// ciphertexts, rejecting legacy non-AAD `enc:v1:` / `enc:v2:` formats.
+    /// Use [`Self::decrypt_with_aad_or_legacy`] explicitly during zero-downtime migrations.
+    pub fn decrypt_with_aad(&self, encoded: &str, aad: &str) -> Result<String> {
+        self.decrypt_with_aad_strict(encoded, aad)
+    }
+
+    /// Migration helper: decrypt via keyring with expected AAD (`enc:v3:` / `enc:v3:k<ver>:`
+    /// enforce AAD match; legacy `enc:v1:` / `enc:v2:` remain readable for migrations).
+    pub fn decrypt_with_aad_or_legacy(&self, encoded: &str, aad: &str) -> Result<String> {
+        if let Some((opt_ver, b64)) = strip_aad_prefix(encoded) {
+            return self.decrypt_aad_payload(opt_ver, b64, aad);
         }
         self.decrypt(encoded)
+    }
+
+    /// Strict AAD decryption via keyring: ONLY accepts `enc:v3:` and `enc:v3:k<ver>:` ciphertexts,
+    /// rejecting legacy non-AAD `enc:v1:` / `enc:v2:` formats to prevent cross-column downgrade attacks.
+    pub fn decrypt_with_aad_strict(&self, encoded: &str, aad: &str) -> Result<String> {
+        let Some((opt_ver, b64)) = strip_aad_prefix(encoded) else {
+            return Err(SyathirError::Validation(
+                "Strict AAD decryption requires `enc:v3:` ciphertext".into(),
+            ));
+        };
+        self.decrypt_aad_payload(opt_ver, b64, aad)
+    }
+
+    pub fn needs_reencryption_with_aad(&self, encoded: &str, aad: &str) -> bool {
+        match strip_aad_prefix(encoded) {
+            Some((Some(ver), b64)) => {
+                ver != self.current_version
+                    || decrypt_payload_b64_with_aad(b64, Some(aad.as_bytes()), &self.current_secret)
+                        .is_err()
+            }
+            Some((None, _)) => true,
+            None => is_encrypted_field(encoded),
+        }
+    }
+
+    /// Re-encrypt a ciphertext under the current keyring version with AAD (`enc:v3:k<ver>:`).
+    /// Accepts legacy `enc:v1:` / `enc:v2:` ciphertexts via [`Self::decrypt_with_aad_or_legacy`]
+    /// to support one-shot migration to AAD-bound ciphertexts.
+    pub fn rotate_with_aad(&self, encoded: &str, aad: &str) -> Result<String> {
+        let plain = self.decrypt_with_aad_or_legacy(encoded, aad)?;
+        self.encrypt_with_aad(&plain, aad)
     }
 }
 
 pub fn is_encrypted_field(val: &str) -> bool {
+    if let Some((Some(_), b64)) = strip_aad_prefix(val) {
+        return !b64.is_empty();
+    }
     strip_versioned_prefix(val).is_some()
 }
 
@@ -334,8 +425,13 @@ pub fn blind_index(column_context: &str, plaintext: &str, secret: &str) -> Resul
         ));
     }
     let normalized = plaintext.trim().to_ascii_lowercase();
-    let derived = syathir_core::derive_domain_key(secret, syathir_core::KeyDomain::Orm);
-    let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(&derived)
+    let prk = Zeroizing::new(syathir_core::derive_domain_key(
+        secret,
+        syathir_core::KeyDomain::Orm,
+    ));
+    let mut derived = Zeroizing::new([0u8; 32]);
+    syathir_core::hkdf_sha256_expand(&prk, b"syathir-orm-blind-index-v2", &mut *derived);
+    let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(&*derived)
         .map_err(|_| SyathirError::Config("Invalid blind index key".into()))?;
     mac.update(b"syathir-bidx-v2:");
     mac.update(&(column_context.len() as u64).to_be_bytes());
@@ -396,14 +492,20 @@ mod tests {
         let cipher = Aes256Gcm::new_from_slice(&*legacy_key).unwrap();
         let nonce_bytes = [7u8; 12];
         let ct = cipher
-            .encrypt(&Nonce::try_from(nonce_bytes.as_slice()).unwrap(), b"legacy-ssn-999".as_slice())
+            .encrypt(
+                &Nonce::try_from(nonce_bytes.as_slice()).unwrap(),
+                b"legacy-ssn-999".as_slice(),
+            )
             .unwrap();
         let mut raw = Vec::with_capacity(12 + ct.len());
         raw.extend_from_slice(&nonce_bytes);
         raw.extend_from_slice(&ct);
         let legacy_encoded = format!("enc:v1:{}", STANDARD.encode(raw));
 
-        assert_eq!(decrypt_field(&legacy_encoded, secret).unwrap(), "legacy-ssn-999");
+        assert_eq!(
+            decrypt_field(&legacy_encoded, secret).unwrap(),
+            "legacy-ssn-999"
+        );
     }
 
     #[test]
@@ -420,5 +522,148 @@ mod tests {
             decrypt_field_with_aad(&ct, "customers.tax_id", key).is_err(),
             "swapping ciphertext to a different column AAD must fail authentication"
         );
+    }
+
+    #[test]
+    fn strict_aad_decryption_rejects_v1_and_v2_downgrade() {
+        let key = "enterprise-pii-master-key-32-bytes-long";
+        let v1 = encrypt_field("secret-val", key).unwrap();
+        assert!(v1.starts_with("enc:v1:"));
+
+        let ring = EncryptionKeyring::new(key).unwrap();
+        let v2 = ring.encrypt("secret-val").unwrap();
+        assert!(v2.starts_with("enc:v2:"));
+
+        // Default AAD decryption is now strict and rejects legacy v1/v2 ciphertexts.
+        assert!(decrypt_field_with_aad(&v1, "users.ssn", key).is_err());
+        assert!(decrypt_field_with_aad(&v2, "users.ssn", key).is_err());
+        assert!(ring.decrypt_with_aad(&v1, "users.ssn").is_err());
+        assert!(ring.decrypt_with_aad(&v2, "users.ssn").is_err());
+
+        // Explicit legacy migration path still reads v1/v2.
+        assert_eq!(
+            decrypt_field_with_aad_or_legacy(&v1, "users.ssn", key).unwrap(),
+            "secret-val"
+        );
+        assert_eq!(
+            ring.decrypt_with_aad_or_legacy(&v2, "users.ssn").unwrap(),
+            "secret-val"
+        );
+
+        // Strict path rejects downgrade attempts.
+        assert!(decrypt_field_with_aad_strict(&v1, "users.ssn", key).is_err());
+        assert!(decrypt_field_with_aad_strict(&v2, "users.ssn", key).is_err());
+        assert!(ring.decrypt_with_aad_strict(&v1, "users.ssn").is_err());
+        assert!(ring.decrypt_with_aad_strict(&v2, "users.ssn").is_err());
+
+        // Strict path accepts both enc:v3: and enc:v3:k<ver>:
+        let v3_plain = encrypt_field_with_aad("secret-val", "users.ssn", key).unwrap();
+        let v3_ver = ring.encrypt_with_aad("secret-val", "users.ssn").unwrap();
+        assert!(v3_ver.starts_with("enc:v3:k2:"));
+        assert!(is_encrypted_field(&v3_ver));
+        assert_eq!(
+            decrypt_field_with_aad(&v3_plain, "users.ssn", key).unwrap(),
+            "secret-val"
+        );
+        assert_eq!(
+            decrypt_field_with_aad(&v3_ver, "users.ssn", key).unwrap(),
+            "secret-val"
+        );
+        assert_eq!(
+            ring.decrypt_with_aad(&v3_plain, "users.ssn").unwrap(),
+            "secret-val"
+        );
+        assert_eq!(
+            ring.decrypt_with_aad(&v3_ver, "users.ssn").unwrap(),
+            "secret-val"
+        );
+        // Legacy migration helper must still enforce AAD match on v3 ciphertexts.
+        assert!(decrypt_field_with_aad_or_legacy(&v3_plain, "other.col", key).is_err());
+        assert!(ring
+            .decrypt_with_aad_or_legacy(&v3_ver, "other.col")
+            .is_err());
+    }
+
+    #[test]
+    fn keyring_aad_rotation_and_versioned_prefix() {
+        let k1 = "aad-rotation-key-v1-32-bytes-long!";
+        let k2 = "aad-rotation-key-v2-32-bytes-long!";
+        let k3 = "aad-rotation-key-v3-32-bytes-long!";
+        let aad = "customers.national_id";
+
+        let ring_v2 = EncryptionKeyring::new(k2).unwrap().with_version(2);
+        let ct_v2 = ring_v2.encrypt_with_aad("ID-998877", aad).unwrap();
+        assert!(ct_v2.starts_with("enc:v3:k2:"));
+        assert!(is_encrypted_field(&ct_v2));
+        assert!(!ring_v2.needs_reencryption_with_aad(&ct_v2, aad));
+
+        let legacy_v3 = encrypt_field_with_aad("ID-LEGACY-V3", aad, k1).unwrap();
+        let legacy_v1 = encrypt_field("ID-LEGACY-V1", k1).unwrap();
+
+        let ring_v3 = EncryptionKeyring::new(k3)
+            .unwrap()
+            .with_version(3)
+            .with_versioned_previous_key(2, k2)
+            .with_previous_key(k1);
+
+        assert!(ring_v3.needs_reencryption_with_aad(&ct_v2, aad));
+        assert!(ring_v3.needs_reencryption_with_aad(&legacy_v3, aad));
+        assert!(ring_v3.needs_reencryption_with_aad(&legacy_v1, aad));
+        assert!(!ring_v3.needs_reencryption_with_aad("plain-text", aad));
+
+        // Rotate versioned enc:v3:k2: -> enc:v3:k3:
+        assert_eq!(ring_v3.decrypt_with_aad(&ct_v2, aad).unwrap(), "ID-998877");
+        let rotated_v3 = ring_v3.rotate_with_aad(&ct_v2, aad).unwrap();
+        assert!(rotated_v3.starts_with("enc:v3:k3:"));
+        assert!(!ring_v3.needs_reencryption_with_aad(&rotated_v3, aad));
+        assert_eq!(
+            ring_v3.decrypt_with_aad_strict(&rotated_v3, aad).unwrap(),
+            "ID-998877"
+        );
+        assert!(ring_v3
+            .decrypt_with_aad_strict(&rotated_v3, "other.col")
+            .is_err());
+
+        // Rotate legacy unversioned enc:v3: -> enc:v3:k3:
+        let rotated_legacy = ring_v3.rotate_with_aad(&legacy_v3, aad).unwrap();
+        assert!(rotated_legacy.starts_with("enc:v3:k3:"));
+        assert_eq!(
+            ring_v3
+                .decrypt_with_aad_strict(&rotated_legacy, aad)
+                .unwrap(),
+            "ID-LEGACY-V3"
+        );
+
+        // Rotate legacy enc:v1: -> enc:v3:k3:
+        let rotated_from_v1 = ring_v3.rotate_with_aad(&legacy_v1, aad).unwrap();
+        assert!(rotated_from_v1.starts_with("enc:v3:k3:"));
+        assert_eq!(
+            ring_v3
+                .decrypt_with_aad_strict(&rotated_from_v1, aad)
+                .unwrap(),
+            "ID-LEGACY-V1"
+        );
+    }
+
+    #[test]
+    fn blind_index_uses_distinct_hkdf_subkey() {
+        let secret = "enterprise-pii-master-key-32-bytes-long";
+        let orm_key = syathir_core::derive_domain_key(secret, syathir_core::KeyDomain::Orm);
+        let mut bidx_key = [0u8; 32];
+        syathir_core::hkdf_sha256_expand(&orm_key, b"syathir-orm-blind-index-v2", &mut bidx_key);
+        assert_ne!(
+            orm_key, bidx_key,
+            "blind index HKDF subkey must differ from AES-GCM ORM key"
+        );
+
+        let idx = blind_index("users.email", "Alice@Example.com", secret).unwrap();
+        let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(&orm_key).unwrap();
+        mac.update(b"syathir-bidx-v2:");
+        mac.update(&("users.email".len() as u64).to_be_bytes());
+        mac.update(b"users.email");
+        mac.update(&("alice@example.com".len() as u64).to_be_bytes());
+        mac.update(b"alice@example.com");
+        let with_orm_key = hex::encode(mac.finalize().into_bytes());
+        assert_ne!(idx, with_orm_key);
     }
 }

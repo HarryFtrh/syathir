@@ -226,7 +226,7 @@ impl IntoResponse for ValidationRejection {
         }
 
         let body = json!({
-            "type": crate::problem_type_uri("validation"),
+            "type": syathir_core::problem_type_uri("validation"),
             "title": "Unprocessable Content",
             "status": 422,
             "detail": self.message,
@@ -294,10 +294,13 @@ mod tests {
         assert!(err.errors.contains_key("name"));
         assert!(err.errors.contains_key("password"));
         assert!(err.errors.contains_key("email"));
-        assert_eq!(err.into_response().status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            err.into_response().status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
     }
-    use super::*;
     use super::super::*;
+    use super::*;
     use axum::body::Body;
     use axum::http::header::CONTENT_TYPE;
     use axum::http::Request;
@@ -320,7 +323,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_validated_query_success_and_failure() {
-
         let req = Request::builder()
             .uri("/search?q=laptop&page=2")
             .body(Body::empty())
@@ -345,7 +347,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_validated_form_success_and_failure() {
-
         let body = "email=admin%40example.com&password=secret123";
         let req = Request::builder()
             .method("POST")
@@ -398,7 +399,10 @@ mod tests {
             .unwrap();
         req_forbidden.extensions_mut().insert(RoleExt("guest"));
         let res_forbidden = FormReq::<AdminActionRequest>::from_request(req_forbidden, &()).await;
-        assert!(matches!(res_forbidden, Err(FormRequestRejection::Forbidden)));
+        assert!(matches!(
+            res_forbidden,
+            Err(FormRequestRejection::Forbidden)
+        ));
 
         let mut req_allowed = Request::builder()
             .method("POST")
@@ -452,9 +456,11 @@ mod tests {
         use tower::ServiceExt;
         let app = axum::Router::new().route(
             "/products/{id}",
-            axum::routing::get(|ValidatedPath(path): ValidatedPath<ProductPath>| async move {
-                axum::Json(json!({ "id": path.id }))
-            }),
+            axum::routing::get(
+                |ValidatedPath(path): ValidatedPath<ProductPath>| async move {
+                    axum::Json(json!({ "id": path.id }))
+                },
+            ),
         );
 
         let req = Request::builder()
@@ -477,14 +483,17 @@ mod tests {
         use tower::ServiceExt;
         let app = axum::Router::new().route(
             "/items/{id}",
-            axum::routing::get(|PathId(id): PathId| async move {
-                axum::Json(json!({ "id": id }))
-            }),
+            axum::routing::get(|PathId(id): PathId| async move { axum::Json(json!({ "id": id })) }),
         );
 
         let ok_res = app
             .clone()
-            .oneshot(Request::builder().uri("/items/7").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/items/7")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(ok_res.status(), StatusCode::OK);
@@ -495,7 +504,11 @@ mod tests {
                 .oneshot(Request::builder().uri(bad).body(Body::empty()).unwrap())
                 .await
                 .unwrap();
-            assert_eq!(bad_res.status(), StatusCode::UNPROCESSABLE_ENTITY, "expected 422 for {bad}");
+            assert_eq!(
+                bad_res.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "expected 422 for {bad}"
+            );
         }
 
         let mut bag = ValidationBag::new();

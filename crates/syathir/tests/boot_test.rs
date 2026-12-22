@@ -1,6 +1,6 @@
-use syathir::AppBootExt;
 use syathir::prelude::*;
 use syathir::testing::TestClient;
+use syathir::AppBootExt;
 
 #[tokio::test]
 async fn test_boot_with_config_happy_path() {
@@ -53,12 +53,19 @@ async fn test_boot_registers_database_cli_commands_and_env_rate_limit() {
     config.limiter.max = 2;
     config.limiter.window_secs = 60;
 
-    let app = App::boot_with_config(config)
-        .await
-        .expect("boot succeeds");
+    let app = App::boot_with_config(config).await.expect("boot succeeds");
 
-    for cmd in ["migrate", "migrate-status", "migrate-rollback", "seed", "work"] {
-        assert!(app.has_command(cmd), "missing built-in runtime CLI command `{cmd}`");
+    for cmd in [
+        "migrate",
+        "migrate-status",
+        "migrate-rollback",
+        "seed",
+        "work",
+    ] {
+        assert!(
+            app.has_command(cmd),
+            "missing built-in runtime CLI command `{cmd}`"
+        );
     }
 
     let app = app
@@ -66,8 +73,14 @@ async fn test_boot_registers_database_cli_commands_and_env_rate_limit() {
         .with_rate_limit_from_env();
     let client = TestClient::new(app.into_router());
 
-    client.get("/ping").await.assert_status(axum::http::StatusCode::OK);
-    client.get("/ping").await.assert_status(axum::http::StatusCode::OK);
+    client
+        .get("/ping")
+        .await
+        .assert_status(axum::http::StatusCode::OK);
+    client
+        .get("/ping")
+        .await
+        .assert_status(axum::http::StatusCode::OK);
     client
         .get("/ping")
         .await
@@ -100,7 +113,9 @@ async fn test_boot_auto_migrate_and_auto_seed_on_startup() {
 
     let mut config = AppConfig::default();
     config.database.url = Some(format!("sqlite:{}?mode=rwc", db_path.display()));
-    let app = App::boot_with_config(config).await.expect("auto migrate + seed boot");
+    let app = App::boot_with_config(config)
+        .await
+        .expect("auto migrate + seed boot");
 
     std::env::remove_var("DB_AUTO_MIGRATE");
     std::env::remove_var("DB_AUTO_SEED");

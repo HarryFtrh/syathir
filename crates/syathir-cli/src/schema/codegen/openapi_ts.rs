@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use serde_json::Value;
@@ -28,9 +28,90 @@ fn ident(name: &str) -> String {
     out
 }
 
+fn param_ident(name: &str) -> String {
+    let mut out = String::new();
+    let mut upper = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' {
+            if upper {
+                out.push(ch.to_ascii_uppercase());
+                upper = false;
+            } else {
+                out.push(ch);
+            }
+        } else if !out.is_empty() {
+            upper = true;
+        }
+    }
+    if out.is_empty() || out.starts_with(|c: char| c.is_ascii_digit()) {
+        out.insert(0, 'p');
+    }
+    if matches!(
+        out.as_str(),
+        "break"
+            | "case"
+            | "catch"
+            | "class"
+            | "const"
+            | "continue"
+            | "debugger"
+            | "default"
+            | "delete"
+            | "do"
+            | "else"
+            | "enum"
+            | "export"
+            | "extends"
+            | "false"
+            | "finally"
+            | "for"
+            | "function"
+            | "if"
+            | "import"
+            | "in"
+            | "instanceof"
+            | "new"
+            | "null"
+            | "return"
+            | "super"
+            | "switch"
+            | "this"
+            | "throw"
+            | "true"
+            | "try"
+            | "typeof"
+            | "var"
+            | "void"
+            | "while"
+            | "with"
+            | "yield"
+            | "let"
+            | "static"
+            | "implements"
+            | "interface"
+            | "package"
+            | "private"
+            | "protected"
+            | "public"
+            | "await"
+            | "async"
+    ) {
+        out.push('_');
+    }
+    out
+}
+
+fn escape_ts_template_literal(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('`', "\\`")
+        .replace("${", "\\${")
+}
+
 fn prop_key(name: &str) -> String {
     let valid = !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
         && !name.starts_with(|c: char| c.is_ascii_digit());
     if valid {
         name.to_string()
@@ -40,7 +121,10 @@ fn prop_key(name: &str) -> String {
 }
 
 pub fn ts_type(schema: &Value) -> String {
-    let nullable = schema.get("nullable").and_then(Value::as_bool).unwrap_or(false);
+    let nullable = schema
+        .get("nullable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let wrap_nullable = |rendered: String| -> String {
         if nullable && rendered != "null" && !rendered.ends_with("| null") {
             format!("{rendered} | null")
@@ -72,7 +156,11 @@ pub fn ts_type(schema: &Value) -> String {
         Some(Value::Array(types)) => {
             let names: Vec<&str> = types.iter().filter_map(Value::as_str).collect();
             let has_null = names.contains(&"null");
-            let first = names.iter().find(|t| **t != "null").copied().unwrap_or("null");
+            let first = names
+                .iter()
+                .find(|t| **t != "null")
+                .copied()
+                .unwrap_or("null");
             (first.to_string(), has_null)
         }
         Some(Value::String(t)) => (t.clone(), false),
@@ -84,7 +172,10 @@ pub fn ts_type(schema: &Value) -> String {
         "boolean" => "boolean".to_string(),
         "null" => "null".to_string(),
         "array" => {
-            let inner = schema.get("items").map(ts_type).unwrap_or_else(|| "unknown".into());
+            let inner = schema
+                .get("items")
+                .map(ts_type)
+                .unwrap_or_else(|| "unknown".into());
             if inner.contains(' ') {
                 format!("Array<{inner}>")
             } else {
@@ -115,7 +206,11 @@ fn object_literal(schema: &Value, depth: usize) -> String {
     let mut out = String::from("{\n");
     if let Some(props) = schema.get("properties").and_then(Value::as_object) {
         for (name, prop) in props {
-            let opt = if required.contains(&name.as_str()) { "" } else { "?" };
+            let opt = if required.contains(&name.as_str()) {
+                ""
+            } else {
+                "?"
+            };
             let _ = writeln!(out, "{pad}{}{opt}: {};", prop_key(name), ts_type(prop));
         }
     }
@@ -147,7 +242,11 @@ fn operation_name(method: &str, path: &str, op: &Value) -> String {
     let mut name = method.to_ascii_lowercase();
     for seg in path.split('/').filter(|s| !s.is_empty()) {
         let seg = seg.trim_start_matches('{').trim_end_matches('}');
-        let prefix = if path.contains(&format!("{{{seg}}}")) { "By" } else { "" };
+        let prefix = if path.contains(&format!("{{{seg}}}")) {
+            "By"
+        } else {
+            ""
+        };
         name.push_str(prefix);
         name.push_str(&ident(seg));
     }
@@ -168,7 +267,9 @@ fn collect_operations(spec: &Value) -> Vec<Operation> {
         return ops;
     };
     for (path, item) in paths {
-        let Some(item) = item.as_object() else { continue };
+        let Some(item) = item.as_object() else {
+            continue;
+        };
         for method in ["get", "post", "put", "patch", "delete"] {
             let Some(op) = item.get(method) else { continue };
             let params: Vec<&Value> = item
@@ -176,14 +277,21 @@ fn collect_operations(spec: &Value) -> Vec<Operation> {
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .chain(op.get("parameters").and_then(Value::as_array).into_iter().flatten())
+                .chain(
+                    op.get("parameters")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten(),
+                )
                 .collect();
-            let mut path_params: Vec<String> = path
-                .split('/')
-                .filter(|s| s.starts_with('{') && s.ends_with('}'))
-                .map(|s| s.trim_matches(|c| c == '{' || c == '}').to_string())
-                .collect();
-            path_params.dedup();
+            let mut path_params: Vec<String> = Vec::new();
+            for s in path.split('/') {
+                if let Some(name) = s.strip_prefix('{').and_then(|rest| rest.strip_suffix('}')) {
+                    if !name.is_empty() && !path_params.iter().any(|p| p == name) {
+                        path_params.push(name.to_string());
+                    }
+                }
+            }
             let has_query = params
                 .iter()
                 .any(|p| p.get("in").and_then(Value::as_str) == Some("query"));
@@ -279,7 +387,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
 pub fn generate_ts_from_openapi(spec: &Value) -> String {
     let mut out = String::from("/* Generated by syathir schema ts. Do not edit. */\n\n");
 
-    if let Some(schemas) = spec.pointer("/components/schemas").and_then(Value::as_object) {
+    if let Some(schemas) = spec
+        .pointer("/components/schemas")
+        .and_then(Value::as_object)
+    {
         for (name, schema) in schemas {
             let ty = ident(name);
             if schema.get("properties").is_some() && schema.get("allOf").is_none() {
@@ -307,8 +418,18 @@ pub fn generate_ts_from_openapi(spec: &Value) -> String {
     out.push_str(CLIENT_RUNTIME);
     for op in &ops {
         let mut args = Vec::new();
+        let mut param_idents: BTreeMap<String, String> = BTreeMap::new();
+        let mut used_idents: BTreeSet<String> = BTreeSet::new();
         for p in &op.path_params {
-            args.push(format!("{}: string | number", prop_key(p)));
+            let base = param_ident(p);
+            let mut candidate = base.clone();
+            let mut suffix = 2usize;
+            while !used_idents.insert(candidate.clone()) {
+                candidate = format!("{base}{suffix}");
+                suffix += 1;
+            }
+            args.push(format!("{candidate}: string | number"));
+            param_idents.insert(p.clone(), candidate);
         }
         if let Some(body) = &op.body {
             args.push(format!("body: {body}"));
@@ -316,14 +437,27 @@ pub fn generate_ts_from_openapi(spec: &Value) -> String {
         if op.has_query || op.method == "GET" {
             args.push("query?: Record<string, unknown>".into());
         }
-        let mut path_expr = op.path.clone();
-        for p in &op.path_params {
-            path_expr = path_expr.replace(
-                &format!("{{{p}}}"),
-                &format!("${{encodeURIComponent(String({}))}}", prop_key(p)),
-            );
-        }
-        let query_arg = if op.has_query || op.method == "GET" { "query" } else { "undefined" };
+        let path_expr = op
+            .path
+            .split('/')
+            .map(|seg| {
+                if let Some(raw) = seg
+                    .strip_prefix('{')
+                    .and_then(|rest| rest.strip_suffix('}'))
+                {
+                    if let Some(ident_name) = param_idents.get(raw) {
+                        return format!("${{encodeURIComponent(String({ident_name}))}}");
+                    }
+                }
+                escape_ts_template_literal(seg)
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        let query_arg = if op.has_query || op.method == "GET" {
+            "query"
+        } else {
+            "undefined"
+        };
         let body_arg = if op.body.is_some() { ", body" } else { "" };
         let _ = writeln!(
             out,
@@ -385,5 +519,22 @@ mod tests {
         assert!(ts.contains("deleteApiProductsById: (id: string | number) => request<void>(\"DELETE\", `/api/products/${encodeURIComponent(String(id))}`, undefined),"));
         assert!(ts.contains("credentials: \"include\""));
         assert!(ts.contains("_syathir_csrf"));
+    }
+
+    #[test]
+    fn sanitizes_hyphenated_params_and_escapes_template_literals() {
+        let spec = json!({
+            "openapi": "3.1.0",
+            "paths": {
+                "/api/`raw`/${inject}/{order-id}/items/{class}/{order-id}": {
+                    "get": { "responses": { "200": {} } }
+                }
+            }
+        });
+        let ts = generate_ts_from_openapi(&spec);
+        assert!(ts.contains(
+            "(orderId: string | number, class_: string | number, query?: Record<string, unknown>)"
+        ));
+        assert!(ts.contains(r#"`/api/\`raw\`/\${inject}/${encodeURIComponent(String(orderId))}/items/${encodeURIComponent(String(class_))}/${encodeURIComponent(String(orderId))}`"#));
     }
 }

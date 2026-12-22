@@ -12,7 +12,6 @@ pub const DEFAULT_LOCKOUT_SECS: u64 = syathir_core::DEFAULT_AUTH_THROTTLE_LOCKOU
 
 #[derive(Debug, Clone)]
 pub struct ThrottleConfig {
-
     pub max_attempts: u32,
 
     pub window: Duration,
@@ -25,9 +24,8 @@ impl Default for ThrottleConfig {
         let max_attempts =
             syathir_core::env_parse("AUTH_THROTTLE_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS)
                 .unwrap_or(DEFAULT_MAX_ATTEMPTS);
-        let window_secs =
-            syathir_core::env_parse("AUTH_THROTTLE_WINDOW_SECS", DEFAULT_WINDOW_SECS)
-                .unwrap_or(DEFAULT_WINDOW_SECS);
+        let window_secs = syathir_core::env_parse("AUTH_THROTTLE_WINDOW_SECS", DEFAULT_WINDOW_SECS)
+            .unwrap_or(DEFAULT_WINDOW_SECS);
         let lockout_secs =
             syathir_core::env_parse("AUTH_THROTTLE_LOCKOUT_SECS", DEFAULT_LOCKOUT_SECS)
                 .unwrap_or(DEFAULT_LOCKOUT_SECS);
@@ -166,6 +164,7 @@ pub const DEFAULT_THROTTLE_TABLE: &str = "_syathir_login_throttles";
 pub struct DatabaseThrottleStore {
     db: syathir_orm::Db,
     table_name: String,
+    fallback: MemoryThrottleStore,
 }
 
 #[cfg(feature = "database")]
@@ -174,6 +173,7 @@ impl DatabaseThrottleStore {
         Self {
             db: db.clone(),
             table_name: DEFAULT_THROTTLE_TABLE.to_string(),
+            fallback: MemoryThrottleStore::new(),
         }
     }
 
@@ -181,6 +181,7 @@ impl DatabaseThrottleStore {
         Self {
             db: syathir_orm::Db { conn: db },
             table_name: DEFAULT_THROTTLE_TABLE.to_string(),
+            fallback: MemoryThrottleStore::new(),
         }
     }
 
@@ -202,7 +203,9 @@ impl DatabaseThrottleStore {
         self.db
             .exec(&sql, syathir_orm::params![])
             .await
-            .map_err(|e| syathir_core::SyathirError::Database(format!("Failed to create {table}: {e}")))?;
+            .map_err(|e| {
+                syathir_core::SyathirError::Database(format!("Failed to create {table}: {e}"))
+            })?;
         Ok(())
     }
 }
@@ -210,20 +213,32 @@ impl DatabaseThrottleStore {
 #[cfg(feature = "database")]
 #[async_trait]
 impl ThrottleStore for DatabaseThrottleStore {
-    async fn check(&self, key: &str, _config: &ThrottleConfig) -> std::result::Result<(), u64> {
+    async fn check(&self, key: &str, config: &ThrottleConfig) -> std::result::Result<(), u64> {
         use syathir_orm::RowExt;
-        let Ok(table) = syathir_orm::validate_sql_ident(&self.table_name) else {
-            return Ok(());
+        let table = match syathir_orm::validate_sql_ident(&self.table_name) {
+            Ok(t) => t,
+            Err(err) => {
+                tracing::error!(error = %err, table = %self.table_name, "Invalid throttle table identifier; falling back to local memory throttler");
+                return self.fallback.check(key, config).await;
+            }
         };
+        self.fallback.check(key, config).await?;
         let sql = format!(
             "SELECT locked_until_ms FROM {table} WHERE throttle_key = {}",
             syathir_orm::sql_placeholder(self.db.backend(), 1)
         );
-        let Ok(Some(row)) = self
+        let row_opt = match self
             .db
             .query_one(&sql, syathir_orm::params![key.to_string()])
             .await
-        else {
+        {
+            Ok(opt) => opt,
+            Err(err) => {
+                tracing::error!(error = %err, "DatabaseThrottleStore::check failed; falling back to local memory throttler");
+                return self.fallback.check(key, config).await;
+            }
+        };
+        let Some(row) = row_opt else {
             return Ok(());
         };
         let locked_until_ms = row.i64_or("locked_until_ms", 0);
@@ -237,8 +252,12 @@ impl ThrottleStore for DatabaseThrottleStore {
 
     async fn record_failure(&self, key: &str, config: &ThrottleConfig) -> bool {
         use syathir_orm::RowExt;
-        let Ok(table_ref) = syathir_orm::validate_sql_ident(&self.table_name) else {
-            return false;
+        let table_ref = match syathir_orm::validate_sql_ident(&self.table_name) {
+            Ok(t) => t,
+            Err(err) => {
+                tracing::error!(error = %err, table = %self.table_name, "Invalid throttle table identifier; falling back to local memory throttler");
+                return self.fallback.record_failure(key, config).await;
+            }
         };
         let table = table_ref.to_string();
         let now_ms = syathir_core::current_timestamp_ms();
@@ -323,13 +342,14 @@ impl ThrottleStore for DatabaseThrottleStore {
         match res {
             Ok(locked) => locked,
             Err(err) => {
-                tracing::warn!(error = %err, "Failed to persist login throttle failure");
-                false
+                tracing::error!(error = %err, "Failed to persist login throttle failure; falling back to local memory throttler");
+                self.fallback.record_failure(key, config).await
             }
         }
     }
 
     async fn clear(&self, key: &str) {
+        self.fallback.clear(key).await;
         let Ok(table) = syathir_orm::validate_sql_ident(&self.table_name) else {
             return;
         };
@@ -342,7 +362,7 @@ impl ThrottleStore for DatabaseThrottleStore {
             .exec(&sql, syathir_orm::params![key.to_string()])
             .await
         {
-            tracing::warn!(error = %err, "Failed to clear login throttle entry");
+            tracing::error!(error = %err, "Failed to clear login throttle entry");
         }
     }
 }
@@ -350,8 +370,9 @@ impl ThrottleStore for DatabaseThrottleStore {
 #[cfg(feature = "redis")]
 #[derive(Clone)]
 pub struct RedisThrottleStore {
-    conn: crate::redis_conn::SharedRedisConn,
+    conn: syathir_redis::SharedRedisConn,
     prefix: String,
+    fallback: MemoryThrottleStore,
 }
 
 #[cfg(feature = "redis")]
@@ -361,8 +382,9 @@ impl RedisThrottleStore {
             syathir_core::SyathirError::Config(format!("Invalid Redis throttle URL: {e}"))
         })?;
         Ok(Self {
-            conn: crate::redis_conn::SharedRedisConn::new(client),
+            conn: syathir_redis::SharedRedisConn::new(client),
             prefix: "syathir:login_throttle".to_string(),
+            fallback: MemoryThrottleStore::new(),
         })
     }
 
@@ -383,12 +405,13 @@ impl RedisThrottleStore {
 #[cfg(feature = "redis")]
 #[async_trait]
 impl ThrottleStore for RedisThrottleStore {
-    async fn check(&self, key: &str, _config: &ThrottleConfig) -> std::result::Result<(), u64> {
+    async fn check(&self, key: &str, config: &ThrottleConfig) -> std::result::Result<(), u64> {
+        self.fallback.check(key, config).await?;
         let mut conn = match self.conn.get().await {
             Ok(c) => c,
             Err(e) => {
-                tracing::warn!(error = %e, "RedisThrottleStore::check connection error");
-                return Ok(());
+                tracing::error!(error = %e, "RedisThrottleStore::check connection error; falling back to local memory throttler");
+                return self.fallback.check(key, config).await;
             }
         };
         let pttl: i64 = match redis::cmd("PTTL")
@@ -399,8 +422,8 @@ impl ThrottleStore for RedisThrottleStore {
             Ok(v) => v,
             Err(e) => {
                 self.conn.invalidate().await;
-                tracing::warn!(error = %e, "RedisThrottleStore::check PTTL error");
-                return Ok(());
+                tracing::error!(error = %e, "RedisThrottleStore::check PTTL error; falling back to local memory throttler");
+                return self.fallback.check(key, config).await;
             }
         };
         if pttl > 0 {
@@ -413,8 +436,8 @@ impl ThrottleStore for RedisThrottleStore {
         let mut conn = match self.conn.get().await {
             Ok(c) => c,
             Err(e) => {
-                tracing::warn!(error = %e, "RedisThrottleStore::record_failure connection error");
-                return false;
+                tracing::error!(error = %e, "RedisThrottleStore::record_failure connection error; falling back to local memory throttler");
+                return self.fallback.record_failure(key, config).await;
             }
         };
         let ck = self.count_key(key);
@@ -450,14 +473,15 @@ impl ThrottleStore for RedisThrottleStore {
             Ok(v) => v,
             Err(e) => {
                 self.conn.invalidate().await;
-                tracing::warn!(error = %e, "RedisThrottleStore::record_failure Lua script error");
-                0
+                tracing::error!(error = %e, "RedisThrottleStore::record_failure Lua script error; falling back to local memory throttler");
+                return self.fallback.record_failure(key, config).await;
             }
         };
         res == 1
     }
 
     async fn clear(&self, key: &str) {
+        self.fallback.clear(key).await;
         match self.conn.get().await {
             Ok(mut conn) => {
                 if let Err(e) = redis::cmd("DEL")
@@ -467,11 +491,11 @@ impl ThrottleStore for RedisThrottleStore {
                     .await
                 {
                     self.conn.invalidate().await;
-                    tracing::warn!(error = %e, "RedisThrottleStore::clear DEL error");
+                    tracing::error!(error = %e, "RedisThrottleStore::clear DEL error");
                 }
             }
             Err(e) => {
-                tracing::warn!(error = %e, "RedisThrottleStore::clear connection error");
+                tracing::error!(error = %e, "RedisThrottleStore::clear connection error");
             }
         }
     }
@@ -600,7 +624,9 @@ mod tests {
             window: Duration::from_secs(60),
             lockout: Duration::from_secs(120),
         };
-        let t1 = LoginThrottler::database_ready(&db, cfg.clone()).await.unwrap();
+        let t1 = LoginThrottler::database_ready(&db, cfg.clone())
+            .await
+            .unwrap();
         assert!(!t1.record_failure("bob@example.com").await);
         assert!(t1.record_failure("bob@example.com").await);
 
@@ -625,5 +651,25 @@ mod tests {
         assert!(store.check("alice@example.com", &cfg).await.is_err());
         store.clear("alice@example.com").await;
         assert!(store.check("alice@example.com", &cfg).await.is_ok());
+    }
+
+    #[cfg(feature = "database")]
+    #[tokio::test]
+    async fn database_throttle_store_fails_safe_on_backend_error() {
+        let db = syathir_orm::Db::memory().await.unwrap();
+        // Deliberately do NOT create the table so every SQL query fails.
+        let store = DatabaseThrottleStore::from_db(&db).with_table("missing_throttle_table");
+        let cfg = ThrottleConfig {
+            max_attempts: 2,
+            window: Duration::from_secs(60),
+            lockout: Duration::from_secs(120),
+        };
+        assert!(store.check("eve@example.com", &cfg).await.is_ok());
+        assert!(!store.record_failure("eve@example.com", &cfg).await);
+        assert!(store.check("eve@example.com", &cfg).await.is_ok());
+        assert!(store.record_failure("eve@example.com", &cfg).await);
+        assert!(store.check("eve@example.com", &cfg).await.is_err());
+        store.clear("eve@example.com").await;
+        assert!(store.check("eve@example.com", &cfg).await.is_ok());
     }
 }

@@ -12,7 +12,6 @@ pub struct RobotsGroup {
 }
 
 impl RobotsGroup {
-
     pub fn new(user_agent: impl Into<String>) -> Self {
         Self {
             user_agent: user_agent.into(),
@@ -50,7 +49,6 @@ pub struct RobotsConfig {
 }
 
 impl RobotsConfig {
-
     pub fn new() -> Self {
         Self::default()
     }
@@ -133,7 +131,6 @@ pub struct SitemapUrl {
 }
 
 impl SitemapUrl {
-
     pub fn new(loc: impl Into<String>) -> Self {
         Self {
             loc: loc.into(),
@@ -173,7 +170,10 @@ pub fn render_sitemap_xml(urls: &[SitemapUrl]) -> String {
             xml.push_str(&format!("    <lastmod>{}</lastmod>\n", xml_escape(lm)));
         }
         if let Some(ref cf) = u.changefreq {
-            xml.push_str(&format!("    <changefreq>{}</changefreq>\n", xml_escape(cf)));
+            xml.push_str(&format!(
+                "    <changefreq>{}</changefreq>\n",
+                xml_escape(cf)
+            ));
         }
         if let Some(ref p) = u.priority {
             xml.push_str(&format!("    <priority>{}</priority>\n", xml_escape(p)));

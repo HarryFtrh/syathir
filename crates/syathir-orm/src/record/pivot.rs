@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 use std::hash::Hash;
 
-use crate::driver::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait, Value};
+use crate::driver::{
+    ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait, Value,
+};
 use crate::record::FromRowValue;
 use crate::sql::IntoParam;
 use crate::validate_sql_ident;
@@ -153,7 +155,9 @@ impl Pivot {
         let ph_list = placeholders.join(", ");
         let sql = match backend {
             DatabaseBackend::Postgres | DatabaseBackend::Sqlite => {
-                format!("INSERT INTO {table} ({col_list}) VALUES ({ph_list}) ON CONFLICT DO NOTHING")
+                format!(
+                    "INSERT INTO {table} ({col_list}) VALUES ({ph_list}) ON CONFLICT DO NOTHING"
+                )
             }
             DatabaseBackend::MySql => {
                 format!("INSERT IGNORE INTO {table} ({col_list}) VALUES ({ph_list})")
@@ -257,7 +261,8 @@ impl Pivot {
         }
         let desired: HashSet<R> = desired_ids.iter().cloned().collect();
 
-        let del_sql = format!("DELETE FROM {table} WHERE {owner_col} = {p1} AND {related_col} = {p2}");
+        let del_sql =
+            format!("DELETE FROM {table} WHERE {owner_col} = {p1} AND {related_col} = {p2}");
         let mut detached = 0usize;
         for rem in existing.difference(&desired) {
             let res = txn
@@ -336,7 +341,8 @@ impl Pivot {
             current.insert(R::from_row_col(row, related_col)?);
         }
 
-        let del_sql = format!("DELETE FROM {table} WHERE {owner_col} = {p1} AND {related_col} = {p2}");
+        let del_sql =
+            format!("DELETE FROM {table} WHERE {owner_col} = {p1} AND {related_col} = {p2}");
         let ins_sql = match backend {
             DatabaseBackend::Postgres | DatabaseBackend::Sqlite => format!(
                 "INSERT INTO {table} ({owner_col}, {related_col}) VALUES ({p1}, {p2}) ON CONFLICT DO NOTHING"
@@ -361,7 +367,9 @@ impl Pivot {
                         [owner_id.clone().into_param(), id.clone().into_param()],
                     ))
                     .await
-                    .map_err(|e| SyathirError::Database(format!("Pivot toggle detach failed: {e}")))?;
+                    .map_err(|e| {
+                        SyathirError::Database(format!("Pivot toggle detach failed: {e}"))
+                    })?;
                 detached += res.rows_affected() as usize;
             } else {
                 let res = txn
@@ -371,7 +379,9 @@ impl Pivot {
                         [owner_id.clone().into_param(), id.clone().into_param()],
                     ))
                     .await
-                    .map_err(|e| SyathirError::Database(format!("Pivot toggle attach failed: {e}")))?;
+                    .map_err(|e| {
+                        SyathirError::Database(format!("Pivot toggle attach failed: {e}"))
+                    })?;
                 attached += res.rows_affected() as usize;
             }
         }
@@ -404,9 +414,15 @@ mod tests {
 
         let pivot = Pivot::new("user_roles", "user_id", "role_id");
 
-        assert_eq!(pivot.attach(&db.conn, 10_i64, &[1_i64, 2]).await.unwrap(), 2);
+        assert_eq!(
+            pivot.attach(&db.conn, 10_i64, &[1_i64, 2]).await.unwrap(),
+            2
+        );
         // Idempotent duplicate attach
-        assert_eq!(pivot.attach(&db.conn, 10_i64, &[2_i64, 3]).await.unwrap(), 1);
+        assert_eq!(
+            pivot.attach(&db.conn, 10_i64, &[2_i64, 3]).await.unwrap(),
+            1
+        );
 
         let mut ids: Vec<i64> = pivot.related_ids(&db.conn, 10_i64).await.unwrap();
         ids.sort();
@@ -414,11 +430,23 @@ mod tests {
 
         // Sync to [2, 4] -> detach 1,3; attach 4
         let rep = pivot.sync(&db.conn, 10_i64, &[2_i64, 4]).await.unwrap();
-        assert_eq!(rep, SyncReport { attached: 1, detached: 2 });
+        assert_eq!(
+            rep,
+            SyncReport {
+                attached: 1,
+                detached: 2
+            }
+        );
 
         // Toggle [2, 5] -> detach 2, attach 5
         let tog = pivot.toggle(&db.conn, 10_i64, &[2_i64, 5]).await.unwrap();
-        assert_eq!(tog, SyncReport { attached: 1, detached: 1 });
+        assert_eq!(
+            tog,
+            SyncReport {
+                attached: 1,
+                detached: 1
+            }
+        );
 
         let mut ids: Vec<i64> = pivot.related_ids(&db.conn, 10_i64).await.unwrap();
         ids.sort();
@@ -426,12 +454,21 @@ mod tests {
 
         // Attach with extra pivot column
         assert!(pivot
-            .attach_with(&db.conn, 10_i64, 6_i64, &[("granted_by", Value::from("admin"))])
+            .attach_with(
+                &db.conn,
+                10_i64,
+                6_i64,
+                &[("granted_by", Value::from("admin"))]
+            )
             .await
             .unwrap());
 
         assert_eq!(pivot.detach(&db.conn, 10_i64, &[4_i64]).await.unwrap(), 1);
         assert_eq!(pivot.detach_all(&db.conn, 10_i64).await.unwrap(), 2);
-        assert!(pivot.related_ids::<_, i64>(&db.conn, 10_i64).await.unwrap().is_empty());
+        assert!(pivot
+            .related_ids::<_, i64>(&db.conn, 10_i64)
+            .await
+            .unwrap()
+            .is_empty());
     }
 }

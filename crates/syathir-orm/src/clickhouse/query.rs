@@ -1,6 +1,97 @@
 use serde::de::DeserializeOwned;
+use std::borrow::Cow;
 
 use crate::clickhouse::client::{is_valid_sql_ident, ClickHouseClient};
+
+/// Converts a Rust value into a typed ClickHouse HTTP query parameter (`{name:Type}`).
+pub trait IntoClickHouseParam {
+    fn clickhouse_type(&self) -> &'static str;
+    fn clickhouse_value(&self) -> String;
+}
+
+impl<T: IntoClickHouseParam + ?Sized> IntoClickHouseParam for &T {
+    fn clickhouse_type(&self) -> &'static str {
+        (*self).clickhouse_type()
+    }
+    fn clickhouse_value(&self) -> String {
+        (*self).clickhouse_value()
+    }
+}
+
+impl IntoClickHouseParam for str {
+    fn clickhouse_type(&self) -> &'static str {
+        "String"
+    }
+    fn clickhouse_value(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl IntoClickHouseParam for String {
+    fn clickhouse_type(&self) -> &'static str {
+        "String"
+    }
+    fn clickhouse_value(&self) -> String {
+        self.clone()
+    }
+}
+
+impl IntoClickHouseParam for Cow<'_, str> {
+    fn clickhouse_type(&self) -> &'static str {
+        "String"
+    }
+    fn clickhouse_value(&self) -> String {
+        self.as_ref().to_string()
+    }
+}
+
+impl IntoClickHouseParam for bool {
+    fn clickhouse_type(&self) -> &'static str {
+        "Bool"
+    }
+    fn clickhouse_value(&self) -> String {
+        if *self {
+            "true".to_string()
+        } else {
+            "false".to_string()
+        }
+    }
+}
+
+macro_rules! impl_ch_int_param {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl IntoClickHouseParam for $ty {
+                fn clickhouse_type(&self) -> &'static str {
+                    "Int64"
+                }
+                fn clickhouse_value(&self) -> String {
+                    self.to_string()
+                }
+            }
+        )*
+    };
+}
+
+impl_ch_int_param!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
+
+impl IntoClickHouseParam for f32 {
+    fn clickhouse_type(&self) -> &'static str {
+        "Float64"
+    }
+    fn clickhouse_value(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl IntoClickHouseParam for f64 {
+    fn clickhouse_type(&self) -> &'static str {
+        "Float64"
+    }
+    fn clickhouse_value(&self) -> String {
+        self.to_string()
+    }
+}
 
 #[derive(Clone)]
 pub struct ClickHouseQuery<'a> {
@@ -111,45 +202,46 @@ impl<'a> ClickHouseQuery<'a> {
         self
     }
 
-    fn push_cmp(mut self, col: &str, op: &str, val: impl ToString) -> Self {
+    fn push_cmp(mut self, col: &str, op: &str, val: impl IntoClickHouseParam) -> Self {
         if !is_valid_sql_ident(col) {
             self.invalid = true;
             return self;
         }
         let pname = format!("p{}", self.params.len());
-        self.wheres.push(format!("{col} {op} {{{pname}:String}}"));
-        self.params.push((pname, val.to_string()));
+        let ty = val.clickhouse_type();
+        self.wheres.push(format!("{col} {op} {{{pname}:{ty}}}"));
+        self.params.push((pname, val.clickhouse_value()));
         self
     }
 
-    pub fn where_eq(self, col: &str, val: impl ToString) -> Self {
+    pub fn where_eq(self, col: &str, val: impl IntoClickHouseParam) -> Self {
         self.push_cmp(col, "=", val)
     }
 
-    pub fn where_ne(self, col: &str, val: impl ToString) -> Self {
+    pub fn where_ne(self, col: &str, val: impl IntoClickHouseParam) -> Self {
         self.push_cmp(col, "!=", val)
     }
 
-    pub fn where_gt(self, col: &str, val: impl ToString) -> Self {
+    pub fn where_gt(self, col: &str, val: impl IntoClickHouseParam) -> Self {
         self.push_cmp(col, ">", val)
     }
 
-    pub fn where_gte(self, col: &str, val: impl ToString) -> Self {
+    pub fn where_gte(self, col: &str, val: impl IntoClickHouseParam) -> Self {
         self.push_cmp(col, ">=", val)
     }
 
-    pub fn where_lt(self, col: &str, val: impl ToString) -> Self {
+    pub fn where_lt(self, col: &str, val: impl IntoClickHouseParam) -> Self {
         self.push_cmp(col, "<", val)
     }
 
-    pub fn where_lte(self, col: &str, val: impl ToString) -> Self {
+    pub fn where_lte(self, col: &str, val: impl IntoClickHouseParam) -> Self {
         self.push_cmp(col, "<=", val)
     }
 
     pub fn where_in<I, S>(mut self, col: &str, values: I) -> Self
     where
         I: IntoIterator<Item = S>,
-        S: ToString,
+        S: IntoClickHouseParam,
     {
         if !is_valid_sql_ident(col) {
             self.invalid = true;
@@ -158,8 +250,9 @@ impl<'a> ClickHouseQuery<'a> {
         let mut placeholders = Vec::new();
         for v in values {
             let pname = format!("p{}", self.params.len());
-            placeholders.push(format!("{{{pname}:String}}"));
-            self.params.push((pname, v.to_string()));
+            let ty = v.clickhouse_type();
+            placeholders.push(format!("{{{pname}:{ty}}}"));
+            self.params.push((pname, v.clickhouse_value()));
         }
         if placeholders.is_empty() {
             self.wheres.push("1 = 0".to_string());
@@ -211,10 +304,7 @@ impl<'a> ClickHouseQuery<'a> {
 
     pub fn to_sql_and_params(&self) -> (String, Vec<(String, String)>) {
         if self.invalid {
-            return (
-                "SELECT 1 WHERE 1 = 0".to_string(),
-                Vec::new(),
-            );
+            return ("SELECT 1 WHERE 1 = 0".to_string(), Vec::new());
         }
         let cols = if self.select_cols.is_empty() {
             "*".to_string()
@@ -324,5 +414,20 @@ mod tests {
             .where_eq("id", "1")
             .to_sql_and_params();
         assert_eq!(bad_sql, "SELECT 1 WHERE 1 = 0");
+
+        let (typed_sql, typed_params) = client
+            .table("metrics")
+            .where_eq("tenant_id", 42i64)
+            .where_gt("score", 98.5f64)
+            .where_eq("active", true)
+            .where_in("code", [1i32, 2i32])
+            .to_sql_and_params();
+        assert_eq!(
+            typed_sql,
+            "SELECT * FROM metrics WHERE tenant_id = {p0:Int64} AND score > {p1:Float64} AND active = {p2:Bool} AND code IN ({p3:Int64}, {p4:Int64})"
+        );
+        assert_eq!(typed_params[0], ("p0".into(), "42".into()));
+        assert_eq!(typed_params[1], ("p1".into(), "98.5".into()));
+        assert_eq!(typed_params[2], ("p2".into(), "true".into()));
     }
 }

@@ -37,7 +37,10 @@ pub fn router() -> Router {
         .route("/forgot-password", post(forgot_password))
         .route("/reset-password", post(reset_password))
         .route("/introspect", post(introspect))
-        .route("/.well-known/oauth-authorization-server", get(oauth_metadata))
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(oauth_metadata),
+        )
         .route("/.well-known/openid-configuration", get(oauth_metadata))
         .route("/oauth-authorization-server", get(oauth_metadata))
         .route("/.well-known/jwks.json", get(jwks_handler))
@@ -80,15 +83,17 @@ pub async fn oauth_metadata(
 ) -> Json<OAuthMetadata> {
     let clean_base = if let Ok(app_url) = std::env::var("APP_URL") {
         let trimmed = app_url.trim().trim_end_matches('/');
-        if !trimmed.is_empty() && (trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        if !trimmed.is_empty()
+            && (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+        {
             trimmed.to_string()
         } else {
-            let server = syathir_core::ServerConfig::default();
+            let server = syathir_core::ServerConfig::from_env();
             format!("http://{}:{}", server.host, server.port)
         }
     } else if syathir_core::is_production_like() {
         // Never trust raw Host header in production to prevent OIDC metadata cache poisoning.
-        let server = syathir_core::ServerConfig::default();
+        let server = syathir_core::ServerConfig::from_env();
         format!("https://{}:{}", server.host, server.port)
     } else {
         let host = headers
@@ -105,7 +110,7 @@ pub async fn oauth_metadata(
         match host {
             Some(h) => format!("https://{h}"),
             None => {
-                let server = syathir_core::ServerConfig::default();
+                let server = syathir_core::ServerConfig::from_env();
                 format!("http://{}:{}", server.host, server.port)
             }
         }
@@ -141,7 +146,10 @@ pub async fn oauth_metadata(
         userinfo_endpoint: format!("{clean_base}{mount}/me"),
         response_types_supported: vec!["token".to_string()],
         grant_types_supported: vec!["password".to_string(), "bearer".to_string()],
-        token_endpoint_auth_methods_supported: vec!["bearer".to_string(), "client_secret_post".to_string()],
+        token_endpoint_auth_methods_supported: vec![
+            "bearer".to_string(),
+            "client_secret_post".to_string(),
+        ],
     })
 }
 
@@ -252,13 +260,16 @@ fn resolve_client_ip(
     (ip, known)
 }
 
-
 pub(crate) fn json_err(status: StatusCode, msg: impl Into<String>) -> Response {
     (status, Json(json!({ "error": msg.into() }))).into_response()
 }
 
 pub(crate) fn success_err(status: StatusCode, msg: impl Into<String>) -> Response {
-    (status, Json(json!({ "success": false, "error": msg.into() }))).into_response()
+    (
+        status,
+        Json(json!({ "success": false, "error": msg.into() })),
+    )
+        .into_response()
 }
 
 pub(crate) fn code_err(status: StatusCode, code: &str, msg: impl Into<String>) -> Response {

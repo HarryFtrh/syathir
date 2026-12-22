@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use crate::mail::{Mailer, MemoryMailer, Message};
+use std::sync::Arc;
 
 #[derive(Clone, Default)]
 pub struct MailFake {
@@ -48,7 +48,8 @@ impl MailFake {
     pub async fn assert_sent_reply_to(&self, expected_reply_to: &str) {
         let msgs = self.inner.all().await;
         assert!(
-            msgs.iter().any(|m| m.reply_to.as_deref() == Some(expected_reply_to)),
+            msgs.iter()
+                .any(|m| m.reply_to.as_deref() == Some(expected_reply_to)),
             "Expected email with reply-to `{}` but found: {:?}",
             expected_reply_to,
             msgs.iter().map(|m| &m.reply_to).collect::<Vec<_>>()

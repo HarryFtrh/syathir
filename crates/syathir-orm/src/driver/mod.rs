@@ -157,22 +157,34 @@ impl_value_from_boxed!(
 );
 
 impl From<u32> for Value {
-    fn from(v: u32) -> Self { Self::BigInt(Some(i64::from(v))) }
+    fn from(v: u32) -> Self {
+        Self::BigInt(Some(i64::from(v)))
+    }
 }
 impl From<u64> for Value {
-    fn from(v: u64) -> Self { Self::BigInt(Some(v as i64)) }
+    fn from(v: u64) -> Self {
+        Self::BigInt(Some(v as i64))
+    }
 }
 impl From<usize> for Value {
-    fn from(v: usize) -> Self { Self::BigInt(Some(v as i64)) }
+    fn from(v: usize) -> Self {
+        Self::BigInt(Some(v as i64))
+    }
 }
 impl From<&str> for Value {
-    fn from(v: &str) -> Self { Self::String(Some(Box::new(v.to_owned()))) }
+    fn from(v: &str) -> Self {
+        Self::String(Some(Box::new(v.to_owned())))
+    }
 }
 impl From<&String> for Value {
-    fn from(v: &String) -> Self { Self::String(Some(Box::new(v.clone()))) }
+    fn from(v: &String) -> Self {
+        Self::String(Some(Box::new(v.clone())))
+    }
 }
 impl From<Option<&str>> for Value {
-    fn from(v: Option<&str>) -> Self { Self::String(v.map(|s| Box::new(s.to_owned()))) }
+    fn from(v: Option<&str>) -> Self {
+        Self::String(v.map(|s| Box::new(s.to_owned())))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -251,7 +263,6 @@ impl fmt::Debug for QueryResult {
 }
 
 impl QueryResult {
-
     pub fn try_get<T: TryGetable>(&self, pre: &str, col: &str) -> std::result::Result<T, DbErr> {
         let name = if pre.is_empty() {
             col.to_string()
@@ -333,7 +344,6 @@ impl_try_get_direct!(Vec<u8>);
 impl_try_get_direct!(chrono::NaiveDate);
 impl_try_get_direct!(chrono::NaiveDateTime);
 
-
 mod connection;
 mod decode;
 #[cfg(test)]
@@ -341,4 +351,6 @@ mod tests;
 
 use decode::is_col_null_by_name;
 
-pub use connection::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
+pub use connection::{
+    ConnectionTrait, DatabaseConnection, DatabaseTransaction, MySqlNamedLockGuard, TransactionTrait,
+};

@@ -13,7 +13,10 @@ pub fn compute_etag(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     let hash = hasher.finalize();
-    let hex = hash[..16].iter().map(|b| format!("{:02x}", b)).collect::<String>();
+    let hex = hash[..16]
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect::<String>();
     format!("W/\"{hex}\"")
 }
 
@@ -29,15 +32,26 @@ pub fn matches_if_none_match(client_header: &str, etag: &str) -> bool {
         if clean == "*" {
             return true;
         }
-        let candidate_unquoted = clean
-            .strip_prefix("W/")
-            .unwrap_or(clean)
-            .trim_matches('"');
+        let candidate_unquoted = clean.strip_prefix("W/").unwrap_or(clean).trim_matches('"');
         if candidate_unquoted == etag_unquoted {
             return true;
         }
     }
     false
+}
+
+fn should_omit_from_304(name: &axum::http::HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "content-length"
+            | "content-type"
+            | "content-encoding"
+            | "content-range"
+            | "transfer-encoding"
+            | "trailer"
+            | "content-digest"
+            | "content-md5"
+    )
 }
 
 pub async fn etag_middleware(req: Request, next: Next) -> Response {
@@ -96,9 +110,7 @@ pub async fn etag_middleware(req: Request, next: Next) -> Response {
                 if total_len.saturating_add(chunk.len()) > max_etag_bytes {
                     buffered_chunks.push(chunk);
                     let prefix = futures_util::stream::iter(
-                        buffered_chunks
-                            .into_iter()
-                            .map(Ok::<Bytes, axum::Error>),
+                        buffered_chunks.into_iter().map(Ok::<Bytes, axum::Error>),
                     );
                     let combined = prefix.chain(stream);
                     return Response::from_parts(parts, Body::from_stream(combined));
@@ -112,9 +124,7 @@ pub async fn etag_middleware(req: Request, next: Next) -> Response {
                         .into_response();
                 }
                 let prefix = futures_util::stream::iter(
-                    buffered_chunks
-                        .into_iter()
-                        .map(Ok::<Bytes, axum::Error>),
+                    buffered_chunks.into_iter().map(Ok::<Bytes, axum::Error>),
                 );
                 let tail_err = futures_util::stream::once(async move { Err(e) });
                 let combined = prefix.chain(tail_err);
@@ -132,7 +142,16 @@ pub async fn etag_middleware(req: Request, next: Next) -> Response {
 
     if let Some(ref client_inm) = if_none_match {
         if matches_if_none_match(client_inm, &etag_str) {
-            let mut not_modified = StatusCode::NOT_MODIFIED.into_response();
+            let mut not_modified = Response::new(Body::empty());
+            *not_modified.status_mut() = StatusCode::NOT_MODIFIED;
+            for (name, value) in &parts.headers {
+                if should_omit_from_304(name) {
+                    continue;
+                }
+                not_modified
+                    .headers_mut()
+                    .append(name.clone(), value.clone());
+            }
             if let Ok(etag_val) = HeaderValue::from_str(&etag_str) {
                 not_modified.headers_mut().insert(ETAG, etag_val);
             }
@@ -178,7 +197,10 @@ mod tests {
 
         assert!(matches_if_none_match("*", etag));
 
-        assert!(matches_if_none_match("\"other\", W/\"abcdef123456\", \"another\"", etag));
+        assert!(matches_if_none_match(
+            "\"other\", W/\"abcdef123456\", \"another\"",
+            etag
+        ));
 
         assert!(!matches_if_none_match("\"nomatch\"", etag));
     }
@@ -200,7 +222,13 @@ mod tests {
 
         let res1 = app.clone().oneshot(req1).await.unwrap();
         assert_eq!(res1.status(), StatusCode::OK);
-        let etag = res1.headers().get(ETAG).unwrap().to_str().unwrap().to_string();
+        let etag = res1
+            .headers()
+            .get(ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
         assert!(etag.starts_with("W/\""));
 
         let req2 = axum::http::Request::builder()
@@ -212,5 +240,106 @@ mod tests {
         let res2 = app.oneshot(req2).await.unwrap();
         assert_eq!(res2.status(), StatusCode::NOT_MODIFIED);
         assert_eq!(res2.headers().get(ETAG).unwrap().to_str().unwrap(), &etag);
+    }
+
+    #[tokio::test]
+    async fn test_etag_304_preserves_metadata_cors_and_security_headers() {
+        async fn handler() -> Response {
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, "application/json")
+                .header(CONTENT_LENGTH, "15")
+                .header("content-encoding", "gzip")
+                .header("cache-control", "public, max-age=120")
+                .header("content-location", "/api/items/1")
+                .header("date", "Tue, 22 Dec 2026 12:00:00 GMT")
+                .header("expires", "Tue, 22 Dec 2026 12:02:00 GMT")
+                .header("vary", "Origin")
+                .header("vary", "Accept-Encoding")
+                .header("access-control-allow-origin", "https://app.example.com")
+                .header("access-control-expose-headers", "ETag")
+                .header("strict-transport-security", "max-age=31536000")
+                .header("x-content-type-options", "nosniff")
+                .header("content-security-policy", "default-src 'self'")
+                .body(Body::from("{\"hello\":\"ok!\"}"))
+                .unwrap()
+        }
+
+        let app = Router::new()
+            .route("/api/items/1", get(handler))
+            .layer(from_fn(etag_middleware));
+
+        let res1 = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/items/1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let etag = res1
+            .headers()
+            .get(ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+
+        let res2 = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/items/1")
+                    .header(IF_NONE_MATCH, &etag)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res2.status(), StatusCode::NOT_MODIFIED);
+        let headers = res2.headers();
+        assert_eq!(headers.get(ETAG).unwrap(), etag.as_str());
+        assert_eq!(headers.get("cache-control").unwrap(), "public, max-age=120");
+        assert_eq!(headers.get("content-location").unwrap(), "/api/items/1");
+        assert_eq!(
+            headers.get("date").unwrap(),
+            "Tue, 22 Dec 2026 12:00:00 GMT"
+        );
+        assert_eq!(
+            headers.get("expires").unwrap(),
+            "Tue, 22 Dec 2026 12:02:00 GMT"
+        );
+        let vary_values: Vec<&str> = headers
+            .get_all("vary")
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        assert_eq!(vary_values, vec!["Origin", "Accept-Encoding"]);
+        assert_eq!(
+            headers.get("access-control-allow-origin").unwrap(),
+            "https://app.example.com"
+        );
+        assert_eq!(
+            headers.get("access-control-expose-headers").unwrap(),
+            "ETag"
+        );
+        assert_eq!(
+            headers.get("strict-transport-security").unwrap(),
+            "max-age=31536000"
+        );
+        assert_eq!(headers.get("x-content-type-options").unwrap(), "nosniff");
+        assert_eq!(
+            headers.get("content-security-policy").unwrap(),
+            "default-src 'self'"
+        );
+        assert_ne!(
+            headers.get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()),
+            Some("15")
+        );
+        assert!(headers.get(CONTENT_TYPE).is_none());
+        assert!(headers.get("content-encoding").is_none());
+        let body = axum::body::to_bytes(res2.into_body(), 1024).await.unwrap();
+        assert!(body.is_empty());
     }
 }

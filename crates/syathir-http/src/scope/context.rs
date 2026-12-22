@@ -22,7 +22,6 @@ impl<M: ScopeMarker> Clone for ScopeContext<M> {
 }
 
 impl<M: ScopeMarker> ScopeContext<M> {
-
     pub fn new(id: impl Into<String>) -> Self {
         Self {
             id: id.into(),
@@ -63,11 +62,6 @@ where
         parts: &mut Parts,
         _state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
-
-        if let Some(ctx) = parts.extensions.get::<ScopeContext<M>>() {
-            return Ok(ctx.clone());
-        }
-
         if let Some(iso) = parts.extensions.get::<IsolationScopes>() {
             if let Some(val) = iso.get(M::SCOPE_NAME) {
                 let trimmed = val.trim();
@@ -75,6 +69,10 @@ where
                     return Ok(ScopeContext::new(trimmed));
                 }
             }
+        }
+
+        if let Some(ctx) = parts.extensions.get::<ScopeContext<M>>() {
+            return Ok(ctx.clone());
         }
 
         Err(ApiError::unauthorized_with(format!(
@@ -97,7 +95,6 @@ impl<M: ScopeMarker> Clone for OptionalScopeContext<M> {
 }
 
 impl<M: ScopeMarker> OptionalScopeContext<M> {
-
     pub fn id(&self) -> Option<&str> {
         self.0.as_deref()
     }
@@ -113,14 +110,6 @@ where
         parts: &mut Parts,
         _state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
-
-        if let Some(ctx) = parts.extensions.get::<ScopeContext<M>>() {
-            return Ok(OptionalScopeContext(
-                Some(ctx.id.clone()),
-                std::marker::PhantomData,
-            ));
-        }
-
         if let Some(iso) = parts.extensions.get::<IsolationScopes>() {
             if let Some(val) = iso.get(M::SCOPE_NAME) {
                 let trimmed = val.trim();
@@ -131,6 +120,13 @@ where
                     ));
                 }
             }
+        }
+
+        if let Some(ctx) = parts.extensions.get::<ScopeContext<M>>() {
+            return Ok(OptionalScopeContext(
+                Some(ctx.id.clone()),
+                std::marker::PhantomData,
+            ));
         }
 
         Ok(OptionalScopeContext(None, std::marker::PhantomData))
@@ -144,3 +140,30 @@ pub type OptionalTenantContext = OptionalScopeContext<TenantScope>;
 pub type LocationContext = ScopeContext<LocationScope>;
 
 pub type OptionalLocationContext = OptionalScopeContext<LocationScope>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::Request;
+
+    #[tokio::test]
+    async fn isolation_scopes_takes_precedence_over_stale_scope_context() {
+        let mut req = Request::builder().uri("/").body(()).unwrap();
+        req.extensions_mut()
+            .insert(ScopeContext::<TenantScope>::new("victim"));
+        let mut iso = IsolationScopes::default();
+        iso.push("tenant", "auth_tenant");
+        req.extensions_mut().insert(iso);
+        let (mut parts, _) = req.into_parts();
+
+        let extracted = ScopeContext::<TenantScope>::from_request_parts(&mut parts, &())
+            .await
+            .expect("should extract tenant scope");
+        assert_eq!(extracted.id(), "auth_tenant");
+
+        let opt = OptionalScopeContext::<TenantScope>::from_request_parts(&mut parts, &())
+            .await
+            .unwrap();
+        assert_eq!(opt.id(), Some("auth_tenant"));
+    }
+}

@@ -4,7 +4,6 @@ use std::fmt::Display;
 pub struct Locale(pub String);
 
 impl Locale {
-
     pub fn new(code: impl Into<String>) -> Self {
         Self(code.into())
     }
@@ -46,7 +45,9 @@ pub fn parse_accept_language(header: &str) -> Vec<String> {
         let base_lang = lang.split('-').next().unwrap_or(lang).to_lowercase();
         if !base_lang.is_empty()
             && base_lang.len() <= 16
-            && base_lang.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && base_lang
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
         {
             entries.push((base_lang, q));
         }

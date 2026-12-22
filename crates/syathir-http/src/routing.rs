@@ -76,7 +76,6 @@ fn normalize_prefix(raw: &str) -> String {
 }
 
 impl RouteGroup {
-
     pub fn new() -> Self {
         Self {
             prefix: String::new(),
@@ -141,7 +140,9 @@ impl RouteGroup {
 
     pub fn is_route_public(&self, method: &str, path: &str) -> bool {
         let m = method.to_ascii_lowercase();
-        self.public_routes.iter().any(|(pm, pp)| pm == &m && pp == path)
+        self.public_routes
+            .iter()
+            .any(|(pm, pp)| pm == &m && pp == path)
     }
 
     /// Attaches a typed request body JSON schema to the most recently registered route in this group.
@@ -224,7 +225,11 @@ impl RouteGroup {
         &self.entries
     }
 
-    pub fn to_openapi(&self, title: impl Into<String>, version: impl Into<String>) -> crate::openapi_ui::OpenApiBuilder {
+    pub fn to_openapi(
+        &self,
+        title: impl Into<String>,
+        version: impl Into<String>,
+    ) -> crate::openapi_ui::OpenApiBuilder {
         let mut builder = crate::openapi_ui::OpenApiBuilder::new(title, version).bearer_auth();
         for entry in &self.entries {
             let summary = entry
@@ -454,42 +459,47 @@ impl RouteGroup {
         <L::Service as Service<Request>>::Error: Into<std::convert::Infallible> + 'static,
         <L::Service as Service<Request>>::Future: Send + 'static,
     {
-        self.deferred_layers.push(Box::new(move |r: Router| r.layer(layer)));
+        self.deferred_layers
+            .push(Box::new(move |r: Router| r.layer(layer)));
         self
     }
 
     pub fn require_permission(mut self, permission: &'static str) -> Self {
         self.deferred_layers.push(Box::new(move |r: Router| {
-            r.layer(middleware::from_fn(move |req: Request, next: Next| async move {
-                let allowed = req
-                    .extensions()
-                    .get::<GrantedPermissions>()
-                    .is_some_and(|p| p.allows(permission));
-                if !allowed {
-                    return axum::response::IntoResponse::into_response(
-                        crate::response::ApiError::forbidden(),
-                    );
-                }
-                next.run(req).await
-            }))
+            r.layer(middleware::from_fn(
+                move |req: Request, next: Next| async move {
+                    let allowed = req
+                        .extensions()
+                        .get::<GrantedPermissions>()
+                        .is_some_and(|p| p.allows(permission));
+                    if !allowed {
+                        return axum::response::IntoResponse::into_response(
+                            crate::response::ApiError::forbidden(),
+                        );
+                    }
+                    next.run(req).await
+                },
+            ))
         }));
         self
     }
 
     pub fn require_any_permission(mut self, permissions: &'static [&'static str]) -> Self {
         self.deferred_layers.push(Box::new(move |r: Router| {
-            r.layer(middleware::from_fn(move |req: Request, next: Next| async move {
-                let allowed = req
-                    .extensions()
-                    .get::<GrantedPermissions>()
-                    .is_some_and(|p| permissions.iter().any(|req_p| p.allows(req_p)));
-                if !allowed {
-                    return axum::response::IntoResponse::into_response(
-                        crate::response::ApiError::forbidden(),
-                    );
-                }
-                next.run(req).await
-            }))
+            r.layer(middleware::from_fn(
+                move |req: Request, next: Next| async move {
+                    let allowed = req
+                        .extensions()
+                        .get::<GrantedPermissions>()
+                        .is_some_and(|p| permissions.iter().any(|req_p| p.allows(req_p)));
+                    if !allowed {
+                        return axum::response::IntoResponse::into_response(
+                            crate::response::ApiError::forbidden(),
+                        );
+                    }
+                    next.run(req).await
+                },
+            ))
         }));
         self
     }
@@ -563,14 +573,24 @@ mod tests {
 
         let resp1 = router
             .clone()
-            .oneshot(Request::builder().uri("/api/v1/ping").body(axum::body::Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/ping")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(resp1.status(), StatusCode::OK);
         assert!(resp1.headers().get("x-group-mw").is_none());
 
         let resp2 = router
-            .oneshot(Request::builder().uri("/api/v1/admin/check").body(axum::body::Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/admin/check")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(resp2.status(), StatusCode::OK);
@@ -580,12 +600,19 @@ mod tests {
     #[tokio::test]
     async fn route_group_require_permission_is_fail_closed() {
         let router = RouteGroup::prefix("/api/v1")
-            .group("/hris", |g| g.require_permission("hris:read").get("/payslip", ping))
+            .group("/hris", |g| {
+                g.require_permission("hris:read").get("/payslip", ping)
+            })
             .into_router();
 
         let unauth = router
             .clone()
-            .oneshot(Request::builder().uri("/api/v1/hris/payslip").body(axum::body::Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/hris/payslip")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(unauth.status(), StatusCode::FORBIDDEN);
@@ -608,15 +635,22 @@ mod tests {
             .group("/sales", |g| g.post("/invoices/{id}", ping));
         let spec = group.to_openapi("Sample API", "2.5.0").build();
         assert!(spec.pointer("/paths/~1api~1v1~1orders/get").is_some());
-        assert!(spec.pointer("/paths/~1api~1v1~1sales~1invoices~1{id}/post").is_some());
+        assert!(spec
+            .pointer("/paths/~1api~1v1~1sales~1invoices~1{id}/post")
+            .is_some());
     }
 
     #[test]
     fn route_group_propagates_nested_public_routes_to_openapi() {
-        let group = RouteGroup::prefix("/api/v1")
-            .group("/auth", |g| g.get_public("/status", ping).post("/logout", ping));
+        let group = RouteGroup::prefix("/api/v1").group("/auth", |g| {
+            g.get_public("/status", ping).post("/logout", ping)
+        });
         let spec = group.to_openapi("Sample API", "2.5.0").build();
-        assert!(spec.pointer("/paths/~1api~1v1~1auth~1status/get/security").is_none());
-        assert!(spec.pointer("/paths/~1api~1v1~1auth~1logout/post/security").is_some());
+        assert!(spec
+            .pointer("/paths/~1api~1v1~1auth~1status/get/security")
+            .is_none());
+        assert!(spec
+            .pointer("/paths/~1api~1v1~1auth~1logout/post/security")
+            .is_some());
     }
 }

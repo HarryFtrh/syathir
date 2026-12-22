@@ -10,8 +10,8 @@ use syathir::auth::{
     LoginThrottler, SESSION_COOKIE_NAME,
 };
 use syathir::http::csrf::csrf_middleware;
-use syathir::http::realtime::sse::{mpsc_sse_response, SseEvent};
 use syathir::http::middleware::{request_id_middleware, security_headers_middleware};
+use syathir::http::realtime::sse::{mpsc_sse_response, SseEvent};
 use syathir::orm::{Db, Migrator, Record, ScopedDb};
 use syathir::prelude::*;
 use syathir::queue::{DatabaseQueue, Job, JobRegistry, Worker};
@@ -73,13 +73,10 @@ async fn real_auth_cookie_session_csrf_and_middleware_integration() {
     let mut cfg = AppConfig::default();
     cfg.database.url = Some("sqlite::memory:".to_string());
 
-    let app = App::boot_with_options(
-        cfg,
-        syathir::BootOptions::default().without_auth_routes(),
-    )
-    .await
-    .unwrap()
-    .with_auth(auth)
+    let app = App::boot_with_options(cfg, syathir::BootOptions::default().without_auth_routes())
+        .await
+        .unwrap()
+        .with_auth(auth)
         .get("/csrf-seed", || async { ok(json!({ "ready": true })) })
         .post("/protected-write", |AuthUser(user): AuthUser| async move {
             created(json!({ "actor": user.email }))
@@ -247,7 +244,9 @@ async fn migration_scoped_transactions_worker_and_sse_integration() {
                                 )
                                 .await?;
                                 if dto.force_rollback {
-                                    return Err(SyathirError::Conflict("simulated tx abort".into()));
+                                    return Err(SyathirError::Conflict(
+                                        "simulated tx abort".into(),
+                                    ));
                                 }
                                 Ok(created)
                             })
@@ -307,12 +306,9 @@ async fn migration_scoped_transactions_worker_and_sse_integration() {
     let base = TestClient::new(router);
 
     // 1. Missing tenant scope fails closed with 403 Forbidden
-    base.post_json(
-        "/orders",
-        &json!({ "code": "ORD-000", "total": 100 }),
-    )
-    .await
-    .assert_forbidden();
+    base.post_json("/orders", &json!({ "code": "ORD-000", "total": 100 }))
+        .await
+        .assert_forbidden();
 
     let mut tenant1 = syathir::auth::User::new(1, "t1@erp.test", "T1");
     tenant1.scopes.insert("tenant".into(), "10".into());
@@ -330,28 +326,33 @@ async fn migration_scoped_transactions_worker_and_sse_integration() {
         )
         .await
         .assert_status(StatusCode::CONFLICT);
-    assert!(Order::all(&db.for_tenant("10").unwrap()).await.unwrap().is_empty());
+    assert!(Order::all(&db.for_tenant("10").unwrap())
+        .await
+        .unwrap()
+        .is_empty());
 
     // 3. Committed order + PathId rejection on id=0 + cross-tenant isolation
     let created_resp = client_t1
-        .post_json(
-            "/orders",
-            &json!({ "code": "ORD-001", "total": 2500 }),
-        )
+        .post_json("/orders", &json!({ "code": "ORD-001", "total": 2500 }))
         .await;
     created_resp.assert_created();
     let order_id = created_resp.json()["data"]["id"].as_i64().unwrap();
 
     client_t1.get("/orders/0").await.assert_unprocessable();
-    client_t2.get(&format!("/orders/{order_id}")).await.assert_not_found();
+    client_t2
+        .get(&format!("/orders/{order_id}"))
+        .await
+        .assert_not_found();
 
     // 4. Worker processes queued job and updates DB record inside W3C trace
     let sched_store = Arc::new(InMemoryScheduleStore::new());
-    let schedule = Schedule::new().with_store(sched_store.clone()).task(Task::every(
-        "drain_smoke",
-        Duration::from_secs(60),
-        syathir::schedule::job(|| async { Ok(()) }),
-    ));
+    let schedule = Schedule::new()
+        .with_store(sched_store.clone())
+        .task(Task::every(
+            "drain_smoke",
+            Duration::from_secs(60),
+            syathir::schedule::job(|| async { Ok(()) }),
+        ));
     schedule.run_all().await.unwrap();
     assert_eq!(sched_store.list_runs(None, 5).await.unwrap().len(), 1);
 
@@ -387,7 +388,10 @@ async fn migration_scoped_transactions_worker_and_sse_integration() {
 
 #[tokio::test]
 async fn phase_a_auto_rbac_sessions_profiler_openapi_ready_and_drain() {
-    use syathir::auth::{DatabaseRbacStore, DatabaseSessionRegistryStore, PermissionSpec, RequirePermission, SessionRegistry};
+    use syathir::auth::{
+        DatabaseRbacStore, DatabaseSessionRegistryStore, PermissionSpec, RequirePermission,
+        SessionRegistry,
+    };
     use syathir::orm::QueryProfiler;
 
     struct InvoicesApprove;
@@ -419,7 +423,12 @@ async fn phase_a_auto_rbac_sessions_profiler_openapi_ready_and_drain() {
     )
     .await
     .unwrap();
-    let fin_user = users_prov.find_by_email("fin@syathir.test").await.unwrap().unwrap().user;
+    let fin_user = users_prov
+        .find_by_email("fin@syathir.test")
+        .await
+        .unwrap()
+        .unwrap()
+        .user;
     rbac.give_permission_to_user(fin_user.id, "invoices:approve", "", "")
         .await
         .unwrap();
@@ -489,15 +498,11 @@ async fn phase_a_auto_rbac_sessions_profiler_openapi_ready_and_drain() {
 
     // 4. QueryProfiler automatically recorded SQL queries with trace_id correlation
     let report = profiler.report();
-    assert!(report.total_queries > 0, "expected SQL profiler to record queries");
     assert!(
-        report
-            .slow_queries
-            .iter()
-            .chain(std::iter::empty())
-            .count()
-            <= report.total_queries
+        report.total_queries > 0,
+        "expected SQL profiler to record queries"
     );
+    assert!(report.slow_queries.iter().chain(std::iter::empty()).count() <= report.total_queries);
 
     // 5. Revoking device session immediately invalidates token
     let sid = sessions[0].session_id.clone();

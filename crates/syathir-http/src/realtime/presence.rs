@@ -27,17 +27,35 @@ impl PresenceDiff {
     }
 }
 
-const MAX_PRESENCE_CHANNELS: usize = 10_000;
+const DEFAULT_MAX_PRESENCE_CHANNELS: usize = 10_000;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct PresenceTracker {
-
     channels: Arc<RwLock<HashMap<String, HashMap<String, PresenceMember>>>>,
+    max_channels: usize,
+}
+
+impl Default for PresenceTracker {
+    fn default() -> Self {
+        let max_channels =
+            syathir_core::env_parse("PRESENCE_MAX_CHANNELS", DEFAULT_MAX_PRESENCE_CHANNELS)
+                .unwrap_or(DEFAULT_MAX_PRESENCE_CHANNELS)
+                .max(16);
+        Self {
+            channels: Arc::new(RwLock::new(HashMap::new())),
+            max_channels,
+        }
+    }
 }
 
 impl PresenceTracker {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_max_channels(mut self, max_channels: usize) -> Self {
+        self.max_channels = max_channels.max(16);
+        self
     }
 
     pub fn join(
@@ -49,9 +67,9 @@ impl PresenceTracker {
         let channel = channel.into();
         let user_id = user_id.into();
         let mut guard = self.channels.write().unwrap_or_else(|e| e.into_inner());
-        if !guard.contains_key(&channel) && guard.len() >= MAX_PRESENCE_CHANNELS {
+        if !guard.contains_key(&channel) && guard.len() >= self.max_channels {
             guard.retain(|_, room| !room.is_empty());
-            if guard.len() >= MAX_PRESENCE_CHANNELS {
+            if guard.len() >= self.max_channels {
                 return PresenceDiff {
                     channel,
                     joins: Vec::new(),
@@ -179,7 +197,11 @@ mod tests {
         assert_eq!(tracker.count("invoice:102"), 1);
         assert!(tracker.is_online("invoice:102", "user-1"));
 
-        let d2 = tracker.join("invoice:102", "user-1", json!({ "name": "Budi", "editing": true }));
+        let d2 = tracker.join(
+            "invoice:102",
+            "user-1",
+            json!({ "name": "Budi", "editing": true }),
+        );
         assert!(d2.is_empty());
         assert_eq!(tracker.list("invoice:102")[0].connections, 2);
 

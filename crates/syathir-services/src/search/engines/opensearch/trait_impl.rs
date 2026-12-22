@@ -68,7 +68,12 @@ impl SearchEngine for OpenSearchEngine {
             )
             .await?;
         if status.as_u16() == 404 {
-            return Ok(RawSearchResult::new(Vec::new(), 0, query.page, query.per_page));
+            return Ok(RawSearchResult::new(
+                Vec::new(),
+                0,
+                query.page,
+                query.per_page,
+            ));
         }
         if !status.is_success() {
             return Err(SyathirError::Internal(format!(
@@ -109,7 +114,12 @@ impl SearchEngine for OpenSearchEngine {
                 docs.push(SearchDocument { id, fields, scopes });
             }
         }
-        Ok(RawSearchResult::new(docs, total, query.page, query.per_page))
+        Ok(RawSearchResult::new(
+            docs,
+            total,
+            query.page,
+            query.per_page,
+        ))
     }
 
     async fn index_documents(&self, index: &str, docs: &[SearchDocument]) -> Result<()> {
@@ -189,8 +199,9 @@ impl SearchEngine for OpenSearchEngine {
                 }
             }
         });
-        let encoded = serde_json::to_vec(&payload)
-            .map_err(|e| SyathirError::Validation(format!("OpenSearch delete_scoped encode: {e}")))?;
+        let encoded = serde_json::to_vec(&payload).map_err(|e| {
+            SyathirError::Validation(format!("OpenSearch delete_scoped encode: {e}"))
+        })?;
         let (status, text) = self
             .send_with_retry(
                 reqwest::Method::POST,
@@ -234,4 +245,3 @@ impl SearchEngine for OpenSearchEngine {
         }
     }
 }
-

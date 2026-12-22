@@ -51,7 +51,6 @@ pub struct InertiaResponse {
 }
 
 impl InertiaResponse {
-
     pub fn version_mismatch(url: &str, version: &str) -> Self {
         Self {
             page: InertiaPage::new("", serde_json::Value::Null, url, version),
@@ -78,24 +77,51 @@ impl InertiaResponse {
 
     pub fn build_ssr_html(&self, head: &[String], body: &str) -> String {
         let head_content = head.join("\n    ");
-        let mut html = self.root_template.clone();
-
-        if html.contains("@vite") {
-            let vite_tags = crate::inertia::config::resolve_vite_assets();
-            html = html.replace("@vite", &vite_tags);
-        }
-
-        if html.contains("@inertiaHead") {
-            html = html.replace("@inertiaHead", &head_content);
-        } else if let Some(pos) = html.find("</head>") {
-            html.insert_str(pos, &format!("    {}\n", head_content));
-        }
-
-        if html.contains("@inertia") {
-            html.replace("@inertia", body)
+        let has_vite = self.root_template.contains("@vite");
+        let vite_tags = if has_vite {
+            crate::inertia::config::resolve_vite_assets()
         } else {
-            format!("{}\n{}", html, body)
+            String::new()
+        };
+
+        let mut out = String::with_capacity(
+            self.root_template.len() + head_content.len() + body.len() + vite_tags.len(),
+        );
+        let mut rest = self.root_template.as_str();
+        let mut head_inserted = false;
+        let mut body_inserted = false;
+
+        while let Some(pos) = rest.find('@') {
+            out.push_str(&rest[..pos]);
+            let after = &rest[pos..];
+            if let Some(rem) = after.strip_prefix("@inertiaHead") {
+                out.push_str(&head_content);
+                head_inserted = true;
+                rest = rem;
+            } else if let Some(rem) = after.strip_prefix("@inertia") {
+                out.push_str(body);
+                body_inserted = true;
+                rest = rem;
+            } else if let Some(rem) = after.strip_prefix("@vite") {
+                out.push_str(&vite_tags);
+                rest = rem;
+            } else {
+                out.push('@');
+                rest = &after[1..];
+            }
         }
+        out.push_str(rest);
+
+        if !head_inserted {
+            if let Some(pos) = out.find("</head>") {
+                out.insert_str(pos, &format!("    {}\n", head_content));
+            }
+        }
+        if !body_inserted {
+            out.push('\n');
+            out.push_str(body);
+        }
+        out
     }
 
     pub fn with_clear_history(mut self, clear: bool) -> Self {
@@ -118,7 +144,8 @@ impl InertiaResponse {
                 if !self.partial_data.is_empty() && !self.partial_data.iter().any(|d| d == prop) {
                     map.remove(prop);
                 }
-                if !self.partial_except.is_empty() && self.partial_except.iter().any(|e| e == prop) {
+                if !self.partial_except.is_empty() && self.partial_except.iter().any(|e| e == prop)
+                {
                     map.remove(prop);
                 }
             }
@@ -142,7 +169,6 @@ impl InertiaResponse {
 }
 
 impl Inertia {
-
     pub fn render<T: Serialize>(
         &self,
         component: &str,
@@ -168,7 +194,6 @@ impl Inertia {
             && (!self.partial_data.is_empty() || !self.partial_except.is_empty());
         if is_partial {
             if let serde_json::Value::Object(ref mut map) = props_val {
-
                 if !self.partial_data.is_empty() {
                     map.retain(|k, _| self.partial_data.iter().any(|d| d == k));
                 }
@@ -251,7 +276,8 @@ impl Inertia {
                             } else {
                                 match serde_json::from_slice::<SsrResponse>(&buf) {
                                     Ok(ssr_data) => {
-                                        let html = res.build_ssr_html(&ssr_data.head, &ssr_data.body);
+                                        let html =
+                                            res.build_ssr_html(&ssr_data.head, &ssr_data.body);
                                         res = res.with_ssr_rendered(html);
                                     }
                                     Err(err) => {
@@ -272,7 +298,9 @@ impl Inertia {
                     Err(err) => {
                         tracing::warn!(
                             "Inertia SSR server request failed for component '{}' at '{}': {}",
-                            component, self.config.ssr_url, err
+                            component,
+                            self.config.ssr_url,
+                            err
                         );
                     }
                 }
@@ -284,7 +312,6 @@ impl Inertia {
 
 impl IntoResponse for InertiaResponse {
     fn into_response(self) -> Response {
-
         if self.is_version_mismatch {
             let mut res = Response::builder()
                 .status(StatusCode::CONFLICT)
@@ -329,7 +356,6 @@ impl IntoResponse for InertiaResponse {
             }
             res
         } else {
-
             if let Some(rendered) = self.ssr_rendered {
                 let mut res = Html(rendered).into_response();
                 res.headers_mut()

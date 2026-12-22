@@ -47,7 +47,6 @@ pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }
 
-    let custom_tokio = tokio_path_str.is_some();
     let tokio_crate: Path = match tokio_path_str {
         Some(ref s) => match syn::parse_str::<Path>(s) {
             Ok(p) => p,
@@ -57,21 +56,17 @@ pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
     };
     let tokio_crate_lit = quote!(#tokio_crate).to_string().replace(' ', "");
 
-    let tokio_attr = match (custom_tokio, flavor, worker_threads) {
-        (true, Some(f), Some(w)) => quote!(#[#tokio_crate::main(flavor = #f, worker_threads = #w)]),
-        (true, Some(f), None) => quote!(#[#tokio_crate::main(flavor = #f)]),
-        (true, None, Some(w)) => quote!(#[#tokio_crate::main(worker_threads = #w)]),
-        (true, None, None) => quote!(#[#tokio_crate::main]),
-        (false, Some(f), Some(w)) => {
+    let tokio_attr = match (flavor, worker_threads) {
+        (Some(f), Some(w)) => {
             quote!(#[#tokio_crate::main(crate = #tokio_crate_lit, flavor = #f, worker_threads = #w)])
         }
-        (false, Some(f), None) => {
+        (Some(f), None) => {
             quote!(#[#tokio_crate::main(crate = #tokio_crate_lit, flavor = #f)])
         }
-        (false, None, Some(w)) => {
+        (None, Some(w)) => {
             quote!(#[#tokio_crate::main(crate = #tokio_crate_lit, worker_threads = #w)])
         }
-        (false, None, None) => quote!(#[#tokio_crate::main(crate = #tokio_crate_lit)]),
+        (None, None) => quote!(#[#tokio_crate::main(crate = #tokio_crate_lit)]),
     };
 
     let expanded = quote! {
@@ -430,7 +425,12 @@ fn pascal_to_snake(s: &str) -> String {
 }
 
 fn pluralize_snake(s: &str) -> String {
-    if s.ends_with('s') || s.ends_with('x') || s.ends_with('z') || s.ends_with("ch") || s.ends_with("sh") {
+    if s.ends_with('s')
+        || s.ends_with('x')
+        || s.ends_with('z')
+        || s.ends_with("ch")
+        || s.ends_with("sh")
+    {
         format!("{s}es")
     } else if s.ends_with('y')
         && !s.ends_with("ay")
@@ -502,73 +502,232 @@ pub fn derive_openapi_schema(item: TokenStream) -> TokenStream {
     }
 }
 
-fn rust_type_to_json_schema(ty: &Type) -> (bool, TokenStream2) {
+fn rust_type_to_json_schema(ty: &Type, serde_json_crate: &Path) -> (bool, TokenStream2) {
     if let Type::Path(tp) = ty {
         if let Some(seg) = tp.path.segments.last() {
             let ident = seg.ident.to_string();
             if ident == "Option" {
                 if let syn::PathArguments::AngleBracketed(args) = &seg.arguments {
                     if let Some(syn::GenericArgument::Type(inner)) = args.args.first() {
-                        let (_, inner_schema) = rust_type_to_json_schema(inner);
+                        let (_, inner_schema) = rust_type_to_json_schema(inner, serde_json_crate);
                         return (
                             true,
                             quote!({
                                 let mut __s = #inner_schema;
-                                if let Some(__obj) = __s.as_object_mut() {
-                                    __obj.insert("nullable".to_string(), ::syathir::__private::serde_json::Value::Bool(true));
+                                let __needs_any_of = if let ::core::option::Option::Some(__obj) = __s.as_object_mut() {
+                                    if let ::core::option::Option::Some(#serde_json_crate::Value::String(__t)) =
+                                        __obj.get("type").cloned()
+                                    {
+                                        __obj.insert(
+                                            "type".to_string(),
+                                            #serde_json_crate::json!([__t, "null"]),
+                                        );
+                                        false
+                                    } else {
+                                        true
+                                    }
+                                } else {
+                                    false
+                                };
+                                if __needs_any_of {
+                                    #serde_json_crate::json!({
+                                        "anyOf": [__s, { "type": "null" }]
+                                    })
+                                } else {
+                                    __s
                                 }
-                                __s
                             }),
                         );
                     }
                 }
-                return (true, quote!(::syathir::__private::serde_json::json!({ "type": "string", "nullable": true })));
+                return (
+                    true,
+                    quote!(#serde_json_crate::json!({ "type": ["string", "null"] })),
+                );
             }
             if ident == "Vec" {
                 if let syn::PathArguments::AngleBracketed(args) = &seg.arguments {
                     if let Some(syn::GenericArgument::Type(inner)) = args.args.first() {
-                        let (_, item_schema) = rust_type_to_json_schema(inner);
+                        let (_, item_schema) = rust_type_to_json_schema(inner, serde_json_crate);
                         return (
                             false,
-                            quote!(::syathir::__private::serde_json::json!({ "type": "array", "items": #item_schema })),
+                            quote!(
+                                #serde_json_crate::json!({ "type": "array", "items": #item_schema })
+                            ),
                         );
                     }
                 }
-                return (false, quote!(::syathir::__private::serde_json::json!({ "type": "array" })));
+                return (false, quote!(#serde_json_crate::json!({ "type": "array" })));
             }
             let schema = match ident.as_str() {
                 "String" | "str" | "Decimal" => {
-                    quote!(::syathir::__private::serde_json::json!({ "type": "string" }))
+                    quote!(#serde_json_crate::json!({ "type": "string" }))
                 }
                 "Uuid" => {
-                    quote!(::syathir::__private::serde_json::json!({ "type": "string", "format": "uuid" }))
+                    quote!(
+                        #serde_json_crate::json!({ "type": "string", "format": "uuid" })
+                    )
                 }
                 "DateTime" | "NaiveDateTime" => {
-                    quote!(::syathir::__private::serde_json::json!({ "type": "string", "format": "date-time" }))
+                    quote!(
+                        #serde_json_crate::json!({ "type": "string", "format": "date-time" })
+                    )
                 }
                 "NaiveDate" => {
-                    quote!(::syathir::__private::serde_json::json!({ "type": "string", "format": "date" }))
+                    quote!(
+                        #serde_json_crate::json!({ "type": "string", "format": "date" })
+                    )
                 }
                 "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" => {
-                    quote!(::syathir::__private::serde_json::json!({ "type": "integer" }))
+                    quote!(#serde_json_crate::json!({ "type": "integer" }))
                 }
                 "f32" | "f64" => {
-                    quote!(::syathir::__private::serde_json::json!({ "type": "number" }))
+                    quote!(#serde_json_crate::json!({ "type": "number" }))
                 }
                 "bool" => {
-                    quote!(::syathir::__private::serde_json::json!({ "type": "boolean" }))
+                    quote!(#serde_json_crate::json!({ "type": "boolean" }))
                 }
-                _ => quote!(::syathir::__private::serde_json::json!({ "type": "object" })),
+                _ => quote!(#serde_json_crate::json!({ "type": "object" })),
             };
             return (false, schema);
         }
     }
-    (false, quote!(::syathir::__private::serde_json::json!({ "type": "object" })))
+    (
+        false,
+        quote!(#serde_json_crate::json!({ "type": "object" })),
+    )
+}
+
+fn parse_serde_field_attrs(attrs: &[Attribute]) -> (bool, Option<String>) {
+    let mut skip = false;
+    let mut rename: Option<String> = None;
+
+    for attr in attrs {
+        if !attr.path().is_ident("serde") {
+            continue;
+        }
+        let _ = attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("skip") {
+                skip = true;
+            } else if meta.path.is_ident("rename") {
+                if meta.input.peek(syn::Token![=]) {
+                    if let Ok(lit) = meta.value().and_then(|v| v.parse::<LitStr>()) {
+                        rename = Some(lit.value());
+                    }
+                } else if meta.input.peek(syn::token::Paren) {
+                    let _ = meta.parse_nested_meta(|nested| {
+                        if nested.path.is_ident("serialize") {
+                            if let Ok(lit) = nested.value().and_then(|v| v.parse::<LitStr>()) {
+                                rename = Some(lit.value());
+                            }
+                        } else if nested.input.peek(syn::Token![=]) {
+                            let _ = nested.value().and_then(|v| v.parse::<syn::Expr>());
+                        }
+                        Ok(())
+                    });
+                }
+            } else if meta.input.peek(syn::Token![=]) {
+                let _ = meta.value().and_then(|v| v.parse::<syn::Expr>());
+            } else if meta.input.peek(syn::token::Paren) {
+                let _content;
+                syn::parenthesized!(_content in meta.input);
+            }
+            Ok(())
+        });
+    }
+
+    (skip, rename)
+}
+
+fn parse_serde_rename_all(attrs: &[Attribute]) -> Option<String> {
+    let mut rename_all: Option<String> = None;
+
+    for attr in attrs {
+        if !attr.path().is_ident("serde") {
+            continue;
+        }
+        let _ = attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("rename_all") {
+                if meta.input.peek(syn::Token![=]) {
+                    if let Ok(lit) = meta.value().and_then(|v| v.parse::<LitStr>()) {
+                        rename_all = Some(lit.value());
+                    }
+                } else if meta.input.peek(syn::token::Paren) {
+                    let _ = meta.parse_nested_meta(|nested| {
+                        if nested.path.is_ident("serialize") {
+                            if let Ok(lit) = nested.value().and_then(|v| v.parse::<LitStr>()) {
+                                rename_all = Some(lit.value());
+                            }
+                        } else if nested.input.peek(syn::Token![=]) {
+                            let _ = nested.value().and_then(|v| v.parse::<syn::Expr>());
+                        }
+                        Ok(())
+                    });
+                }
+            } else if meta.input.peek(syn::Token![=]) {
+                let _ = meta.value().and_then(|v| v.parse::<syn::Expr>());
+            } else if meta.input.peek(syn::token::Paren) {
+                let _content;
+                syn::parenthesized!(_content in meta.input);
+            }
+            Ok(())
+        });
+    }
+
+    rename_all
+}
+
+fn apply_serde_rename_all(name: &str, rule: &str) -> String {
+    match rule {
+        "lowercase" => name.to_ascii_lowercase(),
+        "UPPERCASE" => name.to_ascii_uppercase(),
+        "snake_case" => name.to_string(),
+        "SCREAMING_SNAKE_CASE" => name.to_ascii_uppercase(),
+        "kebab-case" => name.replace('_', "-"),
+        "SCREAMING-KEBAB-CASE" => name.replace('_', "-").to_ascii_uppercase(),
+        "PascalCase" => {
+            let mut out = String::with_capacity(name.len());
+            for part in name.split('_').filter(|p| !p.is_empty()) {
+                let mut chars = part.chars();
+                if let Some(first) = chars.next() {
+                    out.push(first.to_ascii_uppercase());
+                    out.push_str(&chars.as_str().to_ascii_lowercase());
+                }
+            }
+            if out.is_empty() {
+                name.to_string()
+            } else {
+                out
+            }
+        }
+        "camelCase" => {
+            let mut out = String::with_capacity(name.len());
+            for (idx, part) in name.split('_').filter(|p| !p.is_empty()).enumerate() {
+                if idx == 0 {
+                    out.push_str(&part.to_ascii_lowercase());
+                } else {
+                    let mut chars = part.chars();
+                    if let Some(first) = chars.next() {
+                        out.push(first.to_ascii_uppercase());
+                        out.push_str(&chars.as_str().to_ascii_lowercase());
+                    }
+                }
+            }
+            if out.is_empty() {
+                name.to_string()
+            } else {
+                out
+            }
+        }
+        _ => name.to_string(),
+    }
 }
 
 pub(crate) fn expand_openapi_schema(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let mut http_crate: Path = syn::parse_quote!(::syathir::http);
+    let mut custom_crate_path = false;
     let mut name_override: Option<String> = None;
+    let container_rename_all = parse_serde_rename_all(&input.attrs);
 
     for attr in &input.attrs {
         if attr.path().is_ident("openapi") {
@@ -576,16 +735,25 @@ pub(crate) fn expand_openapi_schema(input: &DeriveInput) -> syn::Result<TokenStr
                 if meta.path.is_ident("crate_path") {
                     let s: LitStr = meta.value()?.parse()?;
                     http_crate = syn::parse_str::<Path>(&s.value())?;
+                    custom_crate_path = true;
                     Ok(())
                 } else if meta.path.is_ident("name") {
                     name_override = Some(meta.value()?.parse::<LitStr>()?.value());
                     Ok(())
                 } else {
-                    Err(meta.error("unsupported #[openapi(...)] attribute; expected `crate_path` or `name`"))
+                    Err(meta.error(
+                        "unsupported #[openapi(...)] attribute; expected `crate_path` or `name`",
+                    ))
                 }
             })?;
         }
     }
+
+    let serde_json_crate: Path = if custom_crate_path {
+        syn::parse_quote!(::serde_json)
+    } else {
+        syn::parse_quote!(::syathir::__private::serde_json)
+    };
 
     let Data::Struct(data_struct) = &input.data else {
         return Err(syn::Error::new_spanned(
@@ -609,8 +777,19 @@ pub(crate) fn expand_openapi_schema(input: &DeriveInput) -> syn::Result<TokenStr
         let Some(ident) = &field.ident else {
             continue;
         };
-        let fname = ident.to_string();
-        let (is_optional, schema_expr) = rust_type_to_json_schema(&field.ty);
+        let (serde_skip, serde_rename) = parse_serde_field_attrs(&field.attrs);
+        if serde_skip {
+            continue;
+        }
+        let fname = serde_rename.unwrap_or_else(|| {
+            let raw = ident.to_string();
+            let clean = raw.strip_prefix("r#").unwrap_or(&raw);
+            match container_rename_all.as_deref() {
+                Some(rule) => apply_serde_rename_all(clean, rule),
+                None => clean.to_string(),
+            }
+        });
+        let (is_optional, schema_expr) = rust_type_to_json_schema(&field.ty, &serde_json_crate);
         prop_inserts.push(quote! {
             props.insert(#fname.to_string(), #schema_expr);
         });
@@ -626,12 +805,12 @@ pub(crate) fn expand_openapi_schema(input: &DeriveInput) -> syn::Result<TokenStr
                 #schema_name
             }
 
-            fn json_schema() -> ::syathir::__private::serde_json::Value {
-                let mut props = ::syathir::__private::serde_json::Map::new();
+            fn json_schema() -> #serde_json_crate::Value {
+                let mut props = #serde_json_crate::Map::new();
                 #(#prop_inserts)*
-                ::syathir::__private::serde_json::json!({
+                #serde_json_crate::json!({
                     "type": "object",
-                    "properties": ::syathir::__private::serde_json::Value::Object(props),
+                    "properties": #serde_json_crate::Value::Object(props),
                     "required": [#(#req_names),*]
                 })
             }
@@ -655,8 +834,9 @@ pub fn controller(attr: TokenStream, item: TokenStream) -> TokenStream {
                     prefix = Some(s.value());
                 } else if meta.path.is_ident("crate_path") {
                     let s: LitStr = meta.value()?.parse()?;
-                    let path: syn::Path = syn::parse_str(&s.value())
-                        .map_err(|e| syn::Error::new(s.span(), format!("invalid crate_path: {e}")))?;
+                    let path: syn::Path = syn::parse_str(&s.value()).map_err(|e| {
+                        syn::Error::new(s.span(), format!("invalid crate_path: {e}"))
+                    })?;
                     crate_path = quote!(#path);
                 } else {
                     return Err(meta.error("expected prefix = \"...\" or crate_path = \"...\""));
@@ -790,5 +970,130 @@ mod tests {
         assert!(schema_ts.contains("CreateOrderDto"));
         assert!(schema_ts.contains("\"integer\""));
         assert!(schema_ts.contains("\"array\""));
+
+        let serde_dto: DeriveInput = syn::parse_str(
+            r#"
+            #[openapi(crate_path = "syathir_http")]
+            struct SerdeDto {
+                #[serde(rename = "userId")]
+                user_id: i64,
+                #[serde(skip)]
+                internal_secret: String,
+                r#type: String,
+            }
+            "#,
+        )
+        .unwrap();
+        let serde_ts = expand_openapi_schema(&serde_dto).unwrap().to_string();
+        assert!(serde_ts.contains("\"userId\""));
+        assert!(serde_ts.contains("\"type\""));
+        assert!(!serde_ts.contains("r#type"));
+        assert!(!serde_ts.contains("internal_secret"));
+        assert!(serde_ts.contains("syathir_http :: OpenApiSchema"));
+        assert!(serde_ts.contains(":: serde_json :: Value"));
+        assert!(!serde_ts.contains(":: syathir :: __private :: serde_json"));
+
+        let bad_col: DeriveInput = syn::parse_str(
+            r#"
+            struct BadColRecord {
+                #[pk]
+                id: i64,
+                #[col("amount; DROP TABLE users; --")]
+                #[cast("TEXT")]
+                amount: String,
+            }
+            "#,
+        )
+        .unwrap();
+        assert!(record::expand_record(&bad_col).is_err());
+    }
+
+    #[test]
+    fn openapi_schema_respects_serde_rename_all_and_field_override() {
+        let camel_dto: DeriveInput = syn::parse_str(
+            r#"
+            #[serde(rename_all = "camelCase")]
+            struct CamelDto {
+                user_id: i64,
+                first_name: String,
+                #[serde(rename = "customKey")]
+                override_me: bool,
+                r#type: String,
+            }
+            "#,
+        )
+        .unwrap();
+        let camel_ts = expand_openapi_schema(&camel_dto).unwrap().to_string();
+        assert!(camel_ts.contains("\"userId\""));
+        assert!(camel_ts.contains("\"firstName\""));
+        assert!(camel_ts.contains("\"customKey\""));
+        assert!(camel_ts.contains("\"type\""));
+        assert!(!camel_ts.contains("\"user_id\""));
+        assert!(!camel_ts.contains("\"override_me\""));
+
+        assert_eq!(apply_serde_rename_all("user_id", "camelCase"), "userId");
+        assert_eq!(apply_serde_rename_all("user_id", "PascalCase"), "UserId");
+        assert_eq!(apply_serde_rename_all("user_id", "kebab-case"), "user-id");
+        assert_eq!(
+            apply_serde_rename_all("user_id", "SCREAMING_SNAKE_CASE"),
+            "USER_ID"
+        );
+        assert_eq!(apply_serde_rename_all("user_id", "snake_case"), "user_id");
+        assert_eq!(apply_serde_rename_all("User_Id", "lowercase"), "user_id");
+        assert_eq!(apply_serde_rename_all("user_id", "UPPERCASE"), "USER_ID");
+    }
+
+    #[test]
+    fn record_cast_validation_enforces_strict_sql_type_tokens() {
+        for good in [
+            "TEXT",
+            "VARCHAR(255)",
+            "NUMERIC(12,2)",
+            "TEXT[]",
+            "NUMERIC(10,2)[]",
+        ] {
+            let src = format!(
+                r#"
+                struct GoodCast {{
+                    #[pk]
+                    id: i64,
+                    #[cast("{good}")]
+                    val: String,
+                }}
+                "#
+            );
+            let input: DeriveInput = syn::parse_str(&src).unwrap();
+            assert!(
+                record::expand_record(&input).is_ok(),
+                "expected valid cast {good:?}"
+            );
+        }
+
+        for bad in [
+            "",
+            "TEXT; DROP TABLE users",
+            "DOUBLE PRECISION",
+            "NUMERIC(12, 2)",
+            "NUMERIC()",
+            "TEXT--comment",
+            "123INT",
+            "TEXT[0]",
+        ] {
+            let src = format!(
+                r#"
+                struct BadCast {{
+                    #[pk]
+                    id: i64,
+                    #[cast("{bad}")]
+                    val: String,
+                }}
+                "#
+            );
+            let input: DeriveInput = syn::parse_str(&src).unwrap();
+            assert!(
+                record::expand_record(&input).is_err(),
+                "expected invalid cast {bad:?} to be rejected"
+            );
+        }
     }
 }

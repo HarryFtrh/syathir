@@ -15,14 +15,13 @@ fn now_millis() -> u64 {
 
 #[derive(Clone)]
 pub struct RedisLimiter {
-    conn: crate::redis_conn::SharedRedisConn,
+    conn: syathir_redis::SharedRedisConn,
     prefix: String,
 }
 
 pub const DEFAULT_REDIS_LIMITER_PREFIX: &str = "syathir:ratelimit:";
 
 impl RedisLimiter {
-
     pub fn connect(redis_url: &str) -> Result<Self> {
         Self::new(redis_url)
     }
@@ -32,7 +31,7 @@ impl RedisLimiter {
             .map_err(|e| SyathirError::Internal(format!("Redis limiter connection error: {e}")))?;
         let prefix = syathir_core::env_or("RATE_LIMIT_REDIS_PREFIX", DEFAULT_REDIS_LIMITER_PREFIX);
         Ok(Self {
-            conn: crate::redis_conn::SharedRedisConn::new(client),
+            conn: syathir_redis::SharedRedisConn::new(client),
             prefix,
         })
     }
@@ -66,7 +65,8 @@ impl LimiterDriver for RedisLimiter {
 
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let member = format!("{now}:{seq}");
+        let nonce = uuid::Uuid::new_v4();
+        let member = format!("{now}:{seq}:{nonce}");
 
         let lua_script = r#"
             local key = KEYS[1]

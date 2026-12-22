@@ -3,7 +3,6 @@ use std::time::Duration;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct CacheEntry<T> {
-
     pub value: T,
 
     pub created_at_ms: u64,
@@ -14,7 +13,6 @@ pub struct CacheEntry<T> {
 }
 
 impl<T> CacheEntry<T> {
-
     pub fn now_ms() -> u64 {
         syathir_core::now_ms()
     }

@@ -78,8 +78,7 @@ impl EmbeddedAssets {
 }
 
 fn normalize_asset_path(raw: &str) -> String {
-    raw.trim_start_matches('/')
-        .replace('\\', "/")
+    raw.trim_start_matches('/').replace('\\', "/")
 }
 
 async fn serve_embedded_asset(
@@ -117,6 +116,7 @@ async fn serve_embedded_asset(
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, entry.mime)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::ETAG, &entry.etag)
         .header(header::CACHE_CONTROL, cache_control)
         .body(Body::from(entry.bytes))

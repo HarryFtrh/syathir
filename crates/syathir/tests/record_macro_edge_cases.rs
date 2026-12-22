@@ -111,7 +111,6 @@ struct SkipInsertItem {
 
 #[tokio::test]
 async fn test_record_macro_cast_sql_and_skip_insert() {
-
     assert!(PgCastSpec::SELECT_COLS.contains(&"amount_label::TEXT AS amount_label"));
 
     let db = Db::memory().await.unwrap();

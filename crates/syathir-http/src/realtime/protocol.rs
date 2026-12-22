@@ -88,7 +88,6 @@ pub struct RealtimeSession {
 }
 
 impl RealtimeSession {
-
     pub fn new(hub: Arc<BroadcastHub>) -> (Self, mpsc::Receiver<RealtimeServerFrame>) {
         let (out_tx, out_rx) = mpsc::channel(256);
         let socket_id = format!("{}.{}", uuid::Uuid::new_v4().simple(), std::process::id());
@@ -103,7 +102,10 @@ impl RealtimeSession {
         (session, out_rx)
     }
 
-    pub fn with_presence(mut self, tracker: Arc<crate::realtime::presence::PresenceTracker>) -> Self {
+    pub fn with_presence(
+        mut self,
+        tracker: Arc<crate::realtime::presence::PresenceTracker>,
+    ) -> Self {
         self.presence = Some(tracker);
         self
     }
@@ -125,7 +127,6 @@ impl RealtimeSession {
         match ev {
             "syathir:ping" | "pusher:ping" => Some(RealtimeServerFrame::pong()),
             "syathir:subscribe" | "pusher:subscribe" => {
-
                 let channel = cmd
                     .channel
                     .or_else(|| {
@@ -174,12 +175,17 @@ impl RealtimeSession {
                         loop {
                             match rx.recv().await {
                                 Ok(msg) => {
-                                    if tx.send(RealtimeServerFrame::from_broadcast(msg)).await.is_err()
+                                    if tx
+                                        .send(RealtimeServerFrame::from_broadcast(msg))
+                                        .await
+                                        .is_err()
                                     {
                                         break;
                                     }
                                 }
-                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                    continue
+                                }
                                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                             }
                         }
@@ -202,7 +208,10 @@ impl RealtimeSession {
                                         syathir_core::KeyDomain::Broadcast,
                                         "syathir-dev-broadcast-secret",
                                     ) {
-                                        let signing_string = format!("{}:{}:{}", self.socket_id, channel, ch_data_str);
+                                        let signing_string = format!(
+                                            "{}:{}:{}",
+                                            self.socket_id, channel, ch_data_str
+                                        );
                                         let expected_valid = ring.all_keys().any(|k| {
                                             use hmac::Mac as _;
                                             if let Ok(mut mac) = <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(k) {
@@ -216,7 +225,11 @@ impl RealtimeSession {
                                             }
                                         });
                                         if expected_valid {
-                                            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(ch_data_str) {
+                                            if let Ok(parsed) =
+                                                serde_json::from_str::<serde_json::Value>(
+                                                    ch_data_str,
+                                                )
+                                            {
                                                 verified_user_id = parsed
                                                     .get("user_id")
                                                     .and_then(|v| v.as_str())
@@ -238,7 +251,11 @@ impl RealtimeSession {
                                 if !leave_diff.is_empty() {
                                     let _ = self
                                         .hub
-                                        .publish(&channel, "syathir:presence_diff", json!(leave_diff))
+                                        .publish(
+                                            &channel,
+                                            "syathir:presence_diff",
+                                            json!(leave_diff),
+                                        )
                                         .await;
                                 }
                                 let diff = tracker.join(&channel, &user_id, verified_meta);
@@ -264,7 +281,9 @@ impl RealtimeSession {
                         return Some(RealtimeServerFrame {
                             event: "syathir:subscription_succeeded".to_string(),
                             channel: Some(channel),
-                            data: Some(json!({ "presence": { "count": members.len(), "members": members } })),
+                            data: Some(
+                                json!({ "presence": { "count": members.len(), "members": members } }),
+                            ),
                         });
                     }
                 }
@@ -283,7 +302,9 @@ impl RealtimeSession {
                 if let Some(handle) = self.subscriptions.remove(&channel) {
                     handle.abort();
                 }
-                if let (Some(ref tracker), Some(uid)) = (&self.presence, self.presence_members.remove(&channel)) {
+                if let (Some(ref tracker), Some(uid)) =
+                    (&self.presence, self.presence_members.remove(&channel))
+                {
                     let diff = tracker.leave(&channel, &uid);
                     if !diff.is_empty() {
                         let _ = self
@@ -295,7 +316,6 @@ impl RealtimeSession {
                 None
             }
             other if other.starts_with("client-") => {
-
                 let channel = cmd.channel.unwrap_or_default();
                 if BroadcastHub::is_protected_channel(&channel)
                     && self.subscriptions.contains_key(&channel)

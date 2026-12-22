@@ -1,6 +1,8 @@
 use super::super::ir::{Enum, Model, ResolvedType};
 use super::sql::to_snake_plural;
-use super::{field_to_ts_type, is_editable_field, resolve_pk_name, to_title};
+use super::{
+    field_to_ts_type, is_editable_field, is_sensitive_secret_field, resolve_pk_name, to_title,
+};
 
 fn resolve_react_pk_name(model: &Model) -> String {
     resolve_pk_name(model)
@@ -17,8 +19,16 @@ pub fn generate_react_index(model: &Model) -> String {
     let mut interface_fields = Vec::new();
 
     for f in &model.fields {
+        if is_sensitive_secret_field(&f.name) {
+            continue;
+        }
         let opt = if f.optional { "?" } else { "" };
-        interface_fields.push(format!("  {}{}: {};", f.name, opt, field_to_ts_type(f, false)));
+        interface_fields.push(format!(
+            "  {}{}: {};",
+            f.name,
+            opt,
+            field_to_ts_type(f, false)
+        ));
 
         if f.name == "deleted_at" || f.scope.is_some() {
             continue;
@@ -58,7 +68,7 @@ export default function Index({{ {plural}, items = [], search = '' }}: IndexProp
 
   const handleDelete = (id: number | string) => {{
     if (window.confirm('Are you sure you want to delete this {name}?')) {{
-      router.delete(`/{plural}/${{id}}`);
+      router.delete(`/{plural}/${{encodeURIComponent(String(id))}}`);
     }}
   }};
 
@@ -103,8 +113,8 @@ export default function Index({{ {plural}, items = [], search = '' }}: IndexProp
               <tr key={{String(item.{pk_name})}}>
 {cells}
                 <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
-                  <Link href={{`/{plural}/${{item.{pk_name}}}`}} className="text-indigo-600 hover:text-indigo-900">View</Link>
-                  <Link href={{`/{plural}/${{item.{pk_name}}}/edit`}} className="text-amber-600 hover:text-amber-900">Edit</Link>
+                  <Link href={{`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}`}} className="text-indigo-600 hover:text-indigo-900">View</Link>
+                  <Link href={{`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}/edit`}} className="text-amber-600 hover:text-amber-900">Edit</Link>
                   <button
                     type="button"
                     onClick={{() => handleDelete(item.{pk_name})}}
@@ -139,8 +149,16 @@ pub fn generate_react_show(model: &Model) -> String {
     let mut rows = Vec::new();
     let mut interface_fields = Vec::new();
     for f in &model.fields {
+        if is_sensitive_secret_field(&f.name) {
+            continue;
+        }
         let opt = if f.optional { "?" } else { "" };
-        interface_fields.push(format!("  {}{}: {};", f.name, opt, field_to_ts_type(f, false)));
+        interface_fields.push(format!(
+            "  {}{}: {};",
+            f.name,
+            opt,
+            field_to_ts_type(f, false)
+        ));
 
         if f.name == "deleted_at" || f.scope.is_some() {
             continue;
@@ -201,8 +219,16 @@ pub fn generate_react_form(model: &Model, enums: &[Enum]) -> String {
     let mut interface_fields = Vec::new();
 
     for f in &model.fields {
+        if is_sensitive_secret_field(&f.name) {
+            continue;
+        }
         let opt = if f.optional { "?" } else { "" };
-        interface_fields.push(format!("  {}{}: {};", f.name, opt, field_to_ts_type(f, false)));
+        interface_fields.push(format!(
+            "  {}{}: {};",
+            f.name,
+            opt,
+            field_to_ts_type(f, false)
+        ));
 
         if !is_editable_field(f) {
             continue;
@@ -359,7 +385,7 @@ export default function Form({{ item = null }}: FormProps) {{
   const handleSubmit = (e: React.FormEvent) => {{
     e.preventDefault();
     if (item?.{pk_name}) {{
-      put(`/{plural}/${{item.{pk_name}}}`);
+      put(`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}`);
     }} else {{
       post('/{plural}');
     }}
@@ -401,8 +427,8 @@ export default function Form({{ item = null }}: FormProps) {{
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::super::{parser, validate};
+    use super::*;
 
     #[test]
     fn test_react_tsx_codegen_with_enums() {
@@ -436,5 +462,36 @@ mod tests {
         assert!(form_tsx.contains("<select"));
         assert!(form_tsx.contains("<option value=\"Pending\">Pending</option>"));
         assert!(form_tsx.contains("<option value=\"Paid\">Paid</option>"));
+    }
+
+    #[test]
+    fn test_react_excludes_sensitive_fields_and_encodes_route_ids() {
+        let src = r#"
+            model Account {
+                id Id @primary
+                email String(255)
+                password_hash String(255)
+                api_key String(128)
+                role String(32)
+                is_admin Boolean @default(false)
+            }
+        "#;
+        let ast = parser::parse_str(src).unwrap();
+        let ir = validate::validate_schema(&ast).unwrap();
+        let model = &ir.models[0];
+
+        let index_tsx = generate_react_index(model);
+        let show_tsx = generate_react_show(model);
+        let form_tsx = generate_react_form(model, &ir.enums);
+
+        for view in [&index_tsx, &show_tsx, &form_tsx] {
+            assert!(!view.contains("password_hash"));
+            assert!(!view.contains("api_key"));
+        }
+        assert!(!form_tsx.contains("htmlFor=\"role\""));
+        assert!(!form_tsx.contains("htmlFor=\"is_admin\""));
+        assert!(index_tsx.contains("encodeURIComponent(String(id))"));
+        assert!(index_tsx.contains("encodeURIComponent(String(item.id))"));
+        assert!(form_tsx.contains("encodeURIComponent(String(item.id))"));
     }
 }

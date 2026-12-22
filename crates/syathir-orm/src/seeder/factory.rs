@@ -10,7 +10,6 @@ pub trait Factory<M>: Send + Sync + 'static
 where
     M: Record,
 {
-
     fn definition(&self) -> M;
 
     fn make(&self) -> M {
@@ -118,7 +117,6 @@ pub trait FactoryInsert<M>: Factory<M>
 where
     M: Record,
 {
-
     async fn create<E: DbExec>(&self, exec: &E) -> Result<i64> {
         let model = self.definition();
         model.insert(exec).await

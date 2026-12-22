@@ -18,14 +18,20 @@ pub struct Attachment {
 
 fn sanitize_attachment_param(s: &str) -> String {
     s.chars()
-        .filter(|c| *c != '\r' && *c != '\n' && *c != '"' && *c != ';' && *c != '\0' && !c.is_control())
+        .filter(|c| {
+            *c != '\r' && *c != '\n' && *c != '"' && *c != ';' && *c != '\0' && !c.is_control()
+        })
         .collect::<String>()
         .trim()
         .to_string()
 }
 
 impl Attachment {
-    pub fn new(filename: impl Into<String>, content_type: impl Into<String>, data: Vec<u8>) -> Self {
+    pub fn new(
+        filename: impl Into<String>,
+        content_type: impl Into<String>,
+        data: Vec<u8>,
+    ) -> Self {
         Self {
             filename: sanitize_attachment_param(&filename.into()),
             content_type: sanitize_attachment_param(&content_type.into()),
@@ -188,7 +194,8 @@ impl Message {
         content_type: impl Into<String>,
         data: Vec<u8>,
     ) -> Self {
-        self.attachments.push(Attachment::new(filename, content_type, data));
+        self.attachments
+            .push(Attachment::new(filename, content_type, data));
         self
     }
 
@@ -201,7 +208,8 @@ impl Message {
             .to_string();
         let data = std::fs::read(p)?;
         let content_type = guess_mime_type(&filename);
-        self.attachments.push(Attachment::new(filename, content_type, data));
+        self.attachments
+            .push(Attachment::new(filename, content_type, data));
         Ok(self)
     }
 }
@@ -390,8 +398,11 @@ impl crate::queue::Job for SendQueuedMailJob {
     }
 
     fn serialize_payload(&self) -> Result<String> {
-        serde_json::to_string(self)
-            .map_err(|e| syathir_core::SyathirError::Internal(format!("Failed to serialize SendQueuedMailJob: {e}")))
+        serde_json::to_string(self).map_err(|e| {
+            syathir_core::SyathirError::Internal(format!(
+                "Failed to serialize SendQueuedMailJob: {e}"
+            ))
+        })
     }
 }
 
@@ -405,7 +416,9 @@ pub fn register_mail_jobs(registry: &crate::queue::JobRegistry, mail: Mail) {
         let mail = mail.clone();
         async move {
             let job: SendQueuedMailJob = serde_json::from_str(&payload).map_err(|e| {
-                syathir_core::SyathirError::Internal(format!("Invalid SendQueuedMailJob payload: {e}"))
+                syathir_core::SyathirError::Internal(format!(
+                    "Invalid SendQueuedMailJob payload: {e}"
+                ))
             })?;
             mail.raw(job.message).await
         }
@@ -528,12 +541,18 @@ impl SmtpConfig {
 
     pub fn try_from_env() -> Result<Self> {
         let host = std::env::var("SMTP_HOST").map_err(|_| {
-            syathir_core::SyathirError::Config("SMTP_HOST environment variable is required for SMTP mailer".into())
+            syathir_core::SyathirError::Config(
+                "SMTP_HOST environment variable is required for SMTP mailer".into(),
+            )
         })?;
         let port = syathir_core::env_parse("SMTP_PORT", 587)?;
         let mut cfg = Self::new(host, port);
-        let user = std::env::var("SMTP_USERNAME").ok().filter(|s| !s.is_empty());
-        let pass = std::env::var("SMTP_PASSWORD").ok().filter(|s| !s.is_empty());
+        let user = std::env::var("SMTP_USERNAME")
+            .ok()
+            .filter(|s| !s.is_empty());
+        let pass = std::env::var("SMTP_PASSWORD")
+            .ok()
+            .filter(|s| !s.is_empty());
         match (user, pass) {
             (Some(u), Some(p)) => {
                 cfg = cfg.with_credentials(u, p);
@@ -545,7 +564,8 @@ impl SmtpConfig {
             }
             (None, None) => {}
         }
-        if let Ok(from) = std::env::var("SMTP_FROM").or_else(|_| std::env::var("MAIL_FROM_ADDRESS")) {
+        if let Ok(from) = std::env::var("SMTP_FROM").or_else(|_| std::env::var("MAIL_FROM_ADDRESS"))
+        {
             if !from.trim().is_empty() {
                 cfg = cfg.from_address(from);
             }
@@ -649,6 +669,13 @@ impl SmtpMailer {
                         })?
                         .port(self.config.port)
                 } else {
+                    if syathir_core::is_production()
+                        && !syathir_core::env_bool("SMTP_ALLOW_INSECURE_PLAINTEXT", false)
+                    {
+                        return Err(SyathirError::Config(
+                            "SMTP_STARTTLS=false is rejected in production; enable STARTTLS or set SMTP_ALLOW_INSECURE_PLAINTEXT=true explicitly".into(),
+                        ));
+                    }
                     AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&self.config.host)
                         .port(self.config.port)
                 };
@@ -745,7 +772,7 @@ impl Mailer for SmtpMailer {
                 builder.header(ContentType::TEXT_PLAIN).body(message.body)
             }
         } else {
-            use lettre::message::{MultiPart, SinglePart, Attachment as LettreAttachment};
+            use lettre::message::{Attachment as LettreAttachment, MultiPart, SinglePart};
             let text_part = if message.html {
                 SinglePart::html(message.body)
             } else {
@@ -753,10 +780,7 @@ impl Mailer for SmtpMailer {
             };
             let mut multipart = MultiPart::mixed().singlepart(text_part);
             for att in &message.attachments {
-                let ct = att
-                    .content_type
-                    .parse()
-                    .unwrap_or(ContentType::TEXT_PLAIN);
+                let ct = att.content_type.parse().unwrap_or(ContentType::TEXT_PLAIN);
                 let lettre_att =
                     LettreAttachment::new(att.filename.clone()).body(att.data.clone(), ct);
                 multipart = multipart.singlepart(lettre_att);
@@ -862,7 +886,11 @@ mod tests {
             .subject("Monthly Invoice")
             .body("Please find your invoice attached.")
             .attach("invoice.pdf", "application/pdf", b"%PDF-1.4...".to_vec())
-            .attach("notes.txt", "text/plain", b"Thank you for your business!".to_vec());
+            .attach(
+                "notes.txt",
+                "text/plain",
+                b"Thank you for your business!".to_vec(),
+            );
 
         assert_eq!(msg.attachments.len(), 2);
         assert_eq!(msg.attachments[0].filename, "invoice.pdf");
@@ -919,14 +947,23 @@ mod tests {
             *guard = None;
         }
         let unconfigured_job = SendQueuedMailJob {
-            message: Message::to("nobody@example.com").subject("Test").body("Body"),
+            message: Message::to("nobody@example.com")
+                .subject("Test")
+                .body("Body"),
         };
-        let err = crate::queue::Job::handle(&unconfigured_job).await.unwrap_err();
+        let err = crate::queue::Job::handle(&unconfigured_job)
+            .await
+            .unwrap_err();
         assert!(matches!(err, syathir_core::SyathirError::Config(_)));
 
-        mail.send_queued(&queue, WelcomeMail { email: "user@example.com".into() })
-            .await
-            .unwrap();
+        mail.send_queued(
+            &queue,
+            WelcomeMail {
+                email: "user@example.com".into(),
+            },
+        )
+        .await
+        .unwrap();
 
         assert_eq!(queue.len().await, 1);
 
@@ -936,7 +973,10 @@ mod tests {
         let popped = queue.pop().await.unwrap().unwrap();
         assert_eq!(popped.job_name(), "send_queued_mail");
         let payload = popped.serialize_payload().unwrap();
-        registry.execute("send_queued_mail", &payload).await.unwrap();
+        registry
+            .execute("send_queued_mail", &payload)
+            .await
+            .unwrap();
 
         let delivered = memory_store.all().await;
         assert_eq!(delivered.len(), 1);
