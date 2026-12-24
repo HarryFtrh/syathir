@@ -37,7 +37,16 @@ pub trait Driver: Send + Sync {
         path: &str,
         reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
     ) -> Result<()> {
-        let max_bytes = max_stream_bytes();
+        self.put_stream_with_limit(path, reader, max_stream_bytes())
+            .await
+    }
+
+    async fn put_stream_with_limit(
+        &self,
+        path: &str,
+        reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        max_bytes: u64,
+    ) -> Result<()> {
         let mut buf = Vec::new();
         let mut limited = tokio::io::AsyncReadExt::take(reader, max_bytes.saturating_add(1));
         tokio::io::AsyncReadExt::read_to_end(&mut limited, &mut buf).await?;
@@ -416,34 +425,28 @@ impl LocalDisk {
             .map_err(|e| SyathirError::Internal(format!("CSPRNG failure: {e}")))?;
         let hex_id: String = rand_id.iter().map(|b| format!("{b:02x}")).collect();
         let tmp_path = parent.join(format!(".syathir_stream_{hex_id}.tmp"));
+        struct RemoveOnDrop(Option<PathBuf>);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                if let Some(p) = self.0.take() {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+        let mut tmp_guard = RemoveOnDrop(Some(tmp_path.clone()));
 
         let mut file = self.open_for_write(&tmp_path).await?;
         let mut limited = tokio::io::AsyncReadExt::take(reader, max_bytes.saturating_add(1));
-        let copied = match tokio::io::copy(&mut limited, &mut file).await {
-            Ok(n) => n,
-            Err(e) => {
-                drop(file);
-                let _ = fs::remove_file(&tmp_path).await;
-                return Err(e.into());
-            }
-        };
+        let copied = tokio::io::copy(&mut limited, &mut file).await?;
         if copied > max_bytes {
-            drop(file);
-            let _ = fs::remove_file(&tmp_path).await;
             return Err(SyathirError::Validation(format!(
                 "Upload stream exceeds maximum allowed size ({max_bytes} bytes)"
             )));
         }
-        if let Err(e) = tokio::io::AsyncWriteExt::flush(&mut file).await {
-            drop(file);
-            let _ = fs::remove_file(&tmp_path).await;
-            return Err(e.into());
-        }
+        tokio::io::AsyncWriteExt::flush(&mut file).await?;
         drop(file);
-        if let Err(e) = fs::rename(&tmp_path, &full).await {
-            let _ = fs::remove_file(&tmp_path).await;
-            return Err(e.into());
-        }
+        fs::rename(&tmp_path, &full).await?;
+        tmp_guard.0 = None;
         Ok(())
     }
 }
@@ -468,9 +471,16 @@ impl Driver for LocalDisk {
     async fn get(&self, path: &str) -> Result<Vec<u8>> {
         let full = self.resolve(path)?;
         self.ensure_within_root(&full).await?;
-        let mut file = self.open_for_read(&full, path).await?;
+        let file = self.open_for_read(&full, path).await?;
+        let max_bytes = max_stream_bytes();
         let mut bytes = Vec::new();
-        tokio::io::AsyncReadExt::read_to_end(&mut file, &mut bytes).await?;
+        let mut limited = tokio::io::AsyncReadExt::take(file, max_bytes.saturating_add(1));
+        tokio::io::AsyncReadExt::read_to_end(&mut limited, &mut bytes).await?;
+        if bytes.len() as u64 > max_bytes {
+            return Err(SyathirError::Validation(format!(
+                "Stored object '{path}' exceeds maximum buffered size ({max_bytes} bytes); use get_stream() instead"
+            )));
+        }
         Ok(bytes)
     }
 
@@ -503,8 +513,16 @@ impl Driver for LocalDisk {
         path: &str,
         reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
     ) -> Result<()> {
-        self.put_stream_with_limit(path, reader, max_stream_bytes())
-            .await
+        LocalDisk::put_stream_with_limit(self, path, reader, max_stream_bytes()).await
+    }
+
+    async fn put_stream_with_limit(
+        &self,
+        path: &str,
+        reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        max_bytes: u64,
+    ) -> Result<()> {
+        LocalDisk::put_stream_with_limit(self, path, reader, max_bytes).await
     }
 
     async fn get_stream(&self, path: &str) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {

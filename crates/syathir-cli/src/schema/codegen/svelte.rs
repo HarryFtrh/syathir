@@ -170,7 +170,8 @@ pub fn generate_svelte_form(model: &Model) -> String {
             ResolvedType::Int
             | ResolvedType::BigInt
             | ResolvedType::Decimal(_)
-            | ResolvedType::Double => "0".to_string(),
+            | ResolvedType::Double
+            | ResolvedType::Id => "0".to_string(),
             ResolvedType::Enum { variants, .. } => variants
                 .first()
                 .map(|v| format!("'{v}'"))
@@ -205,10 +206,19 @@ pub fn generate_svelte_form(model: &Model) -> String {
             ResolvedType::Int
             | ResolvedType::BigInt
             | ResolvedType::Decimal(_)
-            | ResolvedType::Double => "number",
+            | ResolvedType::Double
+            | ResolvedType::Id => "number",
             ResolvedType::Boolean => "checkbox",
             ResolvedType::DateTime => "datetime-local",
             _ => "text",
+        };
+        let step_attr = if matches!(
+            f.field_type,
+            ResolvedType::Decimal(_) | ResolvedType::Double
+        ) {
+            r#" step="any""#
+        } else {
+            ""
         };
 
         if input_type == "checkbox" {
@@ -223,7 +233,7 @@ pub fn generate_svelte_form(model: &Model) -> String {
             inputs.push(format!(
                 r#"      <div>
         <label for="{0}" class="block text-sm font-medium text-gray-700">{label}</label>
-        <input id="{0}" type="{input_type}" bind:value={{form.{0}}} class="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-3 py-2 border" />
+        <input id="{0}" type="{input_type}"{step_attr} bind:value={{form.{0}}} class="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-3 py-2 border" />
         {{#if errors.{0}}}
           <p class="mt-1 text-sm text-red-600">{{errors.{0}}}</p>
         {{/if}}

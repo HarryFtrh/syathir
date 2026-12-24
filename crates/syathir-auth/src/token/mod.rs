@@ -469,6 +469,12 @@ impl RedisTokenStore {
         })
     }
 
+    async fn conn_with_epoch(&self) -> Result<(redis::aio::MultiplexedConnection, u64)> {
+        self.conn.get_with_epoch().await.map_err(|e| {
+            syathir_core::SyathirError::Database(format!("Redis token connection error: {e}"))
+        })
+    }
+
     async fn reset_conn(&self) {
         self.conn.invalidate().await;
     }
@@ -482,26 +488,37 @@ impl TokenStore for RedisTokenStore {
         let token = try_generate_secure_token()?;
         let hashed = hash_token(&token);
         let ttl_secs = ttl.unwrap_or(self.ttl).as_secs().max(1);
-        let mut conn = self.conn().await?;
+        let ttl_i64 = i64::try_from(ttl_secs).unwrap_or(i64::MAX);
+        let (mut conn, mut epoch) = self.conn_with_epoch().await?;
         let tok_key = format!("{}:t:{hashed}", self.prefix);
         let subj_key = format!("{}:s:{subject}", self.prefix);
-        let _: () = conn
-            .set_ex(&tok_key, subject, ttl_secs)
-            .await
-            .map_err(|e| {
-                let msg = e.to_string();
-                syathir_core::SyathirError::Database(msg)
-            })?;
-        let _: () = conn
-            .sadd(&subj_key, &hashed)
-            .await
-            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        match conn.set_ex::<_, _, ()>(&tok_key, subject, ttl_secs).await {
+            Ok(()) => {}
+            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
+                self.conn.invalidate_if_epoch(epoch).await;
+                let (fresh, fresh_epoch) = self.conn_with_epoch().await?;
+                conn = fresh;
+                epoch = fresh_epoch;
+                if let Err(err) = conn.set_ex::<_, _, ()>(&tok_key, subject, ttl_secs).await {
+                    self.conn.invalidate_if_epoch(epoch).await;
+                    return Err(syathir_core::SyathirError::Database(err.to_string()));
+                }
+            }
+            Err(e) => {
+                self.conn.invalidate_if_epoch(epoch).await;
+                return Err(syathir_core::SyathirError::Database(e.to_string()));
+            }
+        }
+        if let Err(e) = conn.sadd::<_, _, ()>(&subj_key, &hashed).await {
+            self.conn.invalidate_if_epoch(epoch).await;
+            return Err(syathir_core::SyathirError::Database(e.to_string()));
+        }
         let current_ttl: i64 = conn.ttl(&subj_key).await.unwrap_or(-1);
-        if current_ttl < ttl_secs as i64 {
-            let _: () = conn
-                .expire(&subj_key, ttl_secs as i64)
-                .await
-                .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        if current_ttl < ttl_i64 {
+            if let Err(e) = conn.expire::<_, ()>(&subj_key, ttl_i64).await {
+                self.conn.invalidate_if_epoch(epoch).await;
+                return Err(syathir_core::SyathirError::Database(e.to_string()));
+            }
         }
         Ok(token)
     }

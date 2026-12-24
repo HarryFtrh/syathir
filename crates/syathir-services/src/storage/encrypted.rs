@@ -213,6 +213,8 @@ impl<D: Driver> EncryptedDisk<D> {
     ) -> Result<u64> {
         use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
+        crate::storage::LocalDisk::validate_relative_path(path)?;
+
         let mut base_nonce = [0u8; NONCE_LEN];
         getrandom::fill(&mut base_nonce)
             .map_err(|e| SyathirError::Internal(format!("CSPRNG failure: {e}")))?;
@@ -325,7 +327,15 @@ impl<D: Driver> EncryptedDisk<D> {
             .await
             .map_err(|e| SyathirError::Internal(format!("SYENC2 spool rewind error: {e}")))?;
 
-        self.inner.put_stream(path, Box::new(spool)).await?;
+        let framing_overhead = (V2_HEADER_LEN as u64).saturating_add(
+            (max_bytes / (STREAM_CHUNK_SIZE as u64))
+                .saturating_add(1)
+                .saturating_mul(20),
+        );
+        let inner_limit = max_bytes.saturating_add(framing_overhead);
+        self.inner
+            .put_stream_with_limit(path, Box::new(spool), inner_limit)
+            .await?;
         Ok(total_plain)
     }
 
@@ -450,6 +460,16 @@ impl<D: Driver> Driver for EncryptedDisk<D> {
         mut reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
     ) -> Result<()> {
         EncryptedDisk::put_stream(self, path, &mut reader).await?;
+        Ok(())
+    }
+
+    async fn put_stream_with_limit(
+        &self,
+        path: &str,
+        mut reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        max_bytes: u64,
+    ) -> Result<()> {
+        EncryptedDisk::put_stream_with_limit(self, path, &mut reader, max_bytes).await?;
         Ok(())
     }
 

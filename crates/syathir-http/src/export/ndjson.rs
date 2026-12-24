@@ -106,6 +106,20 @@ impl<T> std::ops::DerefMut for Ndjson<T> {
     }
 }
 
+fn is_length_limit_error(err: &dyn std::error::Error) -> bool {
+    if err.to_string().contains("length limit exceeded") {
+        return true;
+    }
+    let mut source = err.source();
+    while let Some(s) = source {
+        if s.to_string().contains("length limit exceeded") {
+            return true;
+        }
+        source = s.source();
+    }
+    false
+}
+
 impl<T, S> FromRequest<S> for Ndjson<T>
 where
     T: DeserializeOwned,
@@ -126,13 +140,41 @@ where
         let bytes = axum::body::to_bytes(req.into_body(), max_bytes)
             .await
             .map_err(|e| {
+                let is_too_large = is_length_limit_error(&e);
+                let (status, problem_type, title, detail) = if is_too_large {
+                    let detail = if syathir_core::is_production_like() {
+                        "Request body exceeds maximum allowed size".to_string()
+                    } else {
+                        format!(
+                            "Request body exceeds maximum allowed size ({max_bytes} bytes): {e}"
+                        )
+                    };
+                    (
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        syathir_core::problem_type_uri("payload-too-large"),
+                        "Payload Too Large",
+                        detail,
+                    )
+                } else {
+                    let detail = if syathir_core::is_production_like() {
+                        "Failed to read request body".to_string()
+                    } else {
+                        format!("Failed to read request body: {e}")
+                    };
+                    (
+                        StatusCode::BAD_REQUEST,
+                        syathir_core::problem_type_uri("bad-request"),
+                        "Payload Read Error",
+                        detail,
+                    )
+                };
                 let body = json!({
-                    "type": syathir_core::problem_type_uri("payload-too-large"),
-                    "title": "Payload Read Error",
-                    "status": 400,
-                    "detail": format!("Failed to read request body: {e}")
+                    "type": problem_type,
+                    "title": title,
+                    "status": status.as_u16(),
+                    "detail": detail
                 });
-                let mut res = (StatusCode::BAD_REQUEST, axum::Json(body)).into_response();
+                let mut res = (status, axum::Json(body)).into_response();
                 res.headers_mut().insert(
                     header::CONTENT_TYPE,
                     HeaderValue::from_static("application/problem+json"),

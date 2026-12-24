@@ -708,8 +708,17 @@ impl Driver for S3Driver {
         path: &str,
         reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
     ) -> Result<()> {
+        self.put_stream_with_limit(path, reader, max_stream_bytes())
+            .await
+    }
+
+    async fn put_stream_with_limit(
+        &self,
+        path: &str,
+        reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        max_bytes: u64,
+    ) -> Result<()> {
         let clean = validate_relative_path(path)?;
-        let max_bytes = max_stream_bytes();
         let mut buf = Vec::new();
         let mut limited = tokio::io::AsyncReadExt::take(reader, max_bytes.saturating_add(1));
         tokio::io::AsyncReadExt::read_to_end(&mut limited, &mut buf)

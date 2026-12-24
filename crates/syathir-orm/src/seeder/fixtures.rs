@@ -213,7 +213,7 @@ impl FixtureLoader {
             let inserted_count = Self::insert_table(db, &table).await?;
             report.tables_count += 1;
             report.total_rows += inserted_count;
-            report.details.insert(table.table_name, inserted_count);
+            *report.details.entry(table.table_name).or_insert(0) += inserted_count;
         }
 
         Ok(report)
@@ -236,17 +236,24 @@ impl FixtureLoader {
             let mut placeholders = Vec::new();
             let mut values = Vec::new();
 
-            for (idx, (col_name, json_val)) in row.iter().enumerate() {
+            let mut param_idx = 0usize;
+            for (col_name, json_val) in row.iter() {
                 cols.push(col_name.clone());
 
+                if matches!(json_val, JsonValue::Null) {
+                    placeholders.push("NULL".to_string());
+                    continue;
+                }
+
+                param_idx += 1;
                 let param_placeholder = match backend {
-                    DatabaseBackend::Postgres => format!("${}", idx + 1),
+                    DatabaseBackend::Postgres => format!("${param_idx}"),
                     DatabaseBackend::Sqlite | DatabaseBackend::MySql => "?".to_string(),
                 };
                 placeholders.push(param_placeholder);
 
                 let sea_val = match json_val {
-                    JsonValue::Null => Value::String(None),
+                    JsonValue::Null => unreachable!(),
                     JsonValue::Bool(b) => Value::Bool(Some(*b)),
                     JsonValue::Number(n) => {
                         if let Some(i) = n.as_i64() {

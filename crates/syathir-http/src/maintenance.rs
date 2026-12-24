@@ -226,8 +226,15 @@ pub async fn maintenance_middleware(
                                     .map(|s| s.trim().to_string());
                             } else if let Ok(text) = std::str::from_utf8(&bytes) {
                                 let trimmed = text.trim();
-                                if let Some(val) = trimmed.strip_prefix("secret=") {
-                                    candidate = Some(val.trim().to_string());
+                                if let Some(raw_val) = trimmed
+                                    .split('&')
+                                    .find_map(|pair| pair.strip_prefix("secret="))
+                                {
+                                    let plus_decoded = raw_val.replace('+', " ");
+                                    let decoded = urlencoding::decode(&plus_decoded)
+                                        .map(|c| c.into_owned())
+                                        .unwrap_or(plus_decoded);
+                                    candidate = Some(decoded.trim().to_string());
                                 } else if !trimmed.is_empty() {
                                     candidate = Some(trimmed.to_string());
                                 }

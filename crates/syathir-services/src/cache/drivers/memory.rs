@@ -176,6 +176,13 @@ impl CacheDriver for MemoryDriver {
         });
         let incoming = MemoryCacheState::entry_bytes(key, value);
         let mut store = self.store.write().unwrap_or_else(|e| e.into_inner());
+        if incoming > self.max_bytes {
+            store.remove_entry(key);
+            return Err(syathir_core::SyathirError::Validation(format!(
+                "Cache entry for '{key}' ({incoming} bytes) exceeds max_bytes ({})",
+                self.max_bytes
+            )));
+        }
         store.enforce_bounds(now, self.max_entries, self.max_bytes, incoming);
         store.insert_entry(key.to_string(), value.to_string(), expires_at);
         Ok(())
@@ -190,6 +197,10 @@ impl CacheDriver for MemoryDriver {
             }
         }
         let incoming = MemoryCacheState::entry_bytes(key, value);
+        if incoming > self.max_bytes {
+            store.remove_entry(key);
+            return Ok(false);
+        }
         store.enforce_bounds(now, self.max_entries, self.max_bytes, incoming);
         let expires_at = now.checked_add(ttl).unwrap_or_else(|| {
             now.checked_add(Duration::from_secs(315_360_000))
@@ -311,5 +322,33 @@ mod tests {
         assert!(driver.total_bytes() <= 1024);
         assert!(driver.get("k1").await.unwrap().is_none());
         assert!(driver.get("k3").await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn memory_driver_oversized_entry_preserves_existing_keys() {
+        let driver = MemoryDriver::new().with_max_bytes(1024);
+        driver
+            .set("keep", "alive", Duration::from_secs(60))
+            .await
+            .unwrap();
+        driver
+            .set("replace_me", "old", Duration::from_secs(60))
+            .await
+            .unwrap();
+
+        let huge = "z".repeat(2048);
+        assert!(driver
+            .set("replace_me", &huge, Duration::from_secs(60))
+            .await
+            .is_err());
+        assert_eq!(driver.get("keep").await.unwrap().as_deref(), Some("alive"));
+        assert!(driver.get("replace_me").await.unwrap().is_none());
+
+        let added = driver
+            .add("too_big", &huge, Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert!(!added);
+        assert_eq!(driver.get("keep").await.unwrap().as_deref(), Some("alive"));
     }
 }

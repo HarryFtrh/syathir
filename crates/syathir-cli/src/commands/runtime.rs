@@ -30,7 +30,13 @@ pub(crate) fn dir_fingerprint(dir: &Path) -> u64 {
         let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         paths.sort();
         for path in paths {
-            if path.is_dir() {
+            let Ok(sym_meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if sym_meta.file_type().is_symlink() {
+                continue;
+            }
+            if sym_meta.is_dir() {
                 walk(&path, h);
             } else if path
                 .extension()
@@ -234,7 +240,7 @@ pub(crate) async fn auth_create_admin_cmd(
     use syathir_auth::{
         hash_password, rbac::DatabaseRbacStore, DatabaseUserProvider, UserProvider,
     };
-    use syathir_orm::{resolve_database_url, Db};
+    use syathir_orm::{resolve_database_url, ConnectionTrait, DatabaseBackend, Db, Statement};
 
     let email = email.trim().to_lowercase();
     if email.is_empty() || !email.contains('@') {
@@ -267,8 +273,22 @@ pub(crate) async fn auth_create_admin_cmd(
             .update_password(&email, &password_hash)
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let backend = db.conn.get_database_backend();
+        let update_role_sql = if backend == DatabaseBackend::Postgres {
+            "UPDATE users SET role = $1 WHERE LOWER(email) = LOWER($2)"
+        } else {
+            "UPDATE users SET role = ? WHERE LOWER(email) = LOWER(?)"
+        };
+        db.conn
+            .execute(Statement::from_sql_and_values(
+                backend,
+                update_role_sql,
+                [role.clone().into(), email.clone().into()],
+            ))
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         println!(
-            "✓ Updated existing admin password for {}",
+            "✓ Updated existing admin password and role ({role}) for {}",
             existing.user.email
         );
         existing.user
@@ -858,30 +878,46 @@ pub(crate) async fn db_wipe_cmd(path: PathBuf, force: bool) -> Result<()> {
                 .conn
                 .execute_unprepared("SET FOREIGN_KEY_CHECKS = 0;")
                 .await;
-            let rows = db
-                .conn
-                .query_all(Statement::from_string(
-                    backend,
-                    "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE();",
-                ))
-                .await
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-
-            for row in rows {
-                let name: String = row
-                    .try_get("", "table_name")
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
-                let safe_name = name.replace('`', "``");
-                db.conn
-                    .execute_unprepared(&format!("DROP TABLE IF EXISTS `{safe_name}`;"))
+            let wipe_result: Result<()> = async {
+                let rows = db
+                    .conn
+                    .query_all(Statement::from_string(
+                        backend,
+                        "SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = DATABASE();",
+                    ))
                     .await
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
-                println!("Dropped table: {name}");
+
+                for row in rows {
+                    let name: String = row
+                        .try_get("", "table_name")
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    let table_type: String = row
+                        .try_get("", "table_type")
+                        .unwrap_or_else(|_| "BASE TABLE".to_string());
+                    let safe_name = name.replace('`', "``");
+                    if table_type.eq_ignore_ascii_case("VIEW") {
+                        db.conn
+                            .execute_unprepared(&format!("DROP VIEW IF EXISTS `{safe_name}`;"))
+                            .await
+                            .map_err(|e| anyhow::anyhow!("{e}"))?;
+                        println!("Dropped view: {name}");
+                    } else {
+                        db.conn
+                            .execute_unprepared(&format!("DROP TABLE IF EXISTS `{safe_name}`;"))
+                            .await
+                            .map_err(|e| anyhow::anyhow!("{e}"))?;
+                        println!("Dropped table: {name}");
+                    }
+                }
+                Ok(())
             }
+            .await;
             let _ = db
                 .conn
                 .execute_unprepared("SET FOREIGN_KEY_CHECKS = 1;")
                 .await;
+            wipe_result?;
         }
     }
 

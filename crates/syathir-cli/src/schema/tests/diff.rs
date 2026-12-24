@@ -364,3 +364,33 @@ fn test_diff_unique_and_index_do_not_emit_duplicate_indexes() {
     let create_pos = up.find("CREATE UNIQUE INDEX").unwrap();
     assert!(drop_pos < create_pos);
 }
+
+#[test]
+fn test_diff_sqlite_rebuild_with_added_index_emits_create_index_once() {
+    let v1_source = r#"
+        model Article {
+            id id @primary
+            title string(100)
+            slug string(80)
+        }
+    "#;
+    let v2_source = r#"
+        model Article {
+            id id @primary
+            title text
+            slug string(80) @index
+        }
+    "#;
+    let v1 = validate_schema(&parse_str(v1_source).unwrap()).unwrap();
+    let v2 = validate_schema(&parse_str(v2_source).unwrap()).unwrap();
+    let diff = diff_schemas(&v1, &v2);
+    let sql = generate_diff_migration_sql(&diff, "rebuild_article_with_index", &SqliteDialect);
+
+    let (up, _down) = sql.split_once("-- migrate:down").unwrap();
+    assert!(up.contains("CREATE TABLE articles_dg_tmp ("));
+    let idx_occurrences = up.matches("idx_articles_slug").count();
+    assert_eq!(
+        idx_occurrences, 1,
+        "SQLite rebuild + added index must emit CREATE INDEX only once in migrate:up, got:\n{up}"
+    );
+}

@@ -102,7 +102,11 @@ fn extract_host_port(url: &str, default_port: u16) -> Option<String> {
         .rsplit_once('@')
         .map(|(_, h)| h)
         .unwrap_or(stripped);
-    let authority = after_auth.split('/').next().unwrap_or("").trim();
+    let authority = after_auth
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
     if authority.is_empty() {
         return None;
     }

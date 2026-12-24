@@ -24,6 +24,20 @@ impl SchemaStatement {
                     validate_ddl_expr(expr, "CHECK")?;
                     col_defs.push(format!("CONSTRAINT {cn} CHECK ({expr})"));
                 }
+                if backend == DatabaseBackend::MySql {
+                    for col in &blueprint.columns {
+                        if let Some(ref fk) = col.fk {
+                            let c = validate_sql_ident(&col.name)?;
+                            let rt = validate_sql_ident(&fk.ref_table)?;
+                            let rc = validate_sql_ident(&fk.ref_col)?;
+                            let mut fk_clause = format!("FOREIGN KEY ({c}) REFERENCES {rt}({rc})");
+                            if let Some(action) = fk.on_delete {
+                                fk_clause.push_str(&format!(" ON DELETE {action}"));
+                            }
+                            col_defs.push(fk_clause);
+                        }
+                    }
+                }
                 let partition_suffix = match (&blueprint.partition_by, backend) {
                     (Some((strategy, col)), DatabaseBackend::Postgres) => {
                         let c = validate_sql_ident(col)?;
@@ -69,10 +83,13 @@ impl SchemaStatement {
                         Self::create_index_sql(backend, idx.unique, &idx_name, tbl, &validated)
                     };
                     if let Some(ref wh) = idx.where_clause {
-                        validate_ddl_expr(wh, "partial index WHERE")?;
-                        if matches!(backend, DatabaseBackend::Postgres | DatabaseBackend::Sqlite) {
-                            idx_sql.push_str(&format!(" WHERE ({wh})"));
+                        if backend == DatabaseBackend::MySql {
+                            return Err(SyathirError::Database(
+                                "Partial indexes (WHERE clause) are not supported on MySQL".into(),
+                            ));
                         }
+                        validate_ddl_expr(wh, "partial index WHERE")?;
+                        idx_sql.push_str(&format!(" WHERE ({wh})"));
                     }
                     stmts.push(idx_sql);
                 }
@@ -89,6 +106,20 @@ impl SchemaStatement {
                 for col in &blueprint.columns {
                     let rendered = col.render(backend)?;
                     stmts.push(format!("ALTER TABLE {tbl} ADD COLUMN {rendered}"));
+                    if backend == DatabaseBackend::MySql {
+                        if let Some(ref fk) = col.fk {
+                            let c = validate_sql_ident(&col.name)?;
+                            let rt = validate_sql_ident(&fk.ref_table)?;
+                            let rc = validate_sql_ident(&fk.ref_col)?;
+                            let mut fk_sql = format!(
+                                "ALTER TABLE {tbl} ADD CONSTRAINT fk_{tbl}_{c} FOREIGN KEY ({c}) REFERENCES {rt}({rc})"
+                            );
+                            if let Some(action) = fk.on_delete {
+                                fk_sql.push_str(&format!(" ON DELETE {action}"));
+                            }
+                            stmts.push(fk_sql);
+                        }
+                    }
                     if col.indexed {
                         let c = validate_sql_ident(&col.name)?;
                         let idx_name = format!("idx_{tbl}_{c}");
@@ -129,10 +160,13 @@ impl SchemaStatement {
                         Self::create_index_sql(backend, idx.unique, &idx_name, tbl, &validated)
                     };
                     if let Some(ref wh) = idx.where_clause {
-                        validate_ddl_expr(wh, "partial index WHERE")?;
-                        if matches!(backend, DatabaseBackend::Postgres | DatabaseBackend::Sqlite) {
-                            idx_sql.push_str(&format!(" WHERE ({wh})"));
+                        if backend == DatabaseBackend::MySql {
+                            return Err(SyathirError::Database(
+                                "Partial indexes (WHERE clause) are not supported on MySQL".into(),
+                            ));
                         }
+                        validate_ddl_expr(wh, "partial index WHERE")?;
+                        idx_sql.push_str(&format!(" WHERE ({wh})"));
                     }
                     stmts.push(idx_sql);
                 }
@@ -181,10 +215,9 @@ impl SchemaStatement {
                         "CreateMaterializedView is only supported on PostgreSQL".into(),
                     ));
                 }
-                let v = validate_sql_ident(name)?;
-                Ok(vec![format!(
-                    "CREATE MATERIALIZED VIEW IF NOT EXISTS {v} AS {select_sql}"
-                )])
+                Ok(vec![crate::ddl_ext::create_materialized_view_sql(
+                    name, select_sql,
+                )?])
             }
             SchemaOp::RefreshMaterializedView { name, concurrently } => {
                 if backend != DatabaseBackend::Postgres {
@@ -419,5 +452,94 @@ impl Schema {
         }
         .map_err(|e| SyathirError::Database(e.to_string()))?;
         Ok(row.is_some())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_materialized_view_rejects_multi_statement_and_write_sql() {
+        let ok = Schema::create_materialized_view("active_users", "SELECT id FROM users")
+            .to_sql(DatabaseBackend::Postgres)
+            .unwrap();
+        assert_eq!(
+            ok,
+            vec!["CREATE MATERIALIZED VIEW IF NOT EXISTS active_users AS SELECT id FROM users"]
+        );
+
+        let multi = Schema::create_materialized_view(
+            "active_users",
+            "SELECT id FROM users; DROP TABLE users",
+        )
+        .to_sql(DatabaseBackend::Postgres);
+        assert!(multi.is_err());
+
+        let write = Schema::create_materialized_view("active_users", "DELETE FROM users")
+            .to_sql(DatabaseBackend::Postgres);
+        assert!(write.is_err());
+    }
+
+    #[test]
+    fn mysql_emits_table_level_and_alter_foreign_keys() {
+        let create_stmts = Schema::create("orders", |t| {
+            t.id();
+            t.foreign_id("user_id").references("users").cascade_delete();
+        })
+        .to_sql(DatabaseBackend::MySql)
+        .unwrap();
+        assert_eq!(create_stmts.len(), 1);
+        assert!(
+            !create_stmts[0].contains("user_id BIGINT NOT NULL REFERENCES"),
+            "MySQL must not emit inline REFERENCES on column def: {}",
+            create_stmts[0]
+        );
+        assert!(
+            create_stmts[0]
+                .contains("FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE"),
+            "MySQL CREATE TABLE must emit table-level FOREIGN KEY: {}",
+            create_stmts[0]
+        );
+
+        let alter_stmts = Schema::table("orders", |t| {
+            t.foreign_id("org_id")
+                .references_col("orgs", "org_id")
+                .restrict_delete();
+        })
+        .to_sql(DatabaseBackend::MySql)
+        .unwrap();
+        assert_eq!(alter_stmts.len(), 2);
+        assert!(!alter_stmts[0].contains("REFERENCES"));
+        assert_eq!(
+            alter_stmts[1],
+            "ALTER TABLE orders ADD CONSTRAINT fk_orders_org_id FOREIGN KEY (org_id) REFERENCES orgs(org_id) ON DELETE RESTRICT"
+        );
+    }
+
+    #[test]
+    fn mysql_rejects_partial_indexes() {
+        let create_res = Schema::create("users", |t| {
+            t.id();
+            t.string("email");
+            t.unique_partial_index(&["email"], "deleted_at IS NULL");
+        })
+        .to_sql(DatabaseBackend::MySql);
+        assert!(create_res.is_err());
+
+        let alter_res = Schema::table("users", |t| {
+            t.partial_index(&["email"], "deleted_at IS NULL");
+        })
+        .to_sql(DatabaseBackend::MySql);
+        assert!(alter_res.is_err());
+
+        let pg_res = Schema::create("users", |t| {
+            t.id();
+            t.string("email");
+            t.unique_partial_index(&["email"], "deleted_at IS NULL");
+        })
+        .to_sql(DatabaseBackend::Postgres)
+        .unwrap();
+        assert!(pg_res[1].contains("WHERE (deleted_at IS NULL)"));
     }
 }

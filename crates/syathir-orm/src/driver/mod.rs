@@ -292,6 +292,33 @@ impl QueryResult {
             _ => Vec::new(),
         }
     }
+
+    pub fn column_type_name(&self, col: &str) -> Option<String> {
+        #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+        use sqlx::TypeInfo;
+        match &self.inner {
+            #[cfg(feature = "sqlite")]
+            RowInner::Sqlite(r) => r
+                .columns()
+                .iter()
+                .find(|c| c.name() == col)
+                .map(|c| c.type_info().name().to_string()),
+            #[cfg(feature = "postgres")]
+            RowInner::Postgres(r) => r
+                .columns()
+                .iter()
+                .find(|c| c.name() == col)
+                .map(|c| c.type_info().name().to_string()),
+            #[cfg(feature = "mysql")]
+            RowInner::MySql(r) => r
+                .columns()
+                .iter()
+                .find(|c| c.name() == col)
+                .map(|c| c.type_info().name().to_string()),
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
 }
 
 pub trait TryGetable: Sized {

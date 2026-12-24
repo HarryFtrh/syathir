@@ -20,6 +20,31 @@ pub fn compute_etag(bytes: &[u8]) -> String {
     format!("W/\"{hex}\"")
 }
 
+fn split_etag_list(header: &str) -> Vec<&str> {
+    let mut items = Vec::new();
+    let mut start = 0;
+    let mut in_quotes = false;
+    let mut escaped = false;
+
+    for (idx, ch) in header.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            ',' if !in_quotes => {
+                items.push(&header[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    items.push(&header[start..]);
+    items
+}
+
 pub fn matches_if_none_match(client_header: &str, etag: &str) -> bool {
     let trimmed_etag = etag.trim();
     let etag_unquoted = trimmed_etag
@@ -27,8 +52,11 @@ pub fn matches_if_none_match(client_header: &str, etag: &str) -> bool {
         .unwrap_or(trimmed_etag)
         .trim_matches('"');
 
-    for candidate in client_header.split(',') {
+    for candidate in split_etag_list(client_header) {
         let clean = candidate.trim();
+        if clean.is_empty() {
+            continue;
+        }
         if clean == "*" {
             return true;
         }
@@ -55,7 +83,7 @@ fn should_omit_from_304(name: &axum::http::HeaderName) -> bool {
 }
 
 pub async fn etag_middleware(req: Request, next: Next) -> Response {
-    let is_cacheable_method = req.method() == Method::GET || req.method() == Method::HEAD;
+    let is_get = req.method() == Method::GET;
     let if_none_match = req
         .headers()
         .get(IF_NONE_MATCH)
@@ -64,7 +92,7 @@ pub async fn etag_middleware(req: Request, next: Next) -> Response {
 
     let response = next.run(req).await;
 
-    if !is_cacheable_method || response.status() != StatusCode::OK {
+    if !is_get || response.status() != StatusCode::OK {
         return response;
     }
 
@@ -203,6 +231,8 @@ mod tests {
         ));
 
         assert!(!matches_if_none_match("\"nomatch\"", etag));
+        assert!(matches_if_none_match("\"a,b\", \"other\"", "\"a,b\""));
+        assert!(!matches_if_none_match("\"a,b\"", "\"a\""));
     }
 
     #[tokio::test]

@@ -250,15 +250,15 @@ pub trait Record: Sized + Send + Sync {
     async fn create<E: DbExec>(exec: &E, fields: &[(&str, Value)]) -> Result<Self> {
         let mut pairs: Vec<(&str, Value)> = fields.to_vec();
         enforce_write_scopes_dyn(exec, Self::SCOPE_COLS, Self::TABLE, &mut pairs)?;
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = now_timestamp_param(exec.as_query_conn().backend());
         if let Some(col) = Self::CREATED_AT_COL {
             if !pairs.iter().any(|(c, _)| *c == col) {
-                pairs.push((col, now.clone().into_param()));
+                pairs.push((col, now.clone()));
             }
         }
         if let Some(col) = Self::UPDATED_AT_COL {
             if !pairs.iter().any(|(c, _)| *c == col) {
-                pairs.push((col, now.into_param()));
+                pairs.push((col, now));
             }
         }
         let row = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
@@ -282,15 +282,15 @@ pub trait Record: Sized + Send + Sync {
         self.before_create(exec).await?;
         let mut pairs: Vec<(&str, Value)> = self.insert_fields().into_iter().collect();
         enforce_write_scopes_dyn(exec, Self::SCOPE_COLS, Self::TABLE, &mut pairs)?;
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = now_timestamp_param(exec.as_query_conn().backend());
         if let Some(col) = Self::CREATED_AT_COL {
             if !pairs.iter().any(|(c, _)| *c == col) {
-                pairs.push((col, now.clone().into_param()));
+                pairs.push((col, now.clone()));
             }
         }
         if let Some(col) = Self::UPDATED_AT_COL {
             if !pairs.iter().any(|(c, _)| *c == col) {
-                pairs.push((col, now.into_param()));
+                pairs.push((col, now));
             }
         }
         let row = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
@@ -308,17 +308,17 @@ pub trait Record: Sized + Send + Sync {
         if !pairs.iter().any(|(c, _)| *c == Self::PK) {
             pairs.insert(0, (Self::PK, self.pk_value()));
         }
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = now_timestamp_param(exec.as_query_conn().backend());
         if let Some(col) = Self::CREATED_AT_COL {
             if !pairs.iter().any(|(c, _)| *c == col) {
-                pairs.push((col, now.clone().into_param()));
+                pairs.push((col, now.clone()));
             }
         }
         if let Some(col) = Self::UPDATED_AT_COL {
             if let Some(slot) = pairs.iter_mut().find(|(c, _)| *c == col) {
-                slot.1 = now.into_param();
+                slot.1 = now;
             } else {
-                pairs.push((col, now.into_param()));
+                pairs.push((col, now));
             }
         }
         let scope_pairs = resolve_scope_pairs(exec, Self::SCOPE_COLS, Self::TABLE)?;
@@ -503,18 +503,28 @@ pub trait Record: Sized + Send + Sync {
         let mut pairs: Vec<(&str, Value)> = self.update_fields().into_iter().collect();
         enforce_write_scopes_dyn(exec, Self::SCOPE_COLS, Self::TABLE, &mut pairs)?;
         if let Some(col) = Self::UPDATED_AT_COL {
-            let now = chrono::Utc::now().to_rfc3339();
+            let now = now_timestamp_param(exec.as_query_conn().backend());
             if let Some(slot) = pairs.iter_mut().find(|(c, _)| *c == col) {
-                slot.1 = now.into_param();
+                slot.1 = now;
             } else {
-                pairs.push((col, now.into_param()));
+                pairs.push((col, now));
             }
         }
         let mut qb = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
             .where_eq(Self::PK, self.pk_value());
         qb = bind_scopes_to_qb(exec, qb, Self::SCOPE_COLS, Self::TABLE, false);
         if let (Some(vcol), Some(cur_ver)) = (Self::VERSION_COL, self.version_value()) {
-            pairs.push((vcol, (cur_ver + 1).into_param()));
+            let next_ver = cur_ver.checked_add(1).ok_or_else(|| {
+                SyathirError::Validation(format!(
+                    "Optimistic lock version overflow on `{}`",
+                    Self::TABLE
+                ))
+            })?;
+            if let Some(slot) = pairs.iter_mut().find(|(c, _)| *c == vcol) {
+                slot.1 = next_ver.into_param();
+            } else {
+                pairs.push((vcol, next_ver.into_param()));
+            }
             qb = qb.where_eq(vcol, cur_ver);
             let affected = qb.update(&pairs).await?;
             if affected == 0 {
@@ -597,12 +607,16 @@ pub trait Record: Sized + Send + Sync {
         let target_pk = format!("{}.{}", T::TABLE, T::PK);
         let pivot_target = format!("{pivot_table}.{target_fk_col}");
         let pivot_self = format!("{pivot_table}.{self_fk_col}");
-        T::query(exec)
+        let mut qb = QueryBuilder::new_conn(exec.as_query_conn(), T::TABLE)
             .select(&[&target_star])
             .join(pivot_table, &target_pk, &pivot_target)
-            .where_eq(&pivot_self, self.pk_value())
-            .get()
-            .await
+            .where_eq(&pivot_self, self.pk_value());
+        qb = bind_scopes_to_qb(exec, qb, T::SCOPE_COLS, T::TABLE, true);
+        if let Some(sd_col) = T::SOFT_DELETE_COL {
+            qb = qb.with_global_scope_null(&format!("{}.{sd_col}", T::TABLE));
+        }
+        let rows = qb.rows().await?;
+        rows.iter().map(T::from_row).collect()
     }
 
     async fn morph_many<C: Record, E: DbExec>(
@@ -771,6 +785,17 @@ where
         map.entry(key).or_default().push(child);
     }
     Ok(map)
+}
+
+pub(crate) fn now_timestamp_param(backend: crate::driver::DatabaseBackend) -> Value {
+    let now = chrono::Utc::now();
+    match backend {
+        crate::driver::DatabaseBackend::Postgres => Value::DateTime(Some(now)),
+        crate::driver::DatabaseBackend::MySql => Value::String(Some(Box::new(
+            now.format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
+        ))),
+        crate::driver::DatabaseBackend::Sqlite => Value::String(Some(Box::new(now.to_rfc3339()))),
+    }
 }
 
 fn parse_scope_param(raw: &str) -> Value {

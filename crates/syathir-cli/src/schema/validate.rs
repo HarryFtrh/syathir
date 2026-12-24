@@ -487,7 +487,7 @@ impl<'a> SemanticResolver<'a> {
                         }
                     }
                 },
-                Attribute::Min(_) => {
+                Attribute::Min(min_val) => {
                     if !matches!(
                         field.field_type,
                         FieldType::Int
@@ -509,6 +509,20 @@ impl<'a> SemanticResolver<'a> {
                             .with_help(
                                 "`@min` constraint can only be used on numeric or string/text fields",
                             ),
+                        );
+                    } else if matches!(field.field_type, FieldType::String(_) | FieldType::Text)
+                        && *min_val < 0
+                    {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0304",
+                                format!(
+                                    "field `{}.{}` has negative `@min({})` on string/text type",
+                                    model.name, field.name, min_val
+                                ),
+                                attr.span,
+                            )
+                            .with_help("string/text length `@min` must be non-negative"),
                         );
                     }
                 }

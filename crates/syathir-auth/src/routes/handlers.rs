@@ -172,6 +172,7 @@ fn extract_bearer_or_cookie(headers: &HeaderMap, cookie_name: &str) -> Option<St
                 .or_else(|| v.strip_prefix("bearer "))
         })
         .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
         .or_else(|| extract_session_token_with_name(headers, cookie_name))
 }
 
@@ -807,6 +808,9 @@ pub async fn refresh_token(
                 Ok(Some(_)) => {
                     store.revoke_all_for_subject(subj).await;
                     let _ = auth.tokens().revoke_all_for_subject(subj).await;
+                    if let Some(reg) = auth.session_registry() {
+                        let _ = reg.revoke_all_for_user_async(uid).await;
+                    }
                     return code_err(
                         StatusCode::FORBIDDEN,
                         ERR_CODE_ACCOUNT_SUSPENDED,
@@ -815,6 +819,10 @@ pub async fn refresh_token(
                 }
                 Ok(None) => {
                     store.revoke_all_for_subject(subj).await;
+                    let _ = auth.tokens().revoke_all_for_subject(subj).await;
+                    if let Some(reg) = auth.session_registry() {
+                        let _ = reg.revoke_all_for_user_async(uid).await;
+                    }
                     return success_err(
                         StatusCode::UNAUTHORIZED,
                         "Invalid or reused refresh token",

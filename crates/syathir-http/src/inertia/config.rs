@@ -98,10 +98,14 @@ pub fn resolve_vite_assets() -> String {
     };
 
     let safe_dev_url = crate::security::escape_html(&dev_url);
-    format!(
+    let fallback = format!(
         r#"<script type="module" src="{safe_dev_url}/@vite/client"></script>
     <script type="module" src="{safe_dev_url}/{entry}"></script>"#
-    )
+    );
+    if cacheable {
+        let _ = CACHED_MANIFEST_TAGS.set(fallback.clone());
+    }
+    fallback
 }
 
 pub fn render_tags_from_manifest(manifest_json: &str) -> Option<String> {

@@ -169,6 +169,22 @@ impl RustMigrator {
             let batch_names: std::collections::HashSet<String> =
                 rows.iter().filter_map(|r| r.str("name")).collect();
 
+            let registered_names: std::collections::HashSet<&str> =
+                self.migrations.iter().map(|m| m.name()).collect();
+            let mut missing: Vec<String> = batch_names
+                .iter()
+                .filter(|name| !registered_names.contains(name.as_str()))
+                .cloned()
+                .collect();
+            if !missing.is_empty() {
+                missing.sort();
+                return Err(SyathirError::Validation(format!(
+                    "Cannot roll back migration batch {batch}: unregistered migration(s): {}",
+                    missing.join(", ")
+                )));
+            }
+
+            let mut rolled_in_batch = 0usize;
             for m in self.migrations.iter().rev() {
                 if !batch_names.contains(m.name()) {
                     continue;
@@ -188,6 +204,10 @@ impl RustMigrator {
                     .await
                     .map_err(|e| SyathirError::Database(e.to_string()))?;
                 rolled.push(m.name().to_string());
+                rolled_in_batch += 1;
+            }
+            if rolled_in_batch == 0 {
+                break;
             }
         }
         Ok(rolled)

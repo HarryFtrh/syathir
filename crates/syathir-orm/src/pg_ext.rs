@@ -245,13 +245,19 @@ impl PgAdvisoryLockGuard {
     /// If unlocking fails, the connection is detached and closed so it is never returned
     /// to the pool while still holding the session advisory lock.
     pub async fn unlock(mut self) -> Result<bool> {
-        let Some(mut conn) = self.conn.take() else {
+        let key = self.key;
+        let res = {
+            let Some(conn) = self.conn.as_mut() else {
+                return Ok(false);
+            };
+            sqlx::query_scalar::<_, bool>("SELECT pg_advisory_unlock($1)")
+                .bind(key)
+                .fetch_one(&mut **conn)
+                .await
+        };
+        let Some(conn) = self.conn.take() else {
             return Ok(false);
         };
-        let res = sqlx::query_scalar::<_, bool>("SELECT pg_advisory_unlock($1)")
-            .bind(self.key)
-            .fetch_one(&mut *conn)
-            .await;
         handle_advisory_unlock_result(conn, res, |c| async move {
             let pg_conn = c.detach();
             let _ = sqlx::Connection::close(pg_conn).await;
@@ -297,19 +303,22 @@ pub async fn acquire_pg_advisory_lock(db: &Db, key: i64) -> Result<PgAdvisoryLoc
     let pool = db.conn.as_pg_pool().ok_or_else(|| {
         SyathirError::Config("acquire_pg_advisory_lock requires a PostgreSQL connection".into())
     })?;
-    let mut conn = pool
+    let conn = pool
         .acquire()
         .await
         .map_err(|e| SyathirError::Database(e.to_string()))?;
-    sqlx::query("SELECT pg_advisory_lock($1)")
-        .bind(key)
-        .execute(&mut *conn)
-        .await
-        .map_err(|e| SyathirError::Database(e.to_string()))?;
-    Ok(PgAdvisoryLockGuard {
+    let mut guard = PgAdvisoryLockGuard {
         conn: Some(conn),
         key,
-    })
+    };
+    if let Some(conn) = guard.conn.as_mut() {
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(key)
+            .execute(&mut **conn)
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+    }
+    Ok(guard)
 }
 
 /// Non-blocking variant of [`acquire_pg_advisory_lock`] using `pg_try_advisory_lock`.
@@ -322,21 +331,27 @@ pub async fn try_acquire_pg_advisory_lock(
     let pool = db.conn.as_pg_pool().ok_or_else(|| {
         SyathirError::Config("try_acquire_pg_advisory_lock requires a PostgreSQL connection".into())
     })?;
-    let mut conn = pool
+    let conn = pool
         .acquire()
         .await
         .map_err(|e| SyathirError::Database(e.to_string()))?;
-    let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-        .bind(key)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(|e| SyathirError::Database(e.to_string()))?;
-    if acquired {
-        Ok(Some(PgAdvisoryLockGuard {
-            conn: Some(conn),
-            key,
-        }))
+    let mut guard = PgAdvisoryLockGuard {
+        conn: Some(conn),
+        key,
+    };
+    let acquired: bool = if let Some(conn) = guard.conn.as_mut() {
+        sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+            .bind(key)
+            .fetch_one(&mut **conn)
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?
     } else {
+        false
+    };
+    if acquired {
+        Ok(Some(guard))
+    } else {
+        guard.conn = None;
         Ok(None)
     }
 }

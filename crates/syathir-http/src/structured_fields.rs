@@ -15,7 +15,8 @@ impl SfItem {
         match self {
             SfItem::Integer(i) => i.to_string(),
             SfItem::Decimal(d) => {
-                let s = format!("{d:.3}");
+                let finite = if d.is_finite() { *d } else { 0.0 };
+                let s = format!("{finite:.3}");
 
                 let s = s.trim_end_matches('0');
                 if s.ends_with('.') {
@@ -25,7 +26,17 @@ impl SfItem {
                 }
             }
             SfItem::String(s) => {
-                let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
+                let mut escaped = String::with_capacity(s.len());
+                for ch in s.chars() {
+                    if !ch.is_ascii() || (ch as u8) < 0x20 || (ch as u8) >= 0x7f {
+                        continue;
+                    }
+                    match ch {
+                        '\\' => escaped.push_str("\\\\"),
+                        '"' => escaped.push_str("\\\""),
+                        c => escaped.push(c),
+                    }
+                }
                 format!("\"{escaped}\"")
             }
             SfItem::Token(t) => t.clone(),
@@ -65,8 +76,8 @@ impl SfValue {
         self
     }
 
-    pub fn serialize(&self) -> String {
-        let mut out = self.item.serialize();
+    fn serialize_parameters(&self) -> String {
+        let mut out = String::new();
         for (k, v) in &self.parameters {
             if let SfItem::Boolean(true) = v {
                 out.push(';');
@@ -78,6 +89,12 @@ impl SfValue {
                 out.push_str(&v.serialize());
             }
         }
+        out
+    }
+
+    pub fn serialize(&self) -> String {
+        let mut out = self.item.serialize();
+        out.push_str(&self.serialize_parameters());
         out
     }
 }
@@ -115,8 +132,8 @@ impl SfDictionary {
         self.entries
             .iter()
             .map(|(k, v)| {
-                if v.item == SfItem::Boolean(true) && v.parameters.is_empty() {
-                    k.clone()
+                if v.item == SfItem::Boolean(true) {
+                    format!("{k}{}", v.serialize_parameters())
                 } else {
                     format!("{k}={}", v.serialize())
                 }
@@ -282,9 +299,22 @@ impl<'a> SfParser<'a> {
         }
         let slice = &self.input[start..self.pos];
         if is_decimal {
+            if let Some((_, frac)) = slice.split_once('.') {
+                if frac.is_empty() || frac.len() > 3 {
+                    return Err(SyathirError::Validation(
+                        "Invalid decimal fractional digits in structured field (expected 1-3 digits)"
+                            .into(),
+                    ));
+                }
+            }
             let val: f64 = slice.parse().map_err(|e| {
                 SyathirError::Validation(format!("Invalid decimal in structured field: {e}"))
             })?;
+            if !val.is_finite() {
+                return Err(SyathirError::Validation(
+                    "Non-finite decimal in structured field".into(),
+                ));
+            }
             Ok(SfItem::Decimal(val))
         } else {
             let val: i64 = slice.parse().map_err(|e| {
@@ -344,6 +374,17 @@ impl<'a> SfParser<'a> {
 
     fn parse_key(&mut self) -> Result<String> {
         let start = self.pos;
+        match self.peek() {
+            Some(ch) if ch.is_ascii_lowercase() || ch == '*' => {
+                self.pos += 1;
+            }
+            _ => {
+                return Err(SyathirError::Validation(
+                    "Invalid key start in structured field (expected lowercase letter or '*')"
+                        .into(),
+                ));
+            }
+        }
         while let Some(ch) = self.peek() {
             if ch.is_ascii_lowercase()
                 || ch.is_ascii_digit()
@@ -356,11 +397,6 @@ impl<'a> SfParser<'a> {
             } else {
                 break;
             }
-        }
-        if start == self.pos {
-            return Err(SyathirError::Validation(
-                "Empty key in structured field parameter".into(),
-            ));
         }
         Ok(self.input[start..self.pos].to_string())
     }
@@ -495,5 +531,36 @@ mod tests {
         assert_eq!(list.items[1].parameters[0].0, "taste");
         assert_eq!(list.items[2].item, SfItem::Integer(100));
         assert_eq!(list.items[3].item, SfItem::Boolean(true));
+    }
+
+    #[test]
+    fn test_rfc8941_edge_cases() {
+        assert_eq!(SfItem::Decimal(f64::NAN).serialize(), "0.0");
+        assert_eq!(SfItem::Decimal(f64::INFINITY).serialize(), "0.0");
+        assert_eq!(SfItem::String("a\r\nb\x7fc".into()).serialize(), "\"abc\"");
+
+        assert!(SfParser::new("1.").parse_item().is_err());
+        assert!(SfParser::new("1.1234").parse_item().is_err());
+        assert_eq!(
+            SfParser::new("1.25").parse_item().unwrap().item,
+            SfItem::Decimal(1.25)
+        );
+
+        assert!(SfParser::new("1foo=1").parse_dictionary().is_err());
+        assert!(SfParser::new("-foo=1").parse_dictionary().is_err());
+        assert!(SfParser::new("*foo=1").parse_dictionary().is_ok());
+
+        let mut dict = SfDictionary::new();
+        dict.insert(
+            "hit",
+            SfValue::new(SfItem::Boolean(true)).with_param("ttl", SfItem::Integer(60)),
+        );
+        assert_eq!(dict.serialize(), "hit;ttl=60");
+        let parsed = SfParser::new(&dict.serialize()).parse_dictionary().unwrap();
+        assert_eq!(parsed.get("hit").unwrap().item, SfItem::Boolean(true));
+        assert_eq!(
+            parsed.get("hit").unwrap().parameters,
+            vec![("ttl".into(), SfItem::Integer(60))]
+        );
     }
 }

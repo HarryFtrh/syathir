@@ -551,13 +551,17 @@ impl RequestBuilder {
     }
 
     pub fn query(mut self, key: &str, val: &str) -> Self {
-        let sep = if self.url.contains('?') { '&' } else { '?' };
-        self.url = format!(
-            "{}{sep}{}={}",
-            self.url,
-            urlencoding::encode(key),
-            urlencoding::encode(val)
-        );
+        let (base, fragment) = match self.url.split_once('#') {
+            Some((b, f)) => (b, Some(f)),
+            None => (self.url.as_str(), None),
+        };
+        let sep = if base.contains('?') { '&' } else { '?' };
+        let encoded_key = urlencoding::encode(key);
+        let encoded_val = urlencoding::encode(val);
+        self.url = match fragment {
+            Some(frag) => format!("{base}{sep}{encoded_key}={encoded_val}#{frag}"),
+            None => format!("{base}{sep}{encoded_key}={encoded_val}"),
+        };
         self
     }
 
@@ -621,7 +625,7 @@ impl RequestBuilder {
             None
         };
         let mut attempts = 0;
-        let max_attempts = 1 + self.retries;
+        let max_attempts = self.retries.saturating_add(1);
 
         loop {
             attempts += 1;
@@ -648,10 +652,12 @@ impl RequestBuilder {
                 Err(err) if !err.is_retryable() => {
                     if let Some(ref mut g) = cb_guard {
                         g.armed = false;
-                        if !matches!(
+                        if matches!(
                             err,
                             HttpClientError::BlockedUrl(_) | HttpClientError::ClientBuild(_)
                         ) {
+                            g.cb.release_half_open();
+                        } else {
                             g.cb.record_failure();
                         }
                     }
@@ -725,12 +731,12 @@ impl RequestBuilder {
         }
 
         let resp = req_builder.send().await.map_err(|e| {
-            let is_redirect = e.is_redirect();
-            let msg = e.without_url().to_string();
-            if is_redirect {
-                HttpClientError::BlockedUrl(msg)
+            if e.is_timeout() {
+                HttpClientError::Timeout(self.timeout.unwrap_or_default())
+            } else if e.is_redirect() {
+                HttpClientError::BlockedUrl(e.without_url().to_string())
             } else {
-                HttpClientError::Network(msg)
+                HttpClientError::Network(e.without_url().to_string())
             }
         })?;
 
@@ -958,5 +964,40 @@ mod tests {
         let err = broken.get("https://example.com").send().await.unwrap_err();
         assert!(matches!(err, HttpClientError::ClientBuild(_)));
         assert_eq!(cb.state(), CircuitState::Closed);
+    }
+
+    #[tokio::test]
+    async fn test_circuit_breaker_half_open_does_not_deadlock_on_blocked_url() {
+        let cb = Arc::new(CircuitBreaker::new(1, Duration::from_millis(15)));
+        cb.record_failure();
+        assert_eq!(cb.state(), CircuitState::Open);
+
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert_eq!(cb.state(), CircuitState::HalfOpen);
+
+        let client = HttpClient::new().with_circuit_breaker(cb.clone());
+        let err = client
+            .get("http://127.0.0.1/internal")
+            .send()
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HttpClientError::BlockedUrl(_)));
+        assert_eq!(cb.state(), CircuitState::HalfOpen);
+        assert!(
+            cb.allow(),
+            "HalfOpen probe slot must be released after BlockedUrl"
+        );
+        cb.record_success();
+        assert_eq!(cb.state(), CircuitState::Closed);
+    }
+
+    #[test]
+    fn test_query_preserves_url_fragment() {
+        let client = HttpClient::new();
+        let req = client
+            .get("https://example.com/docs#section")
+            .query("lang", "en")
+            .query("v", "2");
+        assert_eq!(req.url, "https://example.com/docs?lang=en&v=2#section");
     }
 }

@@ -28,6 +28,11 @@ fn validate_ddl_expr(expr: &str, kind: &str) -> Result<()> {
     while i < bytes.len() {
         let b = bytes[i];
         if in_single {
+            if b == b'\\' && i + 1 < bytes.len() && (bytes[i + 1] == b'\\' || bytes[i + 1] == b'\'')
+            {
+                i += 2;
+                continue;
+            }
             if b == b'\'' {
                 if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
                     i += 2;
@@ -135,18 +140,22 @@ impl ColumnDef {
     }
 
     pub fn default(&mut self, expr: impl Into<String>) -> &mut Self {
+        self.default_now = false;
         self.default_literal = None;
         self.default_expr = Some(expr.into());
         self
     }
 
     pub fn default_str(&mut self, value: &str) -> &mut Self {
+        self.default_now = false;
         self.default_expr = None;
         self.default_literal = Some(value.to_string());
         self
     }
 
     pub fn default_now(&mut self) -> &mut Self {
+        self.default_expr = None;
+        self.default_literal = None;
         self.default_now = true;
         self
     }
@@ -271,14 +280,16 @@ impl ColumnDef {
             validate_ddl_expr(expr, "DEFAULT")?;
             parts.push(format!("DEFAULT {expr}"));
         }
-        if let Some(ref fk) = self.fk {
-            let rt = validate_sql_ident(&fk.ref_table)?;
-            let rc = validate_sql_ident(&fk.ref_col)?;
-            let mut clause = format!("REFERENCES {rt}({rc})");
-            if let Some(action) = fk.on_delete {
-                clause.push_str(&format!(" ON DELETE {action}"));
+        if backend != DatabaseBackend::MySql {
+            if let Some(ref fk) = self.fk {
+                let rt = validate_sql_ident(&fk.ref_table)?;
+                let rc = validate_sql_ident(&fk.ref_col)?;
+                let mut clause = format!("REFERENCES {rt}({rc})");
+                if let Some(action) = fk.on_delete {
+                    clause.push_str(&format!(" ON DELETE {action}"));
+                }
+                parts.push(clause);
             }
-            parts.push(clause);
         }
 
         Ok(parts.join(" "))

@@ -265,8 +265,8 @@ impl ThrottleStore for DatabaseThrottleStore {
         };
         let table = table_ref.to_string();
         let now_ms = syathir_core::current_timestamp_ms();
-        let window_ms = config.window.as_millis() as i64;
-        let lockout_ms = config.lockout.as_millis() as i64;
+        let window_ms = i64::try_from(config.window.as_millis()).unwrap_or(i64::MAX);
+        let lockout_ms = i64::try_from(config.lockout.as_millis()).unwrap_or(i64::MAX);
 
         let backend = self.db.backend();
         let key_owned = key.to_string();
@@ -294,10 +294,14 @@ impl ThrottleStore for DatabaseThrottleStore {
                                     (0u32, win_start, prev_locked, true)
                                 } else {
                                     let within = now_ms.saturating_sub(win_start) <= window_ms;
-                                    let count = if within { prev_attempts + 1 } else { 1 };
+                                    let count = if within {
+                                        prev_attempts.saturating_add(1)
+                                    } else {
+                                        1
+                                    };
                                     let ws = if within { win_start } else { now_ms };
                                     if count >= max_attempts {
-                                        (0, now_ms, now_ms + lockout_ms, true)
+                                        (0, now_ms, now_ms.saturating_add(lockout_ms), true)
                                     } else {
                                         (count, ws, 0, false)
                                     }
@@ -305,7 +309,7 @@ impl ThrottleStore for DatabaseThrottleStore {
                             }
                             None => {
                                 if max_attempts <= 1 {
-                                    (0, now_ms, now_ms + lockout_ms, true)
+                                    (0, now_ms, now_ms.saturating_add(lockout_ms), true)
                                 } else {
                                     (1, now_ms, 0, false)
                                 }

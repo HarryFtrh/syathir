@@ -94,6 +94,21 @@ pub fn get_default_docs() -> Vec<DocItem> {
     ]
 }
 
+const MAX_LOCAL_DOC_BYTES: u64 = 5 * 1024 * 1024;
+
+fn percent_encode_path_segment(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
 pub fn collect_all_docs(project_root: &Path) -> Vec<DocItem> {
     let mut docs = get_default_docs();
 
@@ -103,6 +118,12 @@ pub fn collect_all_docs(project_root: &Path) -> Vec<DocItem> {
             for entry in entries.flatten() {
                 let p = entry.path();
                 if p.is_file() && p.extension().map(|e| e == "md").unwrap_or(false) {
+                    let Ok(meta) = std::fs::metadata(&p) else {
+                        continue;
+                    };
+                    if meta.len() > MAX_LOCAL_DOC_BYTES {
+                        continue;
+                    }
                     let file_stem = p
                         .file_stem()
                         .and_then(|s| s.to_str())
@@ -175,7 +196,7 @@ pub fn render_docs_shell(docs: &[DocItem], active_slug: &str) -> String {
                         {}
                     </a>
                 </li>"#,
-                esc(&item.slug),
+                percent_encode_path_segment(&item.slug),
                 active_class,
                 esc(&item.title)
             ));
@@ -295,6 +316,7 @@ pub fn render_docs_shell(docs: &[DocItem], active_slug: &str) -> String {
                 else if (line.trim() === '') {{ closeList(); }}
                 else {{ closeList(); html += '<p>' + renderInline(line) + '</p>'; }}
             }}
+            if (inCode) {{ html += '<pre><code>' + escHtml(codeBuf.join('\n')) + '</code></pre>'; }}
             closeList();
             return html;
         }}
@@ -317,7 +339,7 @@ pub fn render_docs_shell(docs: &[DocItem], active_slug: &str) -> String {
         safe_title,
         sidebar_html,
         esc(&active_doc.category),
-        esc(&active_doc.slug),
+        percent_encode_path_segment(&active_doc.slug),
         safe_content
     )
 }

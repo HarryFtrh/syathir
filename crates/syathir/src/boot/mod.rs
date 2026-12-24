@@ -156,9 +156,6 @@ impl AppBootExt for App {
             }
 
             let _mount_auth_routes = options.mount_auth_routes;
-            let _auto_migrate = options.auto_migrate;
-            let _skip_auto_migrate_for_cli_subcommand =
-                options.skip_auto_migrate_for_cli_subcommand;
             let mut app = App::with_app_config(config.clone()).with_health_checks();
 
             let is_prod =

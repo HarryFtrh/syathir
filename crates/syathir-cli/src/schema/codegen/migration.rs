@@ -354,27 +354,29 @@ PRAGMA foreign_keys=on;"
             );
         }
 
-        for idx in &model_diff.dropped_indexes {
-            let idx_name = format!("idx_{table_name}_{}", idx.column_name);
-            let unique = if idx.is_unique { "UNIQUE " } else { "" };
-            up_lines.push(drop_index_sql(dialect, &table_name, &idx_name));
-            model_down_lines.insert(
-                0,
-                format!(
+        if !sqlite_will_rebuild {
+            for idx in &model_diff.dropped_indexes {
+                let idx_name = format!("idx_{table_name}_{}", idx.column_name);
+                let unique = if idx.is_unique { "UNIQUE " } else { "" };
+                up_lines.push(drop_index_sql(dialect, &table_name, &idx_name));
+                model_down_lines.insert(
+                    0,
+                    format!(
+                        "CREATE {unique}INDEX {idx_name} ON {table_name} ({});",
+                        idx.column_name
+                    ),
+                );
+            }
+
+            for idx in &model_diff.added_indexes {
+                let idx_name = format!("idx_{table_name}_{}", idx.column_name);
+                let unique = if idx.is_unique { "UNIQUE " } else { "" };
+                up_lines.push(format!(
                     "CREATE {unique}INDEX {idx_name} ON {table_name} ({});",
                     idx.column_name
-                ),
-            );
-        }
-
-        for idx in &model_diff.added_indexes {
-            let idx_name = format!("idx_{table_name}_{}", idx.column_name);
-            let unique = if idx.is_unique { "UNIQUE " } else { "" };
-            up_lines.push(format!(
-                "CREATE {unique}INDEX {idx_name} ON {table_name} ({});",
-                idx.column_name
-            ));
-            model_down_lines.insert(0, drop_index_sql(dialect, &table_name, &idx_name));
+                ));
+                model_down_lines.insert(0, drop_index_sql(dialect, &table_name, &idx_name));
+            }
         }
 
         if pg_rls_changed {

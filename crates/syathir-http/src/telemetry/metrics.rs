@@ -147,10 +147,7 @@ impl MetricsRegistry {
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
             if !write.contains_key(&key) && write.len() >= self.config.max_cardinality {
-                let overflow_key = format!(
-                    "{}{{overflow=\"true\"}}",
-                    Self::escape_prometheus_label(name)
-                );
+                let overflow_key = "_overflow{overflow=\"true\"}".to_string();
                 let entry = write.entry(overflow_key).or_default();
                 entry.fetch_add(amount, Ordering::Relaxed);
                 return;
@@ -252,10 +249,7 @@ impl MetricsRegistry {
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
             if !write.contains_key(&key) && write.len() >= self.config.max_cardinality {
-                let overflow_key = format!(
-                    "{}{{overflow=\"true\"}}",
-                    Self::escape_prometheus_label(name)
-                );
+                let overflow_key = "_overflow{overflow=\"true\"}".to_string();
                 let entry = write
                     .entry(overflow_key)
                     .or_insert_with(|| Arc::new(HistogramData::new(&self.config.buckets)));

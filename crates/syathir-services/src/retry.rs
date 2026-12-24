@@ -153,8 +153,13 @@ impl RetryPolicy {
 }
 
 fn random_u64() -> u64 {
-    let [a, b, c, d, e, f, g, h, ..] = *uuid::Uuid::new_v4().as_bytes();
-    u64::from_le_bytes([a, b, c, d, e, f, g, h])
+    let mut bytes = [0u8; 8];
+    if getrandom::fill(&mut bytes).is_ok() {
+        u64::from_le_bytes(bytes)
+    } else {
+        let [a, b, c, d, e, f, g, h, ..] = *uuid::Uuid::new_v4().as_bytes();
+        u64::from_le_bytes([a, b, c, d, e, f, g, h])
+    }
 }
 
 fn random_jitter_ms(max_jitter_ms: u64) -> u64 {

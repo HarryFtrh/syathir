@@ -146,10 +146,16 @@ pub fn ts_type(schema: &Value) -> String {
     }
     for key in ["oneOf", "anyOf"] {
         if let Some(list) = schema.get(key).and_then(Value::as_array) {
+            if list.is_empty() {
+                return wrap_nullable("unknown".to_string());
+            }
             return wrap_nullable(list.iter().map(ts_type).collect::<Vec<_>>().join(" | "));
         }
     }
     if let Some(list) = schema.get("allOf").and_then(Value::as_array) {
+        if list.is_empty() {
+            return wrap_nullable("unknown".to_string());
+        }
         return wrap_nullable(list.iter().map(ts_type).collect::<Vec<_>>().join(" & "));
     }
     let (base, type_null) = match schema.get("type") {
@@ -420,6 +426,12 @@ pub fn generate_ts_from_openapi(spec: &Value) -> String {
         let mut args = Vec::new();
         let mut param_idents: BTreeMap<String, String> = BTreeMap::new();
         let mut used_idents: BTreeSet<String> = BTreeSet::new();
+        if op.body.is_some() {
+            used_idents.insert("body".to_string());
+        }
+        if op.has_query || op.method == "GET" {
+            used_idents.insert("query".to_string());
+        }
         for p in &op.path_params {
             let base = param_ident(p);
             let mut candidate = base.clone();

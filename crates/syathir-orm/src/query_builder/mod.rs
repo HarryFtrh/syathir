@@ -214,6 +214,10 @@ impl<'a> QueryBuilder<'a> {
         Self::new_conn(QueryConn::Db(conn), table)
     }
 
+    pub(crate) fn backend(&self) -> DatabaseBackend {
+        self.conn.backend()
+    }
+
     pub(crate) fn new_conn(conn: QueryConn<'a>, table: impl Into<String>) -> Self {
         Self {
             conn,

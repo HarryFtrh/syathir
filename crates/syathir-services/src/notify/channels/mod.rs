@@ -202,7 +202,10 @@ impl SqlDatabaseChannel {
         let stmt = Statement::from_sql_and_values(
             backend,
             sql,
-            [notifiable_id.to_string().into(), (limit as i64).into()],
+            [
+                notifiable_id.to_string().into(),
+                i64::try_from(limit.max(1)).unwrap_or(i64::MAX).into(),
+            ],
         );
 
         let rows =
@@ -238,7 +241,10 @@ impl SqlDatabaseChannel {
         let stmt = Statement::from_sql_and_values(
             backend,
             sql,
-            [notifiable_id.to_string().into(), (limit as i64).into()],
+            [
+                notifiable_id.to_string().into(),
+                i64::try_from(limit.max(1)).unwrap_or(i64::MAX).into(),
+            ],
         );
 
         let rows = self.db.query_all(stmt).await.map_err(|e| {

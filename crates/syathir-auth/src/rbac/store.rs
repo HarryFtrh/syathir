@@ -379,9 +379,13 @@ impl DatabaseRbacStore {
         self.tables.validate()?;
         let t = &self.tables;
         let p1 = syathir_orm::sql_placeholder(self.db.backend(), 1);
-        let sel_sql = format!("SELECT id, is_system FROM {} WHERE code = {p1}", t.roles);
-        let row = self
+        let tx = self
             .db
+            .begin()
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        let sel_sql = format!("SELECT id, is_system FROM {} WHERE code = {p1}", t.roles);
+        let row = tx
             .query_one(&sel_sql, syathir_orm::params![code.to_string()])
             .await
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
@@ -392,11 +396,6 @@ impl DatabaseRbacStore {
             return Err(syathir_core::SyathirError::Forbidden);
         }
         let role_id = row.i64_or("id", 0);
-        let tx = self
-            .db
-            .begin()
-            .await
-            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
         let del_rp = format!("DELETE FROM {} WHERE role_id = {p1}", t.role_permissions);
         tx.exec(&del_rp, syathir_orm::params![role_id])
             .await
@@ -405,11 +404,17 @@ impl DatabaseRbacStore {
         tx.exec(&del_ur, syathir_orm::params![role_id])
             .await
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
-        let del_r = format!("DELETE FROM {} WHERE id = {p1}", t.roles);
+        let del_r = format!(
+            "DELETE FROM {} WHERE id = {p1} AND is_system = FALSE",
+            t.roles
+        );
         let affected = tx
             .exec(&del_r, syathir_orm::params![role_id])
             .await
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        if affected == 0 {
+            return Err(syathir_core::SyathirError::Forbidden);
+        }
         tx.commit()
             .await
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
@@ -684,7 +689,7 @@ impl DatabaseRbacStore {
         for code in codes {
             let module = code
                 .trim_start_matches('!')
-                .split('.')
+                .split([':', '.'])
                 .next()
                 .unwrap_or("general")
                 .to_string();
@@ -948,14 +953,6 @@ impl DatabaseRbacStore {
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
         let mut roles: Vec<String> = role_rows.iter().filter_map(|r| r.str("code")).collect();
 
-        if roles.is_empty() {
-            if let Ok(Some(primary_code)) = self.role_code_by_user_id(user_id).await {
-                if !primary_code.is_empty() {
-                    roles.push(primary_code);
-                }
-            }
-        }
-
         let rp_sql = format!(
             "SELECT DISTINCT p.code FROM {} ur \
              JOIN {} rp ON rp.role_id = ur.role_id \
@@ -1010,7 +1007,8 @@ impl DatabaseRbacStore {
             if let Some(code) = row.str("code") {
                 let deny = row_bool_flag(&row, "is_deny");
                 if deny {
-                    perms.push(format!("!{code}"));
+                    let clean = code.trim_start_matches('!');
+                    perms.push(format!("!{clean}"));
                 } else if !perms.contains(&code) {
                     perms.push(code);
                 }

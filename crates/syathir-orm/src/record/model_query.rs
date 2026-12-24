@@ -723,7 +723,7 @@ impl<'a, M: Record> ModelQuery<'a, M> {
         let mut pairs: Vec<(&str, Value)> = fields.to_vec();
         if let Some(col) = M::UPDATED_AT_COL {
             if !pairs.iter().any(|(c, _)| *c == col) {
-                pairs.push((col, chrono::Utc::now().to_rfc3339().into_param()));
+                pairs.push((col, super::now_timestamp_param(self.inner.backend())));
             }
         }
         self.inner.update(&pairs).await
@@ -740,7 +740,7 @@ impl<'a, M: Record> ModelQuery<'a, M> {
         let mut pairs: Vec<(&str, Value)> = fields.to_vec();
         if let Some(col) = M::UPDATED_AT_COL {
             if !pairs.iter().any(|(c, _)| *c == col) {
-                pairs.push((col, chrono::Utc::now().to_rfc3339().into_param()));
+                pairs.push((col, super::now_timestamp_param(self.inner.backend())));
             }
         }
         self.inner
@@ -785,7 +785,7 @@ impl<'a, M: Record> ModelQuery<'a, M> {
         let mut pairs: Vec<(&str, Value)> = fields.to_vec();
         if let Some(col) = M::UPDATED_AT_COL {
             if !pairs.iter().any(|(c, _)| *c == col) {
-                pairs.push((col, chrono::Utc::now().to_rfc3339().into_param()));
+                pairs.push((col, super::now_timestamp_param(self.inner.backend())));
             }
         }
         let rows = self.inner.update_returning_rows(&pairs).await?;

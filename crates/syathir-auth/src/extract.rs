@@ -439,6 +439,7 @@ pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
                 .or_else(|| v.strip_prefix("bearer "))
         })
         .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
         .or_else(|| {
             let cookie_name = auth_opt
                 .as_ref()

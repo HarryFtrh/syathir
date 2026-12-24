@@ -199,14 +199,35 @@ impl RefreshTokenStore {
     }
 
     #[cfg(feature = "redis")]
-    async fn redis_conn(
+    async fn redis_with_retry<T, F, Fut>(
         conn: &syathir_redis::SharedRedisConn,
-    ) -> Result<redis::aio::MultiplexedConnection> {
-        conn.get().await.map_err(|e| {
-            syathir_core::SyathirError::Internal(format!(
-                "Redis refresh store connection error: {e}"
-            ))
-        })
+        retry_on_io: bool,
+        mut op: F,
+    ) -> Result<T>
+    where
+        F: FnMut(redis::aio::MultiplexedConnection) -> Fut,
+        Fut: std::future::Future<Output = std::result::Result<T, redis::RedisError>>,
+    {
+        let max_attempts = if retry_on_io { 2 } else { 1 };
+        for attempt in 0..max_attempts {
+            let (c, epoch) = conn.get_with_epoch().await.map_err(|e| {
+                syathir_core::SyathirError::Internal(format!(
+                    "Redis refresh store connection error: {e}"
+                ))
+            })?;
+            match op(c).await {
+                Ok(val) => return Ok(val),
+                Err(e) => {
+                    conn.invalidate_if_epoch(epoch).await;
+                    if attempt + 1 < max_attempts && (e.is_io_error() || e.is_connection_dropped())
+                    {
+                        continue;
+                    }
+                    return Err(syathir_core::SyathirError::Internal(e.to_string()));
+                }
+            }
+        }
+        unreachable!("retry loop always returns")
     }
 
     async fn save_record(&self, hash: String, subject: String, family_id: String) -> Result<()> {
@@ -272,6 +293,7 @@ impl RefreshTokenStore {
             RefreshBackend::Redis { conn, prefix } => {
                 use redis::AsyncCommands;
                 let ttl_secs = self.refresh_ttl.as_secs().max(1);
+                let ttl_i64 = i64::try_from(ttl_secs).unwrap_or(i64::MAX);
                 let now_ms = chrono::Utc::now().timestamp_millis();
                 let exp_ms = now_ms.saturating_add(
                     i64::try_from(self.refresh_ttl.as_millis()).unwrap_or(i64::MAX),
@@ -284,30 +306,25 @@ impl RefreshTokenStore {
                 };
                 let payload = serde_json::to_string(&rec)
                     .map_err(|e| syathir_core::SyathirError::Internal(e.to_string()))?;
-                let mut c = Self::redis_conn(conn).await?;
                 let rk = format!("{prefix}:rt:{hash}");
                 let sk = format!("{prefix}:subj:{subject}");
                 let fk = format!("{prefix}:fam:{family_id}");
-                let _: () = c
-                    .set_ex(&rk, payload, ttl_secs)
-                    .await
-                    .map_err(|e| syathir_core::SyathirError::Internal(e.to_string()))?;
-                let _: () = c
-                    .sadd(&sk, &hash)
-                    .await
-                    .map_err(|e| syathir_core::SyathirError::Internal(e.to_string()))?;
-                let _: () = c
-                    .expire(&sk, ttl_secs as i64)
-                    .await
-                    .map_err(|e| syathir_core::SyathirError::Internal(e.to_string()))?;
-                let _: () = c
-                    .sadd(&fk, &hash)
-                    .await
-                    .map_err(|e| syathir_core::SyathirError::Internal(e.to_string()))?;
-                let _: () = c
-                    .expire(&fk, ttl_secs as i64)
-                    .await
-                    .map_err(|e| syathir_core::SyathirError::Internal(e.to_string()))?;
+                Self::redis_with_retry(conn, true, |mut c| {
+                    let rk = rk.clone();
+                    let sk = sk.clone();
+                    let fk = fk.clone();
+                    let payload = payload.clone();
+                    let hash = hash.clone();
+                    async move {
+                        let _: () = c.set_ex(&rk, payload, ttl_secs).await?;
+                        let _: () = c.sadd(&sk, &hash).await?;
+                        let _: () = c.expire(&sk, ttl_i64).await?;
+                        let _: () = c.sadd(&fk, &hash).await?;
+                        let _: () = c.expire(&fk, ttl_i64).await?;
+                        Ok(())
+                    }
+                })
+                .await?;
                 Ok(())
             }
         }
@@ -372,17 +389,22 @@ impl RefreshTokenStore {
             #[cfg(feature = "redis")]
             RefreshBackend::Redis { conn, prefix } => {
                 use redis::AsyncCommands;
-                let Ok(mut c) = Self::redis_conn(conn).await else {
-                    return 0;
-                };
                 let sk = format!("{prefix}:subj:{subject}");
-                let hashes: Vec<String> = c.smembers(&sk).await.unwrap_or_default();
-                let count = hashes.len();
-                for h in hashes {
-                    let _: std::result::Result<(), _> = c.del(format!("{prefix}:rt:{h}")).await;
-                }
-                let _: std::result::Result<(), _> = c.del(&sk).await;
-                count
+                Self::redis_with_retry(conn, true, |mut c| {
+                    let sk = sk.clone();
+                    let prefix = prefix.clone();
+                    async move {
+                        let hashes: Vec<String> = c.smembers(&sk).await?;
+                        let count = hashes.len();
+                        for h in hashes {
+                            let _: () = c.del(format!("{prefix}:rt:{h}")).await?;
+                        }
+                        let _: () = c.del(&sk).await?;
+                        Ok(count)
+                    }
+                })
+                .await
+                .unwrap_or(0)
             }
         }
     }
@@ -429,8 +451,13 @@ impl RefreshTokenStore {
             #[cfg(feature = "redis")]
             RefreshBackend::Redis { conn, prefix } => {
                 use redis::AsyncCommands;
-                let mut c = Self::redis_conn(conn).await.ok()?;
-                let raw: Option<String> = c.get(format!("{prefix}:rt:{hash}")).await.ok()?;
+                let rk = format!("{prefix}:rt:{hash}");
+                let raw: Option<String> = Self::redis_with_retry(conn, true, |mut c| {
+                    let rk = rk.clone();
+                    async move { c.get(&rk).await }
+                })
+                .await
+                .ok()?;
                 let rec: PersistedRefreshRecord = serde_json::from_str(&raw?).ok()?;
                 if rec.used || chrono::Utc::now().timestamp_millis() >= rec.expires_at_ms {
                     return None;
@@ -477,17 +504,22 @@ impl RefreshTokenStore {
             #[cfg(feature = "redis")]
             RefreshBackend::Redis { conn, prefix } => {
                 use redis::AsyncCommands;
-                let Ok(mut c) = Self::redis_conn(conn).await else {
-                    return 0;
-                };
                 let fk = format!("{prefix}:fam:{family_id}");
-                let hashes: Vec<String> = c.smembers(&fk).await.unwrap_or_default();
-                let count = hashes.len();
-                for h in hashes {
-                    let _: std::result::Result<(), _> = c.del(format!("{prefix}:rt:{h}")).await;
-                }
-                let _: std::result::Result<(), _> = c.del(&fk).await;
-                count
+                Self::redis_with_retry(conn, true, |mut c| {
+                    let fk = fk.clone();
+                    let prefix = prefix.clone();
+                    async move {
+                        let hashes: Vec<String> = c.smembers(&fk).await?;
+                        let count = hashes.len();
+                        for h in hashes {
+                            let _: () = c.del(format!("{prefix}:rt:{h}")).await?;
+                        }
+                        let _: () = c.del(&fk).await?;
+                        Ok(count)
+                    }
+                })
+                .await
+                .unwrap_or(0)
             }
         }
     }
@@ -534,8 +566,13 @@ impl RefreshTokenStore {
             #[cfg(feature = "redis")]
             RefreshBackend::Redis { conn, prefix } => {
                 use redis::AsyncCommands;
-                let mut c = Self::redis_conn(conn).await.ok()?;
-                let raw: Option<String> = c.get(format!("{prefix}:rt:{hash}")).await.ok()?;
+                let rk = format!("{prefix}:rt:{hash}");
+                let raw: Option<String> = Self::redis_with_retry(conn, true, |mut c| {
+                    let rk = rk.clone();
+                    async move { c.get(&rk).await }
+                })
+                .await
+                .ok()?;
                 let rec: PersistedRefreshRecord = serde_json::from_str(&raw?).ok()?;
                 if rec.used || chrono::Utc::now().timestamp_millis() >= rec.expires_at_ms {
                     return None;
@@ -722,17 +759,22 @@ if rem < 1 then rem = 1 end
 redis.call('SET', KEYS[1], cjson.encode(rec), 'EX', rem)
 return {'OK', tostring(rec.subject or ''), tostring(rec.family_id or '')}
 "#;
-                let mut c = Self::redis_conn(conn).await?;
                 let rk = format!("{prefix}:rt:{hash}");
                 let now_ms = chrono::Utc::now().timestamp_millis();
-                let script = redis::Script::new(ROTATE_LUA);
-                let reply: Vec<String> = script
-                    .key(&rk)
-                    .arg(now_ms)
-                    .arg(prefix)
-                    .invoke_async(&mut c)
-                    .await
-                    .map_err(|e| syathir_core::SyathirError::Internal(e.to_string()))?;
+                let reply: Vec<String> = Self::redis_with_retry(conn, false, |mut c| {
+                    let rk = rk.clone();
+                    let prefix = prefix.clone();
+                    async move {
+                        let script = redis::Script::new(ROTATE_LUA);
+                        script
+                            .key(&rk)
+                            .arg(now_ms)
+                            .arg(&prefix)
+                            .invoke_async(&mut c)
+                            .await
+                    }
+                })
+                .await?;
                 match reply.first().map(String::as_str) {
                     Some("OK") if reply.len() >= 3 => Some((reply[1].clone(), reply[2].clone())),
                     Some("REUSED") if reply.len() >= 2 => {

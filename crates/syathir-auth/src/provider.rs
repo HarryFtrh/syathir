@@ -673,7 +673,18 @@ impl UserProvider for DatabaseUserProvider {
             ))
             .await
             .map_err(|e| {
-                syathir_core::SyathirError::Database(format!("Failed to create user: {e}"))
+                let msg = e.to_string();
+                let lower = msg.to_ascii_lowercase();
+                if lower.contains("unique constraint")
+                    || lower.contains("duplicate key")
+                    || lower.contains("duplicate entry")
+                    || lower.contains("23505")
+                    || lower.contains("1062")
+                {
+                    syathir_core::SyathirError::Validation("Email is already registered".into())
+                } else {
+                    syathir_core::SyathirError::Database(format!("Failed to create user: {msg}"))
+                }
             })?;
 
         Ok(self.find_by_email(&clean_email).await?.map(|r| r.user))

@@ -597,6 +597,27 @@ pub fn render_scalar_html(spec_url_or_json: &str, title: &str) -> String {
     )
 }
 
+fn expand_placeholders(template: &str, replacements: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(pos) = rest.find("{{") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        if let Some((placeholder, value)) = replacements
+            .iter()
+            .find(|(placeholder, _)| after.starts_with(placeholder))
+        {
+            out.push_str(value);
+            rest = &after[placeholder.len()..];
+        } else {
+            out.push_str("{{");
+            rest = &after[2..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn render_scalar_html_with_asset(
     spec_url_or_json: &str,
     title: &str,
@@ -623,11 +644,19 @@ pub fn render_scalar_html_with_asset_and_integrity(
         )
     };
 
-    include_str!("assets/scalar.html")
-        .replace("{{TITLE}}", &crate::security::escape_html(title))
-        .replace("{{DATA_ATTR}}", &data_attr)
-        .replace("{{SCRIPT_SRC}}", &crate::security::escape_html(script_src))
-        .replace("{{INTEGRITY_ATTR}}", &format_integrity_attr(integrity))
+    let escaped_title = crate::security::escape_html(title);
+    let escaped_script_src = crate::security::escape_html(script_src);
+    let integrity_attr = format_integrity_attr(integrity);
+
+    expand_placeholders(
+        include_str!("assets/scalar.html"),
+        &[
+            ("{{TITLE}}", &escaped_title),
+            ("{{DATA_ATTR}}", &data_attr),
+            ("{{SCRIPT_SRC}}", &escaped_script_src),
+            ("{{INTEGRITY_ATTR}}", &integrity_attr),
+        ],
+    )
 }
 
 pub fn render_swagger_html(spec_url_or_json: &str, title: &str) -> String {
@@ -691,24 +720,27 @@ pub fn render_swagger_html_with_assets_and_integrity(
         format!("url: '{}',", escaped_url)
     };
 
-    include_str!("assets/swagger.html")
-        .replace("{{TITLE}}", &crate::security::escape_html(title))
-        .replace("{{URL_CONFIG}}", &url_config)
-        .replace("{{CSS_URL}}", &crate::security::escape_html(css_url))
-        .replace(
-            "{{CSS_INTEGRITY_ATTR}}",
-            &format_integrity_attr(css_integrity),
-        )
-        .replace("{{BUNDLE_URL}}", &crate::security::escape_html(bundle_url))
-        .replace(
-            "{{BUNDLE_INTEGRITY_ATTR}}",
-            &format_integrity_attr(bundle_integrity),
-        )
-        .replace("{{PRESET_URL}}", &crate::security::escape_html(preset_url))
-        .replace(
-            "{{PRESET_INTEGRITY_ATTR}}",
-            &format_integrity_attr(preset_integrity),
-        )
+    let escaped_title = crate::security::escape_html(title);
+    let escaped_css_url = crate::security::escape_html(css_url);
+    let css_integrity_attr = format_integrity_attr(css_integrity);
+    let escaped_bundle_url = crate::security::escape_html(bundle_url);
+    let bundle_integrity_attr = format_integrity_attr(bundle_integrity);
+    let escaped_preset_url = crate::security::escape_html(preset_url);
+    let preset_integrity_attr = format_integrity_attr(preset_integrity);
+
+    expand_placeholders(
+        include_str!("assets/swagger.html"),
+        &[
+            ("{{TITLE}}", &escaped_title),
+            ("{{URL_CONFIG}}", &url_config),
+            ("{{CSS_URL}}", &escaped_css_url),
+            ("{{CSS_INTEGRITY_ATTR}}", &css_integrity_attr),
+            ("{{BUNDLE_URL}}", &escaped_bundle_url),
+            ("{{BUNDLE_INTEGRITY_ATTR}}", &bundle_integrity_attr),
+            ("{{PRESET_URL}}", &escaped_preset_url),
+            ("{{PRESET_INTEGRITY_ATTR}}", &preset_integrity_attr),
+        ],
+    )
 }
 
 #[cfg(test)]

@@ -120,7 +120,7 @@ impl AbacRule {
         }
         for (key, allowed) in &self.allowed_values {
             if allowed.is_empty() {
-                continue;
+                return false;
             }
             let Some(val) = ctx.str_attr(key) else {
                 return false;
@@ -211,7 +211,8 @@ impl RbacPolicy {
         abac_rules: &[AbacRule],
         ctx: &AbacContext,
     ) -> bool {
-        if !self.allows_multi(role_codes, granted_permissions, required) {
+        let req = required.trim();
+        if !self.allows_multi(role_codes, granted_permissions, req) {
             return false;
         }
         if role_codes.iter().any(|r| self.is_super_role(r.as_ref())) {
@@ -219,7 +220,7 @@ impl RbacPolicy {
         }
         let matching_rules: Vec<&AbacRule> = abac_rules
             .iter()
-            .filter(|rule| permission_matches(&rule.permission, required))
+            .filter(|rule| permission_matches(&rule.permission, req))
             .collect();
         if matching_rules.is_empty() {
             return true;
@@ -309,28 +310,7 @@ impl RbacPolicy {
             for perm in granted_permissions {
                 let raw = perm.as_ref().trim();
                 if let Some(rest) = raw.strip_prefix('!') {
-                    let p = rest.trim();
-                    if p == "*" {
-                        rules.push(CaslRule {
-                            action: cfg.super_action.clone(),
-                            subject: cfg.super_subject.clone(),
-                            inverted: true,
-                        });
-                    } else if let Some((subj, act)) = p.split_once(':') {
-                        rules.push(CaslRule {
-                            action: if act == "*" {
-                                cfg.super_action.clone()
-                            } else {
-                                act.to_string()
-                            },
-                            subject: if subj == "*" {
-                                cfg.super_subject.clone()
-                            } else {
-                                subj.to_string()
-                            },
-                            inverted: true,
-                        });
-                    }
+                    push_casl_rules_for_perm(&mut rules, rest.trim(), true, cfg);
                 }
             }
             return rules;
@@ -342,47 +322,71 @@ impl RbacPolicy {
                 Some(rest) => (true, rest.trim()),
                 None => (false, raw),
             };
-            if p == "*" {
+            push_casl_rules_for_perm(&mut rules, p, inverted, cfg);
+        }
+        rules
+    }
+}
+
+fn push_casl_rules_for_perm(
+    rules: &mut Vec<CaslRule>,
+    p: &str,
+    inverted: bool,
+    cfg: &CaslMappingConfig,
+) {
+    if p == "*" {
+        rules.push(CaslRule {
+            action: cfg.super_action.clone(),
+            subject: cfg.super_subject.clone(),
+            inverted,
+        });
+        return;
+    }
+    if let Some(subject) = cfg
+        .read_prefixes
+        .iter()
+        .find_map(|pfx| p.strip_prefix(pfx.as_str()))
+    {
+        if !subject.is_empty() {
+            rules.push(CaslRule {
+                action: cfg.read_action.clone(),
+                subject: if subject == "*" {
+                    cfg.super_subject.clone()
+                } else {
+                    subject.to_string()
+                },
+                inverted,
+            });
+        }
+    } else if let Some((subject, action)) = p.split_once(':') {
+        if !subject.is_empty() && !action.is_empty() {
+            let mapped_subject = if subject == "*" {
+                cfg.super_subject.clone()
+            } else {
+                subject.to_string()
+            };
+            if action == "*" {
                 rules.push(CaslRule {
                     action: cfg.super_action.clone(),
-                    subject: cfg.super_subject.clone(),
+                    subject: mapped_subject,
                     inverted,
                 });
-                continue;
-            }
-            if let Some(subject) = cfg
-                .read_prefixes
-                .iter()
-                .find_map(|pfx| p.strip_prefix(pfx.as_str()))
-            {
-                if !subject.is_empty() {
+            } else if action == cfg.write_suffix {
+                for act in &cfg.write_actions {
                     rules.push(CaslRule {
-                        action: cfg.read_action.clone(),
-                        subject: subject.to_string(),
+                        action: act.clone(),
+                        subject: mapped_subject.clone(),
                         inverted,
                     });
                 }
-            } else if let Some((subject, action)) = p.split_once(':') {
-                if !subject.is_empty() && !action.is_empty() {
-                    if action == cfg.write_suffix {
-                        for act in &cfg.write_actions {
-                            rules.push(CaslRule {
-                                action: act.clone(),
-                                subject: subject.to_string(),
-                                inverted,
-                            });
-                        }
-                    } else {
-                        rules.push(CaslRule {
-                            action: action.to_string(),
-                            subject: subject.to_string(),
-                            inverted,
-                        });
-                    }
-                }
+            } else {
+                rules.push(CaslRule {
+                    action: action.to_string(),
+                    subject: mapped_subject,
+                    inverted,
+                });
             }
         }
-        rules
     }
 }
 
@@ -465,7 +469,9 @@ impl RbacRegistry {
         role_code: &str,
         granted_permissions: &[S],
     ) -> bool {
-        let normalized = normalize_rbac_path(path);
+        let Some(normalized) = normalize_rbac_path_checked(path) else {
+            return false;
+        };
         let path = normalized.as_str();
         let Some(rule) = self.rules.iter().find(|r| {
             let pfx = r.path_prefix.as_str();
@@ -499,7 +505,7 @@ impl RbacRegistry {
     }
 }
 
-fn decode_percent_once(input: &str) -> String {
+fn decode_percent_once(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -516,13 +522,13 @@ fn decode_percent_once(input: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+    String::from_utf8(out).ok()
 }
 
-fn normalize_rbac_path(raw: &str) -> String {
+fn normalize_rbac_path_checked(raw: &str) -> Option<String> {
     let mut decoded = raw.to_string();
     for _ in 0..3 {
-        let next = decode_percent_once(&decoded);
+        let next = decode_percent_once(&decoded)?;
         if next == decoded {
             break;
         }
@@ -541,14 +547,14 @@ fn normalize_rbac_path(raw: &str) -> String {
         }
     }
     if segments.is_empty() {
-        return "/".to_string();
+        return Some("/".to_string());
     }
     let mut out = String::from("/");
     out.push_str(&segments.join("/"));
     if has_trailing_slash && !out.ends_with('/') {
         out.push('/');
     }
-    out
+    Some(out)
 }
 
 #[cfg(feature = "database")]

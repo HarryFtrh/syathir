@@ -8,7 +8,7 @@
 
 ### 1. Prerequisites & Installation
 
-- **Rust**: 1.85+ (edition 2021)
+- **Rust**: 1.94+ (edition 2021)
 - **Database**: PostgreSQL 15+ (default; SQLite & MySQL are opt-in)
 - **Node.js**: 20+ (only if using Inertia frontend: Vue 3 / Svelte 5 / React 18)
 
@@ -157,7 +157,7 @@ syathir = { version = "3.0.1", features = ["testing"] }
 
 ### 1. Prasyarat & Instalasi
 
-- **Rust**: 1.85+ (edition 2021)
+- **Rust**: 1.94+ (edition 2021)
 - **Database**: PostgreSQL 15+ (default; SQLite & MySQL bersifat opt-in)
 - **Node.js**: 20+ (hanya jika pakai frontend Inertia: Vue 3 / Svelte 5 / React 18)
 

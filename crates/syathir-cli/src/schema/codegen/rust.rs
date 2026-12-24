@@ -143,12 +143,36 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager, modular: bool) ->
 
     let mut relations = Vec::new();
     let current_mod = to_snake(&model.name);
+    let mut fk_target_counts: HashMap<&str, usize> = HashMap::new();
+    for f in &model.fields {
+        if let Some(fk) = &f.foreign_key {
+            *fk_target_counts
+                .entry(fk.target_model_name.as_str())
+                .or_insert(0) += 1;
+        }
+    }
+    let mut used_rel_fns: std::collections::HashSet<String> = std::collections::HashSet::new();
     for f in &model.fields {
         if let Some(fk) = &f.foreign_key {
             let target = &fk.target_model_name;
-            let rel_fn = to_snake(target);
-            let target_mod = to_snake(target);
             let fk_field = &f.name;
+            let base_rel = if fk_target_counts.get(target.as_str()).copied().unwrap_or(0) > 1 {
+                to_snake(fk_field.strip_suffix("_id").unwrap_or(fk_field))
+            } else {
+                to_snake(target)
+            };
+            let rel_fn = if used_rel_fns.insert(base_rel.clone()) {
+                base_rel
+            } else {
+                let mut candidate = to_snake(fk_field);
+                let mut suffix = 2usize;
+                while !used_rel_fns.insert(candidate.clone()) {
+                    candidate = format!("{}_{suffix}", to_snake(fk_field));
+                    suffix += 1;
+                }
+                candidate
+            };
+            let target_mod = to_snake(target);
             let fk_type = field_to_rust_type(f, modular);
             let fk_expr = if is_field_copy(f) {
                 format!("self.{fk_field}")
@@ -422,41 +446,18 @@ pub fn generate_repository_rs(model: &Model, manager: &StubManager, modular: boo
             continue;
         }
 
-        let is_password = matches!(col.as_str(), "password" | "password_hash");
-        if is_password {
-            if f.optional {
-                insert_lines.push(format!(
-                    r#"        if let Some(raw_pw) = payload.{col} {{
-            let hashed = syathir::auth::hash_password(&raw_pw).map_err(|e| SyathirError::Internal(e.to_string()))?;
-            fields.push(({name}::COL_{col_upper}, hashed.into_param()));
-        }}"#
-                ));
-            } else {
-                insert_lines.push(format!(
-                    r#"        let hashed_{col} = syathir::auth::hash_password(&payload.{col}).map_err(|e| SyathirError::Internal(e.to_string()))?;
-        fields.push(({name}::COL_{col_upper}, hashed_{col}.into_param()));"#
-                ));
-            }
-            update_lines.push(format!(
-                r#"        if let Some(raw_pw) = payload.{col} {{
-            let hashed = syathir::auth::hash_password(&raw_pw).map_err(|e| SyathirError::Internal(e.to_string()))?;
-            fields.push(({name}::COL_{col_upper}, hashed.into_param()));
-        }}"#
-            ));
-        } else {
-            if f.optional {
-                insert_lines.push(format!(
-                    "        if let Some(v) = payload.{col} {{ fields.push(({name}::COL_{col_upper}, v.into_param())); }}"
-                ));
-            } else {
-                insert_lines.push(format!(
-                    "        fields.push(({name}::COL_{col_upper}, payload.{col}.into_param()));"
-                ));
-            }
-            update_lines.push(format!(
+        if f.optional {
+            insert_lines.push(format!(
                 "        if let Some(v) = payload.{col} {{ fields.push(({name}::COL_{col_upper}, v.into_param())); }}"
             ));
+        } else {
+            insert_lines.push(format!(
+                "        fields.push(({name}::COL_{col_upper}, payload.{col}.into_param()));"
+            ));
         }
+        update_lines.push(format!(
+            "        if let Some(v) = payload.{col} {{ fields.push(({name}::COL_{col_upper}, v.into_param())); }}"
+        ));
     }
 
     let stub = manager.load_stub("rust/repository.rs.stub");

@@ -141,7 +141,7 @@ impl InertiaResponse {
     pub fn with_deferred_group(mut self, group: &str, prop: &str) -> Self {
         if self.is_partial {
             if let serde_json::Value::Object(ref mut map) = self.page.props {
-                if !self.partial_data.is_empty() && !self.partial_data.iter().any(|d| d == prop) {
+                if !self.partial_data.iter().any(|d| d == prop) {
                     map.remove(prop);
                 }
                 if !self.partial_except.is_empty() && self.partial_except.iter().any(|e| e == prop)

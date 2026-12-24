@@ -14,7 +14,7 @@ use syathir::prelude::*;
 pub fn routes() -> Router {
     RouteGroup::prefix("/api/v1")
         .get("/ping", || async { ok(json!({ "pong": true })) })
-        .post("/orders", create_order)
+        .post("/checkout", checkout)
         .auto_crud::<Order>("/orders") // GET/POST /orders, GET/PUT/DELETE /orders/{id}
         .into_router()
 }
@@ -166,7 +166,7 @@ use syathir::prelude::*;
 pub fn routes() -> Router {
     RouteGroup::prefix("/api/v1")
         .get("/ping", || async { ok(json!({ "pong": true })) })
-        .post("/orders", create_order)
+        .post("/checkout", checkout)
         .auto_crud::<Order>("/orders") // otomatis GET/POST /orders & GET/PUT/DELETE /orders/{id}
         .into_router()
 }

@@ -330,7 +330,14 @@ pub async fn serve_file_with_range(
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
     let mut file = tokio::fs::File::open(path).await?;
-    let total_len = file.metadata().await?.len();
+    let meta = file.metadata().await?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let total_len = meta.len();
 
     let (status, start, remaining, content_range_hdr) =
         if let Some(range_str) = headers.get(RANGE).and_then(|v| v.to_str().ok()) {

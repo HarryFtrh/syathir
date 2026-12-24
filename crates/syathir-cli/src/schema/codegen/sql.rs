@@ -522,8 +522,7 @@ pub fn rls_cast_for_type(ty: &ResolvedType) -> &'static str {
     match ty {
         ResolvedType::Uuid => "::uuid",
         ResolvedType::String(_) | ResolvedType::Text | ResolvedType::Enum { .. } => "::text",
-        ResolvedType::Int => "::integer",
-        ResolvedType::Id | ResolvedType::BigInt => "::bigint",
+        ResolvedType::Int | ResolvedType::Id | ResolvedType::BigInt => "::bigint",
         _ => "::bigint",
     }
 }
@@ -702,7 +701,9 @@ pub fn to_snake_plural(name: &str) -> String {
     if snake.ends_with('y')
         && !snake.ends_with("ay")
         && !snake.ends_with("ey")
+        && !snake.ends_with("iy")
         && !snake.ends_with("oy")
+        && !snake.ends_with("uy")
     {
         snake.pop();
         snake.push_str("ies");
@@ -710,6 +711,7 @@ pub fn to_snake_plural(name: &str) -> String {
         || snake.ends_with("sh")
         || snake.ends_with("ch")
         || snake.ends_with('x')
+        || snake.ends_with('z')
     {
         snake.push_str("es");
     } else {

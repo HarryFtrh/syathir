@@ -3,7 +3,6 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
 
 use chrono::Utc;
 use tracing_subscriber::fmt::MakeWriter;
@@ -180,7 +179,7 @@ pub async fn flush_otlp() -> usize {
 
 enum LogWriterMsg {
     Bytes(Vec<u8>),
-    Flush(mpsc::SyncSender<()>),
+    Flush(Option<mpsc::SyncSender<()>>),
 }
 
 struct DailyFileState {
@@ -262,7 +261,9 @@ impl DailyFileMakeWriter {
                     if let Some(ref mut f) = state.file {
                         let _ = f.flush();
                     }
-                    let _ = ack.try_send(());
+                    if let Some(ack) = ack {
+                        let _ = ack.try_send(());
+                    }
                 }
             }
         }
@@ -284,11 +285,16 @@ impl DailyFileMakeWriter {
     }
 
     fn flush_file(&self) -> io::Result<()> {
-        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
-        if self.tx.try_send(LogWriterMsg::Flush(ack_tx)).is_ok() {
-            let _ = ack_rx.recv_timeout(Duration::from_secs(2));
-        }
+        let _ = self.tx.try_send(LogWriterMsg::Flush(None));
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn flush_sync(&self) {
+        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+        if self.tx.try_send(LogWriterMsg::Flush(Some(ack_tx))).is_ok() {
+            let _ = ack_rx.recv_timeout(std::time::Duration::from_secs(2));
+        }
     }
 }
 
@@ -427,6 +433,7 @@ mod tests {
         let mut w = maker.make_writer();
         writeln!(w, "hello syathir log").unwrap();
         w.flush().unwrap();
+        maker.flush_sync();
 
         let today = Utc::now().format("%Y-%m-%d").to_string();
         let written = fs::read_to_string(dir.join(format!("logs/app-{today}.log"))).unwrap();

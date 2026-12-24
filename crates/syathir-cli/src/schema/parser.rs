@@ -522,7 +522,7 @@ impl Parser {
                             TokenKind::FloatNumber(f) => expr.push_str(&f.to_string()),
                             TokenKind::StringLit(s) => {
                                 expr.push('\'');
-                                expr.push_str(s);
+                                expr.push_str(&s.replace('\'', "''"));
                                 expr.push('\'');
                             }
                             TokenKind::Eof => break,

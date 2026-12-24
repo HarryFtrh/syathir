@@ -451,37 +451,58 @@ where
         }
     }
 
-    loop {
-        tokio::select! {
-            Some(frame) = out_rx.recv() => {
-                if let Ok(text) = serde_json::to_string(&frame) {
-                    if write_frame(&mut writer, &WsMessage::Text(text)).await.is_err() {
-                        break;
-                    }
-                }
+    let (ws_tx, mut ws_rx) = mpsc::channel::<WsMessage>(256);
+
+    let writer_task = tokio::spawn(async move {
+        loop {
+            let msg = tokio::select! {
+                biased;
+                maybe_ws = ws_rx.recv() => match maybe_ws {
+                    Some(m) => m,
+                    None => break,
+                },
+                maybe_frame = out_rx.recv() => match maybe_frame {
+                    Some(frame) => match serde_json::to_string(&frame) {
+                        Ok(text) => WsMessage::Text(text),
+                        Err(_) => continue,
+                    },
+                    None => break,
+                },
+            };
+            if write_frame(&mut writer, &msg).await.is_err() {
+                break;
             }
-            incoming = crate::realtime::ws::read_client_message(&mut reader, &mut assembler) => {
-                match incoming {
-                    Ok(Some(WsMessage::Text(txt))) => {
-                        if let Ok(cmd) = serde_json::from_str::<RealtimeCommand>(&txt) {
-                            if let Some(reply) = session.handle_command(cmd).await {
-                                if let Ok(out_txt) = serde_json::to_string(&reply) {
-                                    if write_frame(&mut writer, &WsMessage::Text(out_txt)).await.is_err() {
-                                        break;
-                                    }
-                                }
+        }
+    });
+
+    while let Ok(Some(msg)) =
+        crate::realtime::ws::read_client_message(&mut reader, &mut assembler).await
+    {
+        match msg {
+            WsMessage::Text(txt) => {
+                if let Ok(cmd) = serde_json::from_str::<RealtimeCommand>(&txt) {
+                    if let Some(reply) = session.handle_command(cmd).await {
+                        if let Ok(out_txt) = serde_json::to_string(&reply) {
+                            if ws_tx.send(WsMessage::Text(out_txt)).await.is_err() {
+                                break;
                             }
                         }
                     }
-                    Ok(Some(WsMessage::Ping(p))) => {
-                        let _ = write_frame(&mut writer, &WsMessage::Pong(p)).await;
-                    }
-                    Ok(Some(WsMessage::Close)) | Ok(None) | Err(_) => break,
-                    _ => {}
                 }
             }
+            WsMessage::Ping(p) => {
+                if ws_tx.send(WsMessage::Pong(p)).await.is_err() {
+                    break;
+                }
+            }
+            WsMessage::Close => break,
+            _ => {}
         }
     }
+
+    drop(ws_tx);
+    drop(session);
+    let _ = writer_task.await;
 }
 
 #[cfg(test)]
@@ -659,5 +680,121 @@ mod tests {
             })
             .await;
         assert!(presence.list("presence-lobby").is_empty());
+    }
+
+    fn encode_masked_client_text_frame(payload: &str) -> Vec<u8> {
+        let bytes = payload.as_bytes();
+        let mask = [0x37u8, 0xfa, 0x21, 0x3d];
+        let mut frame = Vec::with_capacity(6 + bytes.len());
+        frame.push(0x81); // FIN + Text opcode
+        assert!(bytes.len() < 126);
+        frame.push(0x80 | (bytes.len() as u8)); // MASK bit + len
+        frame.extend_from_slice(&mask);
+        for (i, &b) in bytes.iter().enumerate() {
+            frame.push(b ^ mask[i % 4]);
+        }
+        frame
+    }
+
+    #[tokio::test]
+    async fn serve_realtime_ws_stream_preserves_split_client_frame_during_concurrent_broadcasts() {
+        use tokio::io::AsyncWriteExt;
+
+        let hub = Arc::new(BroadcastHub::new());
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let server_task = tokio::spawn(serve_realtime_ws_stream(server_io, hub.clone()));
+
+        let (mut client_read, mut client_write) = tokio::io::split(client_io);
+
+        // 1. Read handshake frame
+        let hs = crate::realtime::ws::read_frame(&mut client_read)
+            .await
+            .unwrap()
+            .unwrap();
+        let WsMessage::Text(hs_txt) = hs else {
+            panic!("expected handshake text frame");
+        };
+        let hs_frame: RealtimeServerFrame = serde_json::from_str(&hs_txt).unwrap();
+        assert_eq!(hs_frame.event, "syathir:connection_established");
+
+        // 2. Subscribe to a public channel
+        let sub_cmd = r#"{"event":"syathir:subscribe","channel":"public-chat"}"#;
+        client_write
+            .write_all(&encode_masked_client_text_frame(sub_cmd))
+            .await
+            .unwrap();
+        client_write.flush().await.unwrap();
+
+        let sub_reply = crate::realtime::ws::read_frame(&mut client_read)
+            .await
+            .unwrap()
+            .unwrap();
+        let WsMessage::Text(sub_txt) = sub_reply else {
+            panic!("expected subscribe reply text frame");
+        };
+        let sub_frame: RealtimeServerFrame = serde_json::from_str(&sub_txt).unwrap();
+        assert_eq!(sub_frame.event, "syathir:subscription_succeeded");
+
+        // 3. Send only the first half of a client ping frame
+        let ping_frame_bytes = encode_masked_client_text_frame(r#"{"event":"pusher:ping"}"#);
+        let split_at = 7; // header (6 bytes) + 1 byte of payload
+        client_write
+            .write_all(&ping_frame_bytes[..split_at])
+            .await
+            .unwrap();
+        client_write.flush().await.unwrap();
+
+        // Give the server reader task a moment to block mid-frame
+        tokio::task::yield_now().await;
+
+        // 4. Publish concurrent outbound broadcasts while the client frame is half-sent
+        for i in 0..3 {
+            hub.publish("public-chat", "chat.msg", json!({ "seq": i }))
+                .await;
+        }
+        for i in 0..3 {
+            let bc = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                crate::realtime::ws::read_frame(&mut client_read),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+            let WsMessage::Text(bc_txt) = bc else {
+                panic!("expected broadcast text frame");
+            };
+            let bc_frame: RealtimeServerFrame = serde_json::from_str(&bc_txt).unwrap();
+            assert_eq!(bc_frame.event, "chat.msg");
+            assert_eq!(bc_frame.data.unwrap()["seq"], i);
+        }
+
+        // 5. Send the remaining bytes of the split client ping frame
+        client_write
+            .write_all(&ping_frame_bytes[split_at..])
+            .await
+            .unwrap();
+        client_write.flush().await.unwrap();
+
+        // 6. Server must decode the split frame cleanly and reply with syathir:pong
+        let pong = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            crate::realtime::ws::read_frame(&mut client_read),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+        let WsMessage::Text(pong_txt) = pong else {
+            panic!("expected pong text frame");
+        };
+        let pong_frame: RealtimeServerFrame = serde_json::from_str(&pong_txt).unwrap();
+        assert_eq!(pong_frame.event, "syathir:pong");
+
+        drop(client_write);
+        drop(client_read);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server_task)
+            .await
+            .unwrap();
     }
 }

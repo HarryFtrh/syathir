@@ -341,7 +341,19 @@ fn row_to_json_map(row: &QueryResult) -> JsonValue {
             map.insert(col, JsonValue::Null);
             continue;
         }
-        let val = if let Ok(Some(n)) = row.try_get::<Option<i64>>("", &col) {
+        let is_bool_col = row.column_type_name(&col).is_some_and(|t| {
+            let up = t.to_ascii_uppercase();
+            up == "BOOL" || up == "BOOLEAN" || up == "TINYINT(1)"
+        });
+        let val = if is_bool_col {
+            if let Ok(Some(b)) = row.try_get::<Option<bool>>("", &col) {
+                JsonValue::from(b)
+            } else if let Ok(Some(n)) = row.try_get::<Option<i64>>("", &col) {
+                JsonValue::from(n != 0)
+            } else {
+                JsonValue::Null
+            }
+        } else if let Ok(Some(n)) = row.try_get::<Option<i64>>("", &col) {
             if let Ok(Some(s)) = row.try_get::<Option<String>>("", &col) {
                 if s != n.to_string() {
                     JsonValue::from(s)

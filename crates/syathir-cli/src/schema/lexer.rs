@@ -276,7 +276,7 @@ impl<'a> Lexer<'a> {
         .boxed())
     }
 
-    fn lex_number(&mut self, _start_pos: Position) -> DiagnosticResult<TokenKind> {
+    fn lex_number(&mut self, start_pos: Position) -> DiagnosticResult<TokenKind> {
         let mut s = String::new();
         if self.peek() == Some('-') {
             s.push('-');
@@ -302,11 +302,34 @@ impl<'a> Lexer<'a> {
             }
         }
 
+        let end_pos = self.current_position();
         if has_dot {
-            let val: f64 = s.parse().unwrap_or(0.0);
+            let val: f64 = s.parse().map_err(|_| {
+                Diagnostic::error(
+                    "E0002",
+                    format!("Invalid or overflowing float literal `{s}`"),
+                    Span::new(start_pos, end_pos),
+                )
+                .boxed()
+            })?;
+            if !val.is_finite() {
+                return Err(Diagnostic::error(
+                    "E0002",
+                    format!("Float literal `{s}` overflows finite f64 range"),
+                    Span::new(start_pos, end_pos),
+                )
+                .boxed());
+            }
             Ok(TokenKind::FloatNumber(val))
         } else {
-            let val: i64 = s.parse().unwrap_or(0);
+            let val: i64 = s.parse().map_err(|_| {
+                Diagnostic::error(
+                    "E0002",
+                    format!("Integer literal `{s}` overflows i64 range"),
+                    Span::new(start_pos, end_pos),
+                )
+                .boxed()
+            })?;
             Ok(TokenKind::Number(val))
         }
     }

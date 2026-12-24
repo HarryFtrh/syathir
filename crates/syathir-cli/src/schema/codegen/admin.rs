@@ -159,7 +159,7 @@ const visibleResources = computed(() =>
     fs::write(
         &resource_path,
         r#"<script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { Head } from '@inertiajs/vue3';
 import { useAbility } from '../../composables/useAbility';
 import AdminLayout from './AdminLayout.vue';
@@ -270,6 +270,7 @@ function exportCsv() {
 }
 
 function openCreate() {
+  Object.keys(form).forEach((k) => delete form[k]);
   editingId.value = null;
   for (const f of resource.value.fields) {
     if (f.editable) form[f.name] = f.inputType === 'checkbox' ? false : '';
@@ -278,6 +279,7 @@ function openCreate() {
 }
 
 function openEdit(row) {
+  Object.keys(form).forEach((k) => delete form[k]);
   editingId.value = row[resource.value.pk];
   for (const f of resource.value.fields) {
     if (f.editable) form[f.name] = row[f.name] ?? '';
@@ -338,6 +340,16 @@ function goPage(next) {
   page.value = Math.min(lastPage.value, Math.max(1, next));
   fetchRows();
 }
+
+watch(
+  () => props.slug,
+  () => {
+    page.value = 1;
+    search.value = '';
+    selectedIds.value = [];
+    fetchRows();
+  },
+);
 
 onMounted(fetchRows);
 </script>
@@ -525,7 +537,7 @@ const ADMIN_RESOURCES: &[&str] = &[
 fn ensure_admin_access(auth: &AuthUser) -> std::result::Result<(), ApiError> {{
     auth.ensure_active()
         .map_err(|_| ApiError::forbidden_with("Account is inactive"))?;
-    if auth.has_role("admin") || auth.ensure_permission("admin.access").is_ok() {{
+    if auth.has_role("admin") || auth.ensure_permission("admin:access").is_ok() {{
         Ok(())
     }} else {{
         Err(ApiError::forbidden_with("Admin access required"))
@@ -540,13 +552,13 @@ fn ensure_resource_permission(
     ensure_admin_access(auth)?;
     if auth.has_role("admin")
         || auth
-            .ensure_permission(&format!("{{slug}}.{{action}}"))
+            .ensure_permission(&format!("{{slug}}:{{action}}"))
             .is_ok()
     {{
         Ok(())
     }} else {{
         Err(ApiError::forbidden_with(format!(
-            "Missing admin permission '{{slug}}.{{action}}'"
+            "Missing admin permission '{{slug}}:{{action}}'"
         )))
     }}
 }}

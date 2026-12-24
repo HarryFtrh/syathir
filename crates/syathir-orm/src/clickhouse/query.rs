@@ -59,11 +59,11 @@ impl IntoClickHouseParam for bool {
 }
 
 macro_rules! impl_ch_int_param {
-    ($($ty:ty),* $(,)?) => {
+    ($ch_type:literal => $($ty:ty),* $(,)?) => {
         $(
             impl IntoClickHouseParam for $ty {
                 fn clickhouse_type(&self) -> &'static str {
-                    "Int64"
+                    $ch_type
                 }
                 fn clickhouse_value(&self) -> String {
                     self.to_string()
@@ -73,7 +73,8 @@ macro_rules! impl_ch_int_param {
     };
 }
 
-impl_ch_int_param!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
+impl_ch_int_param!("Int64" => i8, i16, i32, i64, isize);
+impl_ch_int_param!("UInt64" => u8, u16, u32, u64, usize);
 
 impl IntoClickHouseParam for f32 {
     fn clickhouse_type(&self) -> &'static str {

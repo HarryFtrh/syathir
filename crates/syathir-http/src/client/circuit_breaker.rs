@@ -73,6 +73,13 @@ impl CircuitBreaker {
         }
     }
 
+    pub fn release_half_open(&self) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.state == CircuitState::HalfOpen {
+            g.half_open_in_flight = false;
+        }
+    }
+
     pub fn record_success(&self) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.state = CircuitState::Closed;

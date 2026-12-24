@@ -157,7 +157,7 @@ fn eval_condition(expr: &str, data: &serde_json::Value) -> bool {
         return compare_values(&resolve_operand(lhs, data), &resolve_operand(rhs, data))
             == Some(std::cmp::Ordering::Greater);
     }
-    is_truthy(get_json_value(data, trimmed))
+    is_truthy(resolve_operand(trimmed, data).as_ref())
 }
 
 fn find_matching_paren(s: &str) -> Option<usize> {
@@ -535,4 +535,22 @@ fn interpolate_variables(template: &str, data: &serde_json::Value) -> String {
     }
 
     out
+}
+
+#[cfg(test)]
+mod boolean_literal_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_if_boolean_literals() {
+        let data = json!({});
+        assert_eq!(render_template("@if(true)yes@else no@endif", &data), "yes");
+        assert_eq!(render_template("@if(!true)yes@else no@endif", &data), " no");
+        assert_eq!(render_template("@if(false)yes@else no@endif", &data), " no");
+        assert_eq!(
+            render_template("@if(!false)yes@else no@endif", &data),
+            "yes"
+        );
+    }
 }

@@ -145,7 +145,8 @@ impl OAuthStateStore {
                 };
                 let backend = db.get_database_backend();
                 let now_ms = chrono::Utc::now().timestamp_millis();
-                let exp_ms = now_ms.saturating_add((ttl as i64).saturating_mul(1000));
+                let exp_ms = now_ms
+                    .saturating_add(i64::try_from(ttl).unwrap_or(i64::MAX).saturating_mul(1000));
                 let (p1, p2, p3) = if backend == syathir_orm::DatabaseBackend::Postgres {
                     ("$1", "$2", "$3")
                 } else {

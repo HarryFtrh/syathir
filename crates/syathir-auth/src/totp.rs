@@ -17,17 +17,22 @@ pub const MAX_TOTP_TOLERANCE_STEPS: u64 = 10;
 pub const MAX_GLOBAL_TOTP_CACHE_SIZE: usize = 10_000;
 
 static GLOBAL_TOTP_STEPS: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashMap<String, u64>>,
+    std::sync::Mutex<std::collections::HashMap<String, (u64, u64)>>,
 > = std::sync::OnceLock::new();
 
-fn global_totp_steps() -> &'static std::sync::Mutex<std::collections::HashMap<String, u64>> {
+fn global_totp_steps() -> &'static std::sync::Mutex<std::collections::HashMap<String, (u64, u64)>> {
     GLOBAL_TOTP_STEPS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-fn secret_cache_key(secret_base32: &str) -> String {
+fn secret_cache_key(secret_base32: &str, step_secs: u64, digits: u32) -> String {
     use sha2::Digest;
-    let digest = sha2::Sha256::digest(secret_base32.as_bytes());
-    hex::encode(digest)
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(secret_base32.as_bytes());
+    hasher.update(b":");
+    hasher.update(step_secs.to_le_bytes());
+    hasher.update(b":");
+    hasher.update(digits.to_le_bytes());
+    hex::encode(hasher.finalize())
 }
 
 #[derive(Clone)]
@@ -179,8 +184,11 @@ impl Totp {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
 
-        let cache_key = secret_cache_key(&self.secret_base32);
-        let combined_prev = match (*instance_guard, global_guard.get(&cache_key).copied()) {
+        let cache_key = secret_cache_key(&self.secret_base32, self.step_secs, self.digits);
+        let combined_prev = match (
+            *instance_guard,
+            global_guard.get(&cache_key).map(|&(step, _)| step),
+        ) {
             (Some(a), Some(b)) => Some(a.max(b)),
             (Some(a), None) => Some(a),
             (None, Some(b)) => Some(b),
@@ -191,22 +199,29 @@ impl Totp {
         if ok {
             if let Some(step) = tracker {
                 *instance_guard = Some(step);
+                let window_secs = self
+                    .step_secs
+                    .saturating_mul(MAX_TOTP_TOLERANCE_STEPS.saturating_mul(2).saturating_add(1));
+                let expires_at = step
+                    .saturating_mul(self.step_secs)
+                    .saturating_add(window_secs)
+                    .max(timestamp.saturating_add(window_secs));
                 if global_guard.len() >= MAX_GLOBAL_TOTP_CACHE_SIZE
                     && !global_guard.contains_key(&cache_key)
                 {
-                    let cutoff = step.saturating_sub(MAX_TOTP_TOLERANCE_STEPS * 2);
-                    global_guard.retain(|_, &mut s| s >= cutoff);
+                    let now_ts = timestamp.max(Self::now_secs());
+                    global_guard.retain(|_, &mut (_, exp)| exp >= now_ts);
                     if global_guard.len() >= MAX_GLOBAL_TOTP_CACHE_SIZE {
                         if let Some(min_key) = global_guard
                             .iter()
-                            .min_by_key(|(_, &s)| s)
+                            .min_by_key(|(_, &(_, exp))| exp)
                             .map(|(k, _)| k.clone())
                         {
                             global_guard.remove(&min_key);
                         }
                     }
                 }
-                global_guard.insert(cache_key, step);
+                global_guard.insert(cache_key, (step, expires_at));
             }
         }
         ok
@@ -462,7 +477,15 @@ impl MemoryTotpStore {
 #[async_trait::async_trait]
 impl TotpStore for MemoryTotpStore {
     async fn save(&self, user_id: i64, state: UserTotpState) -> Result<()> {
-        self.entries.write().await.insert(user_id, state);
+        let mut entries = self.entries.write().await;
+        let secret_changed = entries
+            .get(&user_id)
+            .is_some_and(|prev| prev.secret_base32 != state.secret_base32);
+        entries.insert(user_id, state);
+        drop(entries);
+        if secret_changed {
+            self.last_steps.write().await.remove(&user_id);
+        }
         Ok(())
     }
 
@@ -690,21 +713,51 @@ impl TotpStore for DatabaseTotpStore {
         use syathir_orm::{ConnectionTrait, DatabaseBackend, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table)?;
         let backend = self.db.get_database_backend();
-        let encrypted_secret = encrypt_totp_secret(user_id, &state.secret_base32)?;
+        let sel_sql = if backend == DatabaseBackend::Postgres {
+            format!("SELECT secret_base32 FROM {table} WHERE user_id = $1 LIMIT 1")
+        } else {
+            format!("SELECT secret_base32 FROM {table} WHERE user_id = ? LIMIT 1")
+        };
+        let existing_unchanged = match self
+            .db
+            .query_one(Statement::from_sql_and_values(
+                backend,
+                &sel_sql,
+                [user_id.into()],
+            ))
+            .await
+        {
+            Ok(Some(row)) => row.try_get::<String>("", "secret_base32").ok().filter(|s| {
+                s.starts_with(TOTP_ENC_PREFIX_V2)
+                    && decrypt_totp_secret(user_id, s).ok().as_deref()
+                        == Some(state.secret_base32.as_str())
+            }),
+            _ => None,
+        };
+        let encrypted_secret = match existing_unchanged {
+            Some(existing) => existing,
+            None => encrypt_totp_secret(user_id, &state.secret_base32)?,
+        };
         let codes_json = serde_json::to_string(&state.recovery_codes)
             .map_err(|e| SyathirError::Internal(format!("TOTP recovery_codes encode: {e}")))?;
         let sql = match backend {
             DatabaseBackend::Postgres => format!(
                 "INSERT INTO {table} (user_id, secret_base32, enabled, recovery_codes) VALUES ($1, $2, $3, $4) \
-                 ON CONFLICT (user_id) DO UPDATE SET secret_base32 = EXCLUDED.secret_base32, enabled = EXCLUDED.enabled, recovery_codes = EXCLUDED.recovery_codes"
+                 ON CONFLICT (user_id) DO UPDATE SET \
+                 last_verified_step = CASE WHEN {table}.secret_base32 <> EXCLUDED.secret_base32 THEN NULL ELSE {table}.last_verified_step END, \
+                 secret_base32 = EXCLUDED.secret_base32, enabled = EXCLUDED.enabled, recovery_codes = EXCLUDED.recovery_codes"
             ),
             DatabaseBackend::MySql => format!(
                 "INSERT INTO {table} (user_id, secret_base32, enabled, recovery_codes) VALUES (?, ?, ?, ?) \
-                 ON DUPLICATE KEY UPDATE secret_base32 = VALUES(secret_base32), enabled = VALUES(enabled), recovery_codes = VALUES(recovery_codes)"
+                 ON DUPLICATE KEY UPDATE \
+                 last_verified_step = CASE WHEN secret_base32 <> VALUES(secret_base32) THEN NULL ELSE last_verified_step END, \
+                 secret_base32 = VALUES(secret_base32), enabled = VALUES(enabled), recovery_codes = VALUES(recovery_codes)"
             ),
             DatabaseBackend::Sqlite => format!(
                 "INSERT INTO {table} (user_id, secret_base32, enabled, recovery_codes) VALUES (?, ?, ?, ?) \
-                 ON CONFLICT (user_id) DO UPDATE SET secret_base32 = excluded.secret_base32, enabled = excluded.enabled, recovery_codes = excluded.recovery_codes"
+                 ON CONFLICT (user_id) DO UPDATE SET \
+                 last_verified_step = CASE WHEN {table}.secret_base32 <> excluded.secret_base32 THEN NULL ELSE {table}.last_verified_step END, \
+                 secret_base32 = excluded.secret_base32, enabled = excluded.enabled, recovery_codes = excluded.recovery_codes"
             ),
         };
         let enabled_val: syathir_orm::Value = if backend == DatabaseBackend::Sqlite {
@@ -995,7 +1048,11 @@ mod tests {
             !guard.contains_key(&secret),
             "GLOBAL_TOTP_STEPS must not store plaintext TOTP secrets as keys"
         );
-        assert!(guard.contains_key(&secret_cache_key(&secret)));
+        assert!(guard.contains_key(&secret_cache_key(
+            &secret,
+            DEFAULT_TOTP_STEP_SECS,
+            DEFAULT_TOTP_DIGITS
+        )));
     }
 
     #[test]

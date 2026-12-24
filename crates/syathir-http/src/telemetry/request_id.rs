@@ -72,7 +72,7 @@ pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
             .chars()
             .filter(|c| c.is_ascii_hexdigit())
             .collect();
-        if hex_only.len() == 32 {
+        if hex_only.len() == 32 && !hex_only.bytes().all(|b| b == b'0') {
             ctx.trace_id = hex_only.to_lowercase();
         }
         (ctx, legacy_id.to_string())

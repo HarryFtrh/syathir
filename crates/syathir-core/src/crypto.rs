@@ -108,7 +108,11 @@ pub fn derive_domain_key(master_secret: &str, domain: KeyDomain) -> [u8; 32] {
 
 /// Derives a 32-byte domain-separated subkey and encodes it as lowercase hex (64 chars).
 pub fn derive_domain_key_hex(master_secret: &str, domain: KeyDomain) -> String {
-    encode_hex(&derive_domain_key(master_secret, domain))
+    use zeroize::Zeroize;
+    let mut key = derive_domain_key(master_secret, domain);
+    let hex = encode_hex(&key);
+    key.zeroize();
+    hex
 }
 
 /// Resolved primary and rotated previous keys for a specific [`KeyDomain`].
@@ -319,33 +323,41 @@ pub fn hkdf_sha256_extract(salt: &[u8], ikm: &[u8]) -> [u8; 32] {
 /// RFC 5869 HKDF-Expand using SHA-256.
 /// Panics if `out.len() > 255 * 32` (8160 bytes), per RFC 5869 Section 2.3.
 pub fn hkdf_sha256_expand(prk: &[u8; 32], info: &[u8], out: &mut [u8]) {
+    use zeroize::Zeroize;
     assert!(
         out.len() <= 255 * 32,
         "HKDF-SHA256 output length cannot exceed 8160 bytes"
     );
-    let mut prev: &[u8] = &[];
-    let mut block: [u8; 32];
+    let mut prev_block = [0u8; 32];
+    let mut has_prev = false;
     let mut offset = 0usize;
     let mut counter: u8 = 1;
     while offset < out.len() {
-        let mut msg = Vec::with_capacity(prev.len() + info.len() + 1);
-        msg.extend_from_slice(prev);
+        let prev_len = if has_prev { 32 } else { 0 };
+        let mut msg = Vec::with_capacity(prev_len + info.len() + 1);
+        if has_prev {
+            msg.extend_from_slice(&prev_block);
+        }
         msg.extend_from_slice(info);
         msg.push(counter);
-        block = hmac_sha256(prk, &msg);
+        prev_block = hmac_sha256(prk, &msg);
+        msg.zeroize();
         let take = (out.len() - offset).min(32);
-        out[offset..offset + take].copy_from_slice(&block[..take]);
-        prev = &block;
+        out[offset..offset + take].copy_from_slice(&prev_block[..take]);
+        has_prev = true;
         offset += take;
         counter = counter.wrapping_add(1);
     }
+    prev_block.zeroize();
 }
 
 fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    use zeroize::Zeroize;
     let mut k_block = [0u8; 64];
     if key.len() > 64 {
-        let hashed = sha256(key);
+        let mut hashed = sha256(key);
         k_block[..32].copy_from_slice(&hashed);
+        hashed.zeroize();
     } else {
         k_block[..key.len()].copy_from_slice(key);
     }
@@ -360,15 +372,24 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     let mut inner = Vec::with_capacity(64 + message.len());
     inner.extend_from_slice(&ipad);
     inner.extend_from_slice(message);
-    let inner_hash = sha256(&inner);
+    let mut inner_hash = sha256(&inner);
 
     let mut outer = [0u8; 96];
     outer[..64].copy_from_slice(&opad);
     outer[64..].copy_from_slice(&inner_hash);
-    sha256(&outer)
+    let result = sha256(&outer);
+
+    k_block.zeroize();
+    ipad.zeroize();
+    opad.zeroize();
+    inner.zeroize();
+    inner_hash.zeroize();
+    outer.zeroize();
+    result
 }
 
 fn sha256(data: &[u8]) -> [u8; 32] {
+    use zeroize::Zeroize;
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
         0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
@@ -441,12 +462,15 @@ fn sha256(data: &[u8]) -> [u8; 32] {
         h[5] = h[5].wrapping_add(f);
         h[6] = h[6].wrapping_add(g);
         h[7] = h[7].wrapping_add(hh);
+        w.zeroize();
     }
 
     let mut out = [0u8; 32];
     for (i, word) in h.iter().enumerate() {
         out[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
     }
+    padded.zeroize();
+    h.zeroize();
     out
 }
 

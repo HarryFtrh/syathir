@@ -349,7 +349,7 @@ pub fn validate_zip_ooxml_structure(
             .saturating_add(extra_len)
             .saturating_add(comment_len);
         if next_pos > cd_end
-            || local_off + 30 > cd_offset
+            || local_off.saturating_add(30) > cd_offset
             || &bytes[local_off..local_off + 4] != b"PK\x03\x04"
         {
             return Err("Corrupted ZIP entry metadata or local header offset");

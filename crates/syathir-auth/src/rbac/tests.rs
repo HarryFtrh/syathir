@@ -328,6 +328,90 @@ mod rbac_tests {
         ));
     }
 
+    #[test]
+    fn test_rbac_registry_denies_invalid_utf8_percent_escape() {
+        let policy = RbacPolicy::new(["SUPER_ADMIN"]);
+        let registry = RbacRegistry::new()
+            .route("/public/", &["public:read"], &["public:write"])
+            .route("/admin/", &["admin:read"], &["admin:write"]);
+
+        assert!(!registry.is_allowed(
+            &policy,
+            true,
+            "/public/%2e%2e/admin/%ff",
+            "USER",
+            &["public:read"]
+        ));
+        assert!(!registry.is_allowed(
+            &policy,
+            true,
+            "/public/%2e%2e/admin/%ff",
+            "SUPER_ADMIN",
+            &["*"]
+        ));
+    }
+
+    #[test]
+    fn test_abac_trims_required_and_fails_closed_on_empty_allowlist() {
+        let policy = RbacPolicy::default();
+        let rule =
+            AbacRule::for_permission("orders:approve").with_max_numeric("threshold", 50_000.0);
+        let too_high = AbacContext::new().with_num_attr("threshold", 99_000.0);
+        assert!(!policy.allows_abac(
+            &["MANAGER"],
+            &["orders:approve"],
+            " orders:approve ",
+            &[rule],
+            &too_high
+        ));
+
+        let empty_allowlist = AbacRule::for_permission("orders:approve")
+            .with_allowed_values::<[&str; 0], &str>("group", []);
+        let ctx = AbacContext::new().with_str_attr("group", "ops");
+        assert!(!empty_allowlist.matches(&ctx));
+        assert!(!policy.allows_abac(
+            &["MANAGER"],
+            &["orders:approve"],
+            "orders:approve",
+            &[empty_allowlist],
+            &ctx
+        ));
+    }
+
+    #[test]
+    fn test_casl_export_unifies_super_denials_and_wildcards() {
+        let policy = RbacPolicy::new(["DIRECTOR"]);
+        let super_rules =
+            policy.export_casl_rules("DIRECTOR", &["!menu:billing", "!orders:write", "!audit:*"]);
+        assert!(super_rules.contains(&CaslRule {
+            action: "read".into(),
+            subject: "billing".into(),
+            inverted: true,
+        }));
+        assert!(super_rules.contains(&CaslRule {
+            action: "create".into(),
+            subject: "orders".into(),
+            inverted: true,
+        }));
+        assert!(super_rules.contains(&CaslRule {
+            action: "manage".into(),
+            subject: "audit".into(),
+            inverted: true,
+        }));
+
+        let staff_rules = policy.export_casl_rules("STAFF", &["orders:*", "*:read"]);
+        assert!(staff_rules.contains(&CaslRule {
+            action: "manage".into(),
+            subject: "orders".into(),
+            inverted: false,
+        }));
+        assert!(staff_rules.contains(&CaslRule {
+            action: "read".into(),
+            subject: "all".into(),
+            inverted: false,
+        }));
+    }
+
     #[cfg(all(feature = "database", feature = "redis"))]
     #[tokio::test]
     async fn test_database_rbac_bypasses_local_cache_on_redis_outage() {

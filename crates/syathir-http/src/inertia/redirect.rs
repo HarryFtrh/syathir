@@ -7,7 +7,7 @@ use super::headers::{X_INERTIA, X_INERTIA_LOCATION};
 fn sanitize_redirect_target(raw: &str) -> &str {
     let trimmed = raw.trim();
     if trimmed.is_empty()
-        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || trimmed.bytes().any(|b| !(0x20..0x7f).contains(&b))
         || trimmed.starts_with("//")
         || trimmed.starts_with("/\\")
     {
@@ -30,9 +30,9 @@ impl Inertia {
             Self::hard_location(target)
         } else {
             let mut res = StatusCode::FOUND.into_response();
-            if let Ok(val) = HeaderValue::try_from(target) {
-                res.headers_mut().insert(header::LOCATION, val);
-            }
+            let val =
+                HeaderValue::try_from(target).unwrap_or_else(|_| HeaderValue::from_static("/"));
+            res.headers_mut().insert(header::LOCATION, val);
             res
         }
     }
@@ -47,9 +47,8 @@ impl Inertia {
 
         res.headers_mut()
             .insert(&X_INERTIA, HeaderValue::from_static("true"));
-        if let Ok(val) = HeaderValue::try_from(target) {
-            res.headers_mut().insert(&X_INERTIA_LOCATION, val);
-        }
+        let val = HeaderValue::try_from(target).unwrap_or_else(|_| HeaderValue::from_static("/"));
+        res.headers_mut().insert(&X_INERTIA_LOCATION, val);
         res
     }
 
@@ -68,9 +67,8 @@ impl Inertia {
             .body(axum::body::Body::empty())
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
 
-        if let Ok(val) = HeaderValue::try_from(target) {
-            res.headers_mut().insert(header::LOCATION, val);
-        }
+        let val = HeaderValue::try_from(target).unwrap_or_else(|_| HeaderValue::from_static("/"));
+        res.headers_mut().insert(header::LOCATION, val);
 
         if self.is_inertia {
             res.headers_mut()

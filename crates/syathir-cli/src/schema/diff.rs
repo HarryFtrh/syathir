@@ -32,6 +32,10 @@ pub struct ModelDiff {
     pub soft_deletes_changed: bool,
     pub tenant_scoped_changed: Option<bool>,
     pub scope_fields_changed: bool,
+    pub composite_uniques_changed: bool,
+    pub composite_indexes_changed: bool,
+    pub primary_keys_changed: bool,
+    pub many_to_many_changed: bool,
 }
 
 impl ModelDiff {
@@ -45,6 +49,10 @@ impl ModelDiff {
             && !self.soft_deletes_changed
             && self.tenant_scoped_changed.is_none()
             && !self.scope_fields_changed
+            && !self.composite_uniques_changed
+            && !self.composite_indexes_changed
+            && !self.primary_keys_changed
+            && !self.many_to_many_changed
     }
 }
 
@@ -158,9 +166,25 @@ fn diff_model(old: &Model, new: &Model) -> ModelDiff {
                 }
             }
 
+            let fk_changed = old_f.foreign_key.as_ref().map(|fk| {
+                (
+                    fk.target_model_name.as_str(),
+                    fk.target_field_name.as_str(),
+                    fk.on_delete.as_deref(),
+                )
+            }) != new_f.foreign_key.as_ref().map(|fk| {
+                (
+                    fk.target_model_name.as_str(),
+                    fk.target_field_name.as_str(),
+                    fk.on_delete.as_deref(),
+                )
+            });
+
             if new_f.field_type != old_f.field_type
                 || new_f.optional != old_f.optional
                 || new_f.default_value != old_f.default_value
+                || fk_changed
+                || new_f.check_expr != old_f.check_expr
             {
                 altered_fields.push(FieldAlterDiff {
                     old_field: (*old_f).clone(),
@@ -243,6 +267,11 @@ fn diff_model(old: &Model, new: &Model) -> ModelDiff {
         dropped_fields.push(synthetic_datetime_field("deleted_at", true, None));
     }
 
+    let composite_uniques_changed = old.composite_uniques != new.composite_uniques;
+    let composite_indexes_changed = old.composite_indexes != new.composite_indexes;
+    let primary_keys_changed = old.primary_keys != new.primary_keys;
+    let many_to_many_changed = old.many_to_many != new.many_to_many;
+
     ModelDiff {
         model_name: new.name.clone(),
         old_model: (*old).clone(),
@@ -256,5 +285,9 @@ fn diff_model(old: &Model, new: &Model) -> ModelDiff {
         soft_deletes_changed,
         tenant_scoped_changed,
         scope_fields_changed,
+        composite_uniques_changed,
+        composite_indexes_changed,
+        primary_keys_changed,
+        many_to_many_changed,
     }
 }

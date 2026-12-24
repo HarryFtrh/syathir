@@ -540,6 +540,7 @@ pub(crate) fn add_policy(name: &str, root: &Path) -> Result<()> {
         type_name.push_str("Policy");
     }
     let resource = type_name.trim_end_matches("Policy").to_string();
+    let resource_slug = to_snake(&resource);
     let file_stem = to_snake(&type_name);
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{file_stem}.rs"));
@@ -565,11 +566,11 @@ impl {type_name} {{
     }}
 
     pub fn update(user: Option<&User>) -> bool {{
-        user.map(|u| u.has_permission("{resource}:update")).unwrap_or(false)
+        user.map(|u| u.has_permission("{resource_slug}:update")).unwrap_or(false)
     }}
 
     pub fn delete(user: Option<&User>) -> bool {{
-        user.map(|u| u.has_permission("{resource}:delete")).unwrap_or(false)
+        user.map(|u| u.has_permission("{resource_slug}:delete")).unwrap_or(false)
     }}
 }}
 "#

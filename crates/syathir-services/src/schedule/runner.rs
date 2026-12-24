@@ -74,9 +74,11 @@ impl Schedule {
 
     pub fn with_node_id(mut self, node_id: impl Into<String>) -> Self {
         let node = node_id.into();
-        self.node_id = node.clone();
+        let prev = std::mem::replace(&mut self.node_id, node.clone());
         for task in &mut self.tasks {
-            task.node_id = node.clone();
+            if task.node_id.is_none() || task.node_id.as_deref() == Some(prev.as_str()) {
+                task.node_id = Some(node.clone());
+            }
         }
         self
     }
@@ -118,7 +120,9 @@ impl Schedule {
         for sink in &self.alert_sinks {
             task.alert_sinks.push(sink.clone());
         }
-        task.node_id = self.node_id.clone();
+        if task.node_id.is_none() {
+            task.node_id = Some(self.node_id.clone());
+        }
         self.tasks.push(task);
         self
     }
@@ -189,25 +193,13 @@ impl Schedule {
         baggage.insert("schedule.task", &task.name);
         baggage.insert("schedule.replay_dlq_id", &entry.id);
 
-        let current_minute = task.current_minute()?;
+        let current_slot = task.current_cron_slot()?;
         let ran = if task.on_one_server {
-            task.fire_distributed(
-                current_minute,
-                &run_id,
-                parent_ctx,
-                baggage,
-                FireMode::Replay,
-            )
-            .await?
+            task.fire_distributed(current_slot, &run_id, parent_ctx, baggage, FireMode::Replay)
+                .await?
         } else {
-            task.execute_job(
-                current_minute,
-                &run_id,
-                parent_ctx,
-                baggage,
-                FireMode::Replay,
-            )
-            .await?
+            task.execute_job(current_slot, &run_id, parent_ctx, baggage, FireMode::Replay)
+                .await?
         };
         if ran {
             let _ = store
@@ -263,6 +255,7 @@ impl Schedule {
         use chrono::Timelike;
 
         let mut in_flight: JoinSet<()> = JoinSet::new();
+        let mut last_dispatched_cron_slot: Vec<Option<i64>> = vec![None; self.tasks.len()];
         tokio::pin!(shutdown);
 
         loop {
@@ -280,26 +273,32 @@ impl Schedule {
             }
 
             let mut min_wait = self.max_interval;
-            for task in &self.tasks {
+            for (idx, task) in self.tasks.iter().enumerate() {
                 match task.is_due().await {
                     Ok(true) => {
-                        if task
-                            .dispatched
-                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                            .is_ok()
-                        {
-                            if let Trigger::Every(_) = task.trigger {
+                        let should_dispatch = match &task.trigger {
+                            Trigger::Every(_) => {
                                 *task.last_run_instant.write().await = Some(Instant::now());
+                                true
                             }
-                            let task_clone = task.clone();
-                            in_flight.spawn(async move {
-                                struct DispatchedGuard(Arc<std::sync::atomic::AtomicBool>);
-                                impl Drop for DispatchedGuard {
-                                    fn drop(&mut self) {
-                                        self.0.store(false, Ordering::Release);
+                            Trigger::Cron(_) => match task.current_cron_slot() {
+                                Ok(slot) => {
+                                    if last_dispatched_cron_slot[idx] == Some(slot) {
+                                        false
+                                    } else {
+                                        last_dispatched_cron_slot[idx] = Some(slot);
+                                        true
                                     }
                                 }
-                                let _guard = DispatchedGuard(task_clone.dispatched.clone());
+                                Err(err) => {
+                                    tracing::error!(task = %task.name, error = %err, "Failed to compute cron slot");
+                                    false
+                                }
+                            },
+                        };
+                        if should_dispatch {
+                            let task_clone = task.clone();
+                            in_flight.spawn(async move {
                                 let res = task_clone.fire().await;
                                 if let Err(err) = res {
                                     tracing::error!(task = %task_clone.name, error = %err, "Scheduled task execution failed");
@@ -320,10 +319,37 @@ impl Schedule {
                         };
                         min_wait = min_wait.min(remaining.max(Duration::from_millis(50)));
                     }
-                    Trigger::Cron(_) => {
-                        let now = chrono::Utc::now();
-                        let secs_left = 60u64.saturating_sub(now.second() as u64).max(1);
-                        min_wait = min_wait.min(Duration::from_secs(secs_left));
+                    Trigger::Cron(expr) => {
+                        if is_sub_minute_cron(expr) {
+                            let wait_opt =
+                                get_or_parse_cron_schedule(expr).ok().and_then(|sched| {
+                                    match parse_timezone_offset(task.timezone_offset_secs) {
+                                        Ok(Some(tz)) => {
+                                            let now = chrono::Utc::now().with_timezone(&tz);
+                                            sched
+                                                .upcoming(tz)
+                                                .next()
+                                                .and_then(|next| (next - now).to_std().ok())
+                                        }
+                                        Ok(None) => {
+                                            let now = Local::now();
+                                            sched
+                                                .upcoming(Local)
+                                                .next()
+                                                .and_then(|next| (next - now).to_std().ok())
+                                        }
+                                        Err(_) => None,
+                                    }
+                                });
+                            let wait = wait_opt
+                                .unwrap_or(Duration::from_secs(1))
+                                .max(Duration::from_millis(50));
+                            min_wait = min_wait.min(wait);
+                        } else {
+                            let now = chrono::Utc::now();
+                            let secs_left = 60u64.saturating_sub(now.second() as u64).max(1);
+                            min_wait = min_wait.min(Duration::from_secs(secs_left));
+                        }
                     }
                 }
             }
@@ -393,6 +419,34 @@ pub(super) fn parse_timezone_offset(
                 SyathirError::Config(format!("invalid timezone offset seconds: {secs}"))
             }),
         None => Ok(None),
+    }
+}
+
+pub(super) fn is_sub_minute_cron(expr: &str) -> bool {
+    expr.split_whitespace().count() >= 6
+}
+
+pub(super) fn cron_matches_current_second(expr: &str, offset_secs: Option<i32>) -> Result<bool> {
+    use chrono::{Duration as ChronoDuration, Timelike};
+
+    let schedule = get_or_parse_cron_schedule(expr)?;
+
+    if let Some(tz) = parse_timezone_offset(offset_secs)? {
+        let now = chrono::Utc::now().with_timezone(&tz);
+        let start_of_sec = now.with_nanosecond(0).unwrap_or(now);
+        let from = start_of_sec - ChronoDuration::seconds(1);
+        Ok(schedule
+            .after(&from)
+            .next()
+            .is_some_and(|t| t == start_of_sec))
+    } else {
+        let now = Local::now();
+        let start_of_sec = now.with_nanosecond(0).unwrap_or(now);
+        let from = start_of_sec - ChronoDuration::seconds(1);
+        Ok(schedule
+            .after(&from)
+            .next()
+            .is_some_and(|t| t == start_of_sec))
     }
 }
 

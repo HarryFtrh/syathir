@@ -47,7 +47,7 @@ pub async fn list_orders(Extension(db): Extension<ReplicatedDb>) -> ApiResult<Ve
 ```rust
 use syathir::prelude::*;
 
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow, Record)]
+#[derive(Debug, Clone, Serialize, Deserialize, Record)]
 #[table("products")]
 pub struct Product {
     pub id: i64,
@@ -75,7 +75,7 @@ let page = Product::query(&db)
 - **Advanced queries**: `WhereGroup` (nested AND/OR), `with_cte` / `with_recursive_cte`, `union` / `union_all`, `with_count`, window functions (`select_window`, `select_row_number`, `select_running_sum`), `join_lateral` / `left_join_lateral`, full-text search (`where_fulltext`), JSONB (`where_json_eq`, `where_json_contains`, `where_json_has_key`), and keyset batching (`chunk_by_id`).
 - **Batch & Upsert**: `insert_many`, `insert_many_returning` / `insert_many_returning_rows`, `upsert`, `upsert_many`, and atomic single-query `update_many`.
 - **Row locking & concurrency**: `for_update()`, `for_update_skip_locked()`, `for_update_nowait()`, optimistic locking (`update_versioned` returning `409 Conflict`), per-transaction `TxOptions::lock_timeout` / `statement_timeout`, and `is_retryable_tx_error`.
-- **Transactional Outbox**: `DatabaseOutbox::from_db(&db)`, `ensure_table()`, `record_in_tx(&tx, topic, &payload)`, `poll_and_dispatch(...)`, and `relay().run_until(...)` (requires `features = ["event", "database-queue"]`; supersedes the deprecated `syathir_orm::Outbox`).
+- **Transactional Outbox**: `DatabaseOutbox::from_db(&db)`, `ensure_table()`, `record_in_tx(&tx, topic, &payload)`, `poll_and_dispatch(...)`, and `relay().run_until(...)` (requires `features = ["event", "database-queue"]`).
 - **Eager loading (nested & anti N+1)**: dot-nested `Model::query(&db).with("items.product")` via `EagerSchema`, plus `preload_belongs_to`, `preload_has_many`, `preload_many_to_many`, `preload_morph_many`, `QueryProfiler`, and `NPlusOneAlert`.
 - **Soft deletes**: `SoftDeletable`, `SoftDeleteQuery`.
 - **Global & tenant scopes**: `GlobalScope`, `ScopedDb`, `ScopedTx`.
@@ -208,7 +208,7 @@ pub async fn list_orders(Extension(db): Extension<ReplicatedDb>) -> ApiResult<Ve
 ```rust
 use syathir::prelude::*;
 
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow, Record)]
+#[derive(Debug, Clone, Serialize, Deserialize, Record)]
 #[table("products")]
 pub struct Product {
     pub id: i64,
@@ -236,7 +236,7 @@ let page = Product::query(&db)
 - **Query lanjutan**: `WhereGroup` (AND/OR bersarang), `with_cte` / `with_recursive_cte`, `union` / `union_all`, `with_count`, window functions (`select_window`, `select_row_number`, `select_running_sum`), `join_lateral` / `left_join_lateral`, full-text search (`where_fulltext`), JSONB (`where_json_eq`, `where_json_contains`, `where_json_has_key`), dan batching (`chunk_by_id`).
 - **Batch & Upsert**: `insert_many`, `insert_many_returning` / `insert_many_returning_rows`, `upsert`, `upsert_many`, dan `update_many` (1 query atomik).
 - **Row locking & concurrency**: `for_update()`, `for_update_skip_locked()`, `for_update_nowait()`, optimistic locking (`update_versioned` → `409 Conflict`), `TxOptions::lock_timeout` / `statement_timeout`, dan `is_retryable_tx_error`.
-- **Transactional Outbox**: `DatabaseOutbox::from_db(&db)`, `ensure_table()`, `record_in_tx(&tx, topic, &payload)`, `poll_and_dispatch(...)`, dan `relay().run_until(...)` (membutuhkan `features = ["event", "database-queue"]`; menggantikan `syathir_orm::Outbox` yang sudah deprecated).
+- **Transactional Outbox**: `DatabaseOutbox::from_db(&db)`, `ensure_table()`, `record_in_tx(&tx, topic, &payload)`, `poll_and_dispatch(...)`, dan `relay().run_until(...)` (membutuhkan `features = ["event", "database-queue"]`).
 - **Eager loading (nested & anti N+1)**: relasi bersarang `Model::query(&db).with("items.product")` via `EagerSchema`, plus `preload_belongs_to`, `preload_has_many`, `preload_many_to_many`, `preload_morph_many`, `QueryProfiler`, dan `NPlusOneAlert`.
 - **Soft delete**: `SoftDeletable`, `SoftDeleteQuery`.
 - **Global & tenant scope**: `GlobalScope`, `ScopedDb`, `ScopedTx`.

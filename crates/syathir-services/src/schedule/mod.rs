@@ -1,6 +1,8 @@
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -83,12 +85,12 @@ pub struct Task {
     lock_driver: Option<Arc<dyn ScheduleLockDriver>>,
     store: Option<Arc<dyn ScheduleStore>>,
     alert_sinks: Vec<Arc<dyn ScheduleAlertSink>>,
-    node_id: String,
+    node_id: Option<String>,
     running: Arc<Mutex<()>>,
-    dispatched: Arc<AtomicBool>,
     consecutive_failures: Arc<AtomicU32>,
     last_run_instant: Arc<RwLock<Option<Instant>>>,
     last_run_minute: Arc<RwLock<Option<i64>>>,
+    last_run_second: Arc<RwLock<Option<i64>>>,
     on_success: Option<HookFn>,
     on_failure: Option<ErrorHookFn>,
 }
@@ -133,12 +135,12 @@ impl Task {
             lock_driver: None,
             store: None,
             alert_sinks: Vec::new(),
-            node_id: default_node_id(),
+            node_id: None,
             running: Arc::new(Mutex::new(())),
-            dispatched: Arc::new(AtomicBool::new(false)),
             consecutive_failures: Arc::new(AtomicU32::new(0)),
             last_run_instant: Arc::new(RwLock::new(None)),
             last_run_minute: Arc::new(RwLock::new(None)),
+            last_run_second: Arc::new(RwLock::new(None)),
             on_success: None,
             on_failure: None,
         }
@@ -241,8 +243,12 @@ impl Task {
     }
 
     pub fn with_node_id(mut self, node_id: impl Into<String>) -> Self {
-        self.node_id = node_id.into();
+        self.node_id = Some(node_id.into());
         self
+    }
+
+    fn resolved_node_id(&self) -> String {
+        self.node_id.clone().unwrap_or_else(default_node_id)
     }
 
     pub fn on_success<F, Fut>(mut self, f: F) -> Self
@@ -286,6 +292,29 @@ impl Task {
         }
     }
 
+    fn current_second(&self) -> Result<i64> {
+        match parse_timezone_offset(self.timezone_offset_secs)? {
+            Some(tz) => Ok(chrono::Utc::now().timestamp() + tz.local_minus_utc() as i64),
+            None => {
+                use chrono::Offset;
+                let now = Local::now();
+                Ok(now.timestamp() + now.offset().fix().local_minus_utc() as i64)
+            }
+        }
+    }
+
+    pub(super) fn is_sub_minute_cron(&self) -> bool {
+        matches!(&self.trigger, Trigger::Cron(expr) if is_sub_minute_cron(expr))
+    }
+
+    pub(super) fn current_cron_slot(&self) -> Result<i64> {
+        if self.is_sub_minute_cron() {
+            self.current_second()
+        } else {
+            self.current_minute()
+        }
+    }
+
     pub async fn is_due(&self) -> Result<bool> {
         match &self.trigger {
             Trigger::Every(duration) => {
@@ -296,20 +325,33 @@ impl Task {
                 }
             }
             Trigger::Cron(expr) => {
-                let current_minute = self.current_minute()?;
-                let last = *self.last_run_minute.read().await;
-                if last == Some(current_minute) {
-                    return Ok(false);
+                if is_sub_minute_cron(expr) {
+                    let current_second = self.current_second()?;
+                    let last = *self.last_run_second.read().await;
+                    if last == Some(current_second) {
+                        return Ok(false);
+                    }
+                    cron_matches_current_second(expr, self.timezone_offset_secs)
+                } else {
+                    let current_minute = self.current_minute()?;
+                    let last = *self.last_run_minute.read().await;
+                    if last == Some(current_minute) {
+                        return Ok(false);
+                    }
+                    cron_matches_current_minute(expr, self.timezone_offset_secs)
                 }
-                cron_matches_current_minute(expr, self.timezone_offset_secs)
             }
         }
     }
 
     pub async fn fire(&self) -> Result<bool> {
-        let current_minute = self.current_minute()?;
-        if let Trigger::Cron(_) = self.trigger {
-            if *self.last_run_minute.read().await == Some(current_minute) {
+        let current_slot = self.current_cron_slot()?;
+        if let Trigger::Cron(ref expr) = self.trigger {
+            if is_sub_minute_cron(expr) {
+                if *self.last_run_second.read().await == Some(current_slot) {
+                    return Ok(false);
+                }
+            } else if *self.last_run_minute.read().await == Some(current_slot) {
                 return Ok(false);
             }
         }
@@ -323,7 +365,7 @@ impl Task {
         if self.on_one_server {
             return self
                 .fire_distributed(
-                    current_minute,
+                    current_slot,
                     &run_id,
                     trace_ctx,
                     baggage,
@@ -333,7 +375,7 @@ impl Task {
         }
 
         self.execute_job(
-            current_minute,
+            current_slot,
             &run_id,
             trace_ctx,
             baggage,
@@ -363,6 +405,10 @@ impl Task {
 
         let slot_lock = if mode == FireMode::Scheduled {
             let (slot_key, slot_ttl) = match &self.trigger {
+                Trigger::Cron(expr) if is_sub_minute_cron(expr) => (
+                    format!("schedule:slot:{}:sec:{current_minute}", self.name),
+                    Duration::from_secs(5),
+                ),
                 Trigger::Cron(_) => (
                     format!("schedule:slot:{}:min:{current_minute}", self.name),
                     Duration::from_secs(65).max(self.lock_ttl),
@@ -400,8 +446,12 @@ impl Task {
             };
 
             let Some(slot_token) = slot_token else {
-                if let Trigger::Cron(_) = self.trigger {
-                    *self.last_run_minute.write().await = Some(current_minute);
+                if let Trigger::Cron(ref expr) = self.trigger {
+                    if is_sub_minute_cron(expr) {
+                        *self.last_run_second.write().await = Some(current_minute);
+                    } else {
+                        *self.last_run_minute.write().await = Some(current_minute);
+                    }
                 }
                 *self.last_run_instant.write().await = Some(Instant::now());
                 self.record_skip(
@@ -560,7 +610,7 @@ impl Task {
                 finished_at_ms: Some(now_ms),
                 duration_ms: Some(now_ms.saturating_sub(lock_lost_started_at).max(0)),
                 error: Some(err_msg),
-                node_id: self.node_id.clone(),
+                node_id: self.resolved_node_id(),
                 traceparent: Some(trace_for_release.to_traceparent()),
                 baggage: None,
             })
@@ -617,6 +667,15 @@ impl Task {
     ) -> Result<bool> {
         if self.without_overlapping {
             let Ok(_guard) = self.running.try_lock() else {
+                if mode == FireMode::Scheduled {
+                    if let Trigger::Cron(ref expr) = self.trigger {
+                        if is_sub_minute_cron(expr) {
+                            *self.last_run_second.write().await = Some(current_minute);
+                        } else {
+                            *self.last_run_minute.write().await = Some(current_minute);
+                        }
+                    }
+                }
                 tracing::warn!(task = %self.name, "task execution skipped: previous run still active");
                 self.record_skip(
                     run_id,
@@ -659,8 +718,12 @@ impl Task {
         mode: FireMode,
     ) -> Result<bool> {
         if mode == FireMode::Scheduled {
-            if let Trigger::Cron(_) = self.trigger {
-                *self.last_run_minute.write().await = Some(current_minute);
+            if let Trigger::Cron(ref expr) = self.trigger {
+                if is_sub_minute_cron(expr) {
+                    *self.last_run_second.write().await = Some(current_minute);
+                } else {
+                    *self.last_run_minute.write().await = Some(current_minute);
+                }
             }
             *self.last_run_instant.write().await = Some(Instant::now());
         }
@@ -693,7 +756,7 @@ impl Task {
                 finished_at_ms: None,
                 duration_ms: None,
                 error: None,
-                node_id: self.node_id.clone(),
+                node_id: self.resolved_node_id(),
                 traceparent: Some(tp.clone()),
                 baggage: baggage_str.clone(),
             })
@@ -747,7 +810,7 @@ impl Task {
                         finished_at_ms: Some(finished_at_ms),
                         duration_ms: Some(timer.elapsed().as_millis() as i64),
                         error: None,
-                        node_id: self.node_id.clone(),
+                        node_id: self.resolved_node_id(),
                         traceparent: Some(tp),
                         baggage: baggage_str.clone(),
                     })
@@ -773,7 +836,7 @@ impl Task {
                             finished_at_ms: Some(finished_at_ms),
                             duration_ms: Some(duration_ms),
                             error: Some(err_msg.clone()),
-                            node_id: self.node_id.clone(),
+                            node_id: self.resolved_node_id(),
                             traceparent: Some(tp.clone()),
                             baggage: baggage_str.clone(),
                         })
@@ -806,7 +869,7 @@ impl Task {
                         finished_at_ms: Some(finished_at_ms),
                         duration_ms: Some(duration_ms),
                         error: Some(err_msg.clone()),
-                        node_id: self.node_id.clone(),
+                        node_id: self.resolved_node_id(),
                         traceparent: Some(tp.clone()),
                         baggage: baggage_str.clone(),
                     })
@@ -903,7 +966,7 @@ impl Task {
             finished_at_ms: Some(now_ms),
             duration_ms: Some(0),
             error: Some(reason.to_string()),
-            node_id: self.node_id.clone(),
+            node_id: self.resolved_node_id(),
             traceparent: Some(trace_ctx.to_traceparent()),
             baggage: baggage_str,
         })

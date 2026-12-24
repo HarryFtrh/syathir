@@ -556,9 +556,8 @@ impl Worker {
                 }
             }
             if self.is_paused_async().await {
-                tokio::select! {
-                    _ = tokio::time::sleep(self.sleep_interval) => {}
-                    _ = shutdown_notify.notified() => break,
+                if Self::sleep_or_shutdown(self.sleep_interval, shutdown, shutdown_notify).await {
+                    break;
                 }
                 continue;
             }
@@ -586,19 +585,36 @@ impl Worker {
                     continue;
                 }
                 Ok(false) => {
-                    tokio::select! {
-                        _ = tokio::time::sleep(self.sleep_interval) => {}
-                        _ = shutdown_notify.notified() => break,
+                    if Self::sleep_or_shutdown(self.sleep_interval, shutdown, shutdown_notify).await
+                    {
+                        break;
                     }
                 }
                 Err(err) => {
                     tracing::warn!(?worker_id, error = %err, "Worker encountered error, backing off");
-                    tokio::select! {
-                        _ = tokio::time::sleep(self.sleep_interval) => {}
-                        _ = shutdown_notify.notified() => break,
+                    if Self::sleep_or_shutdown(self.sleep_interval, shutdown, shutdown_notify).await
+                    {
+                        break;
                     }
                 }
             }
+        }
+    }
+
+    async fn sleep_or_shutdown(
+        interval: std::time::Duration,
+        shutdown: &std::sync::atomic::AtomicBool,
+        shutdown_notify: &tokio::sync::Notify,
+    ) -> bool {
+        let notified = shutdown_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if shutdown.load(Ordering::Acquire) {
+            return true;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(interval) => shutdown.load(Ordering::Acquire),
+            _ = notified => true,
         }
     }
 

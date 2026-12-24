@@ -18,7 +18,7 @@ impl {{ ControllerName }} {
         Query(pagination): Query<PaginationParams>,
     ) -> ApiResult {
         auth.ensure_active()?;
-        auth.ensure_permission("{{ ResourceSlug }}.read")?;
+        auth.ensure_permission("{{ ResourceSlug }}:read")?;
         let page = {{ RepositoryName }}::paginate(&db, pagination.page, pagination.per_page).await?;
         ok(json!({
             "data": {{ ResourceName }}::collection(&page.items),
@@ -38,7 +38,7 @@ impl {{ ControllerName }} {
         {{ PathIdParam }},
     ) -> ApiResult {
         auth.ensure_active()?;
-        auth.ensure_permission("{{ ResourceSlug }}.read")?;
+        auth.ensure_permission("{{ ResourceSlug }}:read")?;
         let item = {{ RepositoryName }}::find(&db, id).await?;
         ok({{ ResourceName }}::one(&item))
     }
@@ -50,7 +50,7 @@ impl {{ ControllerName }} {
         FormReq(payload): FormReq<Create{{ ModelName }}Request>,
     ) -> CreatedResult {
         auth.ensure_active()?;
-        auth.ensure_permission("{{ ResourceSlug }}.create")?;
+        auth.ensure_permission("{{ ResourceSlug }}:create")?;
         let item = {{ RepositoryName }}::create(&db, payload).await?;
         created({{ ResourceName }}::one(&item))
     }
@@ -63,7 +63,7 @@ impl {{ ControllerName }} {
         FormReq(payload): FormReq<Update{{ ModelName }}Request>,
     ) -> ApiResult {
         auth.ensure_active()?;
-        auth.ensure_permission("{{ ResourceSlug }}.update")?;
+        auth.ensure_permission("{{ ResourceSlug }}:update")?;
         let item = {{ RepositoryName }}::update(&db, id, payload).await?;
         ok({{ ResourceName }}::one(&item))
     }
@@ -75,7 +75,7 @@ impl {{ ControllerName }} {
         {{ PathIdParam }},
     ) -> HttpResult<StatusCode> {
         auth.ensure_active()?;
-        auth.ensure_permission("{{ ResourceSlug }}.delete")?;
+        auth.ensure_permission("{{ ResourceSlug }}:delete")?;
         if {{ RepositoryName }}::delete(&db, id).await? == 0 {
             return Err(ApiError::not_found("{{ ModelName }} not found"));
         }
