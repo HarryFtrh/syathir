@@ -834,6 +834,12 @@ fn test_schema_admin_panel_and_grpc_split_module() {
     assert!(resource_vue.contains("'csrf-token'"));
     assert!(resource_vue.contains("useAbility"));
     assert!(resource_vue.contains("v-if=\"can('create'"));
+    let resources_js = fs::read_to_string(root.join("web/pages/Admin/resources.js")).unwrap();
+    assert!(resources_js.contains("/admin/api/"));
+    let admin_ctrl =
+        fs::read_to_string(root.join("src/http/controllers/admin_controller.rs")).unwrap();
+    assert!(admin_ctrl.contains("ensure_resource_permission"));
+    assert!(admin_ctrl.contains("guard_resource_router"));
 
     add_module("Payments", &root).unwrap();
     split_module_with_opts("Payments", &root, true).unwrap();

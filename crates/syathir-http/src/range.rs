@@ -294,6 +294,10 @@ impl FileResponse {
     }
 
     fn attach_common_headers(&self, res: &mut Response) {
+        res.headers_mut().insert(
+            axum::http::header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
         if let Some(ref disp) = self.disposition {
             if let Ok(v) = HeaderValue::from_str(&disp.to_header_value()) {
                 res.headers_mut().insert(CONTENT_DISPOSITION, v);
@@ -386,6 +390,10 @@ pub async fn serve_file_with_range(
                 .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
         )
         .header(ACCEPT_RANGES, HeaderValue::from_static(ACCEPT_RANGES_BYTES))
+        .header(
+            axum::http::header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        )
         .header(CONTENT_LENGTH, remaining.to_string());
 
     if let Some(cr) = content_range_hdr {

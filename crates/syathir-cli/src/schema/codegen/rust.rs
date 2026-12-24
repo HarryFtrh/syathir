@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use super::super::ir::{Enum, Field, Model, ResolvedType};
 use super::super::stubs::StubManager;
-use super::is_sensitive_mass_assign_field;
 use super::sql::to_snake_plural;
+use super::{is_model_scope_field, is_sensitive_mass_assign_field, is_sensitive_secret_field};
 
 pub fn render_enum_block(enum_def: &Enum) -> String {
     let name = &enum_def.name;
@@ -113,6 +113,8 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager, modular: bool) ->
         }
         if let Some(ref scope_name) = f.scope {
             attrs.push(format!("    #[scope(\"{scope_name}\")]"));
+        } else if is_model_scope_field(model, f) {
+            attrs.push("    #[scope(\"tenant\")]".to_string());
         }
         if f.name == "created_at" || f.name == "deleted_at" {
             attrs.push("    #[skip_insert]".to_string());
@@ -277,7 +279,7 @@ fn build_request_fields_and_statics(
             || f.name == "created_at"
             || f.name == "updated_at"
             || f.name == "deleted_at"
-            || f.scope.is_some()
+            || is_model_scope_field(model, f)
         {
             continue;
         }
@@ -344,10 +346,7 @@ pub fn generate_resource_rs(model: &Model, manager: &StubManager, modular: bool)
 
     let mut puts = Vec::new();
     for f in &model.fields {
-        if matches!(
-            f.name.as_str(),
-            "deleted_at" | "password" | "password_hash" | "remember_token"
-        ) {
+        if f.name == "deleted_at" || is_sensitive_secret_field(&f.name) {
             continue;
         }
         let f_name = &f.name;
@@ -418,7 +417,7 @@ pub fn generate_repository_rs(model: &Model, manager: &StubManager, modular: boo
             || col == "updated_at"
             || col == "deleted_at"
             || is_sensitive_mass_assign_field(col)
-            || f.scope.is_some()
+            || is_model_scope_field(model, f)
         {
             continue;
         }
@@ -503,7 +502,7 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
     };
 
     let (_, primary_type, _) = resolve_primary_key(model, modular);
-    let has_scope = model.fields.iter().any(|f| f.scope.is_some());
+    let has_scope = model.is_scoped();
     let db_extractor_type = if has_scope {
         "ScopedDb".to_string()
     } else {
@@ -527,6 +526,7 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
     vars.insert("ResourceImport", resource_import);
     vars.insert("DbExtractorType", db_extractor_type);
     vars.insert("PathIdParam", path_id_param);
+    vars.insert("ResourceSlug", to_snake_plural(name));
 
     StubManager::render(&stub, &vars)
 }

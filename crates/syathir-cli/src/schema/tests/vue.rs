@@ -40,20 +40,21 @@ model Product {
     let index_vue = generate_vue_index(product, &mgr);
     assert!(index_vue.contains("defineProps<{"));
     assert!(index_vue.contains("products: Product[];"));
-    assert!(index_vue.contains("router.delete(`/products/${id}`)"));
+    assert!(index_vue.contains("router.delete(`/products/${encodeURIComponent(String(id))}`)"));
     assert!(index_vue.contains("filteredItems"));
 
     assert!(!index_vue.contains(".catch("));
 
     let show_vue = generate_vue_show(product, &mgr);
     assert!(show_vue.contains("item: Product;"));
-    assert!(show_vue.contains("router.delete(`/products/${props.item.id}`)"));
+    assert!(show_vue
+        .contains("router.delete(`/products/${encodeURIComponent(String(props.item.id))}`)"));
     assert!(show_vue.contains("Product Details"));
 
     let form_vue = generate_vue_form(product, &schema.enums, &mgr);
     assert!(form_vue.contains("useForm({"));
     assert!(form_vue.contains("form.post('/products')"));
-    assert!(form_vue.contains("form.put(`/products/${props.item.id}`)"));
+    assert!(form_vue.contains("form.put(`/products/${encodeURIComponent(String(props.item.id))}`)"));
     assert!(form_vue.contains("form.errors.name"));
     assert!(form_vue.contains("<select"));
     assert!(form_vue.contains(r#"<option value="ACTIVE">ACTIVE</option>"#));

@@ -71,20 +71,21 @@ impl RedisQueue {
             .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))
     }
 
-    async fn reset_conn(&self) {
-        self.conn.invalidate().await;
-    }
-
     async fn exec_with_retry<T, F, Fut>(&self, context: &str, op: F) -> Result<T>
     where
         F: Fn(redis::aio::MultiplexedConnection) -> Fut,
         Fut: std::future::Future<Output = redis::RedisResult<T>>,
     {
-        let conn = self.get_conn().await?;
+        let (conn, epoch) = self
+            .conn
+            .get_with_epoch()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))?;
         match op(conn).await {
             Ok(val) => Ok(val),
             Err(e) if is_connection_error(&e) => {
-                self.reset_conn().await;
+                // Epoch-guarded: a stale error cannot evict a freshly reconnected handle.
+                self.conn.invalidate_if_epoch(epoch).await;
                 let fresh = self.get_conn().await?;
                 op(fresh)
                     .await
@@ -904,6 +905,9 @@ impl Queue for RedisQueue {
         let unique_map_key = self.unique_map_key();
         let mut entries: Vec<(u64, String, u64)> = Vec::with_capacity(jobs.len());
         let mut acquired_unique_locks: Vec<(String, String)> = Vec::new();
+        // Subset of unique locks belonging to delayed jobs, released alone if the
+        // delayed ZADD fails after ready jobs were already committed via RPUSH.
+        let mut delayed_unique_locks: Vec<(String, String)> = Vec::new();
         for job in jobs {
             let id = format!("job-{}", uuid::Uuid::new_v4());
             let payload_str = match job.serialize_payload() {
@@ -960,7 +964,10 @@ impl Queue for RedisQueue {
                 if claimed == 0 {
                     continue;
                 }
-                acquired_unique_locks.push((id.clone(), ukey));
+                acquired_unique_locks.push((id.clone(), ukey.clone()));
+                if delay_ms > 0 {
+                    delayed_unique_locks.push((id.clone(), ukey));
+                }
             }
             let retry_policy = job.retry_policy();
             let max_attempts = retry_policy
@@ -1037,8 +1044,14 @@ impl Queue for RedisQueue {
                 })
                 .await
             {
-                self.release_acquired_unique_locks(&acquired_unique_locks)
-                    .await;
+                if ready_payloads.is_empty() {
+                    self.release_acquired_unique_locks(&acquired_unique_locks)
+                        .await;
+                } else {
+                    // Ready jobs are already enqueued: keep their unique locks.
+                    self.release_acquired_unique_locks(&delayed_unique_locks)
+                        .await;
+                }
                 return Err(e);
             }
         }

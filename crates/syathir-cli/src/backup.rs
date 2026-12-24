@@ -193,20 +193,46 @@ fn capture_database_dump(
             std::process::id(),
             rand_suffix
         ));
-        fs::create_dir_all(&snap_dir)?;
+        let mut dir_builder = fs::DirBuilder::new();
+        dir_builder.recursive(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            dir_builder.mode(0o700);
+        }
+        dir_builder.create(&snap_dir).with_context(|| {
+            format!(
+                "Failed to create temporary backup directory at {}",
+                snap_dir.display()
+            )
+        })?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&snap_dir, fs::Permissions::from_mode(0o700));
+            fs::set_permissions(&snap_dir, fs::Permissions::from_mode(0o700)).with_context(
+                || {
+                    format!(
+                        "Failed to set 0700 permissions on temporary backup directory {}",
+                        snap_dir.display()
+                    )
+                },
+            )?;
         }
         let snapshot = snap_dir.join("snapshot.sqlite");
+        let snapshot_str = snapshot.display().to_string();
+        if snapshot_str
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\'' | '"' | '\\'))
+        {
+            let _ = fs::remove_dir_all(&snap_dir);
+            bail!(
+                "Refusing to run sqlite3 .backup with control or quote characters in temporary directory path"
+            );
+        }
         let cmd_res = Command::new("sqlite3")
             .arg("--")
             .arg(&db_path)
-            .arg(format!(
-                ".backup '{}'",
-                snapshot.display().to_string().replace('\'', "''")
-            ))
+            .arg(format!(".backup '{snapshot_str}'"))
             .output();
         if let Ok(out) = cmd_res {
             if out.status.success() && snapshot.exists() {

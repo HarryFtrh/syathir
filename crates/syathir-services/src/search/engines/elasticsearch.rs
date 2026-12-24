@@ -12,7 +12,9 @@ use syathir_core::{Result, SyathirError};
 #[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
 use crate::search::document::SearchDocument;
 #[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
-use crate::search::engine::SearchEngine;
+use crate::search::engine::{
+    composite_storage_id, extract_tenant_scope, SearchEngine, INTERNAL_DOC_ID_FIELD,
+};
 #[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
 use crate::search::query::{RawSearchResult, SearchQuery};
 
@@ -232,6 +234,10 @@ impl ElasticsearchEngine {
 
     pub(crate) fn host(&self) -> &str {
         &self.host
+    }
+
+    pub(crate) fn scope_fields(&self) -> &[String] {
+        &self.scope_fields
     }
 
     pub(crate) fn client(&self) -> Result<&reqwest::Client> {
@@ -477,16 +483,20 @@ impl SearchEngine for ElasticsearchEngine {
         let mut docs = Vec::new();
         if let Some(hits) = payload.pointer("/hits/hits").and_then(|v| v.as_array()) {
             for hit in hits {
-                let id = hit
-                    .get("_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
                 let mut fields = hit
                     .get("_source")
                     .and_then(|v| v.as_object())
                     .cloned()
                     .unwrap_or_default();
+                let id = fields
+                    .remove(INTERNAL_DOC_ID_FIELD)
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_else(|| {
+                        hit.get("_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_string()
+                    });
                 let mut scopes = HashMap::new();
                 if let Some(Value::Object(raw_scopes)) = fields.remove("_scopes") {
                     for (sk, sv) in raw_scopes {
@@ -525,13 +535,18 @@ impl SearchEngine for ElasticsearchEngine {
 
         let mut ndjson = String::with_capacity(docs.len() * 256);
         for doc in docs {
+            let tenant = extract_tenant_scope(&doc.scopes, &self.scope_fields);
+            let storage_id = composite_storage_id(&doc.id, tenant);
             let meta = json!({
                 "index": {
                     "_index": idx,
-                    "_id": doc.id
+                    "_id": storage_id
                 }
             });
             let mut source = doc.fields.clone();
+            if storage_id != doc.id {
+                source.insert(INTERNAL_DOC_ID_FIELD.into(), Value::String(doc.id.clone()));
+            }
             if !doc.scopes.is_empty() {
                 let mut scope_map = Map::new();
                 for (k, v) in &doc.scopes {
@@ -631,6 +646,42 @@ impl SearchEngine for ElasticsearchEngine {
                 "Elasticsearch bulk delete HTTP {status}: {text}"
             )));
         }
+
+        // Also delete tenant-scoped documents stored under composite IDs whose logical ID
+        // is recorded in `_syathir_doc_id`.
+        let dbq_path = format!(
+            "/{idx}/_delete_by_query?refresh={}&conflicts=proceed",
+            self.refresh
+        );
+        let dbq_payload = json!({
+            "query": {
+                "bool": {
+                    "should": [
+                        { "terms": { format!("{INTERNAL_DOC_ID_FIELD}.keyword"): ids } },
+                        { "terms": { INTERNAL_DOC_ID_FIELD: ids } }
+                    ],
+                    "minimum_should_match": 1
+                }
+            }
+        });
+        let dbq_resp = self
+            .request(reqwest::Method::POST, &dbq_path)?
+            .json(&dbq_payload)
+            .send()
+            .await
+            .map_err(|e| {
+                SyathirError::Internal(format!(
+                    "Elasticsearch composite delete_by_query failed: {}",
+                    e.without_url()
+                ))
+            })?;
+        if !dbq_resp.status().is_success() && dbq_resp.status().as_u16() != 404 {
+            let status = dbq_resp.status().as_u16();
+            let text = dbq_resp.text().await.unwrap_or_default();
+            return Err(SyathirError::Internal(format!(
+                "Elasticsearch composite delete_by_query HTTP {status}: {text}"
+            )));
+        }
         Ok(())
     }
 
@@ -640,14 +691,26 @@ impl SearchEngine for ElasticsearchEngine {
         ids: &[String],
         tenant_id: Option<&str>,
     ) -> Result<()> {
-        let Some(tid) = tenant_id else {
+        let Some(raw_tid) = tenant_id else {
             return self.delete_documents(index, ids).await;
         };
+        let tid = raw_tid.trim();
+        if tid.is_empty() {
+            return Err(SyathirError::Validation(
+                "tenant_id must not be empty when performing a scoped delete".into(),
+            ));
+        }
         let idx = validate_es_index(index)?;
         if ids.is_empty() {
             return Ok(());
         }
 
+        let mut target_ids = Vec::with_capacity(ids.len() * 2);
+        for id in ids {
+            let comp = composite_storage_id(id, Some(tid));
+            target_ids.push(comp);
+            target_ids.push(id.clone());
+        }
         let should_clauses: Vec<Value> = self
             .scope_fields
             .iter()
@@ -657,7 +720,7 @@ impl SearchEngine for ElasticsearchEngine {
             "query": {
                 "bool": {
                     "filter": [
-                        { "ids": { "values": ids } }
+                        { "ids": { "values": target_ids } }
                     ],
                     "should": should_clauses,
                     "minimum_should_match": 1

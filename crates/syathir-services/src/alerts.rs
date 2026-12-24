@@ -296,7 +296,10 @@ impl ScheduleAlertSink for WebhookAlertSink {
             req = req.bearer_auth(token);
         }
         let resp = req.send().await.map_err(|e| {
-            syathir_core::SyathirError::Internal(format!("Webhook alert error: {e}"))
+            syathir_core::SyathirError::Internal(format!(
+                "Webhook alert error: {}",
+                e.without_url()
+            ))
         })?;
         if !resp.status().is_success() {
             return Err(syathir_core::SyathirError::Internal(format!(

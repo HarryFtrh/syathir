@@ -19,14 +19,26 @@ fn validate_and_collect_scopes(scopes: &[(&str, &str)]) -> Result<Vec<(String, S
 /// enforcing active scopes inside `Record` / `ModelQuery` operations.
 #[derive(Clone)]
 pub struct ScopedDb {
-    pub conn: DatabaseConnection,
+    pub(crate) conn: DatabaseConnection,
     scopes: Vec<(String, String)>,
+    string_scopes: Vec<String>,
 }
 
 /// Active database transaction bound to validated tenant/isolation scopes.
 pub struct ScopedTx {
-    pub tx: DatabaseTransaction,
+    pub(crate) tx: DatabaseTransaction,
     scopes: Vec<(String, String)>,
+    string_scopes: Vec<String>,
+}
+
+fn scope_key_matches(stored: &str, candidate: &str) -> bool {
+    stored.eq_ignore_ascii_case(candidate)
+        || candidate
+            .strip_suffix("_id")
+            .is_some_and(|base| stored.eq_ignore_ascii_case(base))
+        || stored
+            .strip_suffix("_id")
+            .is_some_and(|base| candidate.eq_ignore_ascii_case(base))
 }
 
 impl DbExec for ScopedDb {
@@ -36,6 +48,12 @@ impl DbExec for ScopedDb {
 
     fn active_scopes(&self) -> &[(String, String)] {
         &self.scopes
+    }
+
+    fn is_string_scope(&self, scope_key: &str) -> bool {
+        self.string_scopes
+            .iter()
+            .any(|k| scope_key_matches(k, scope_key))
     }
 }
 
@@ -47,6 +65,12 @@ impl DbExec for ScopedTx {
     fn active_scopes(&self) -> &[(String, String)] {
         &self.scopes
     }
+
+    fn is_string_scope(&self, scope_key: &str) -> bool {
+        self.string_scopes
+            .iter()
+            .any(|k| scope_key_matches(k, scope_key))
+    }
 }
 
 impl Db {
@@ -56,6 +80,7 @@ impl Db {
         Ok(ScopedDb {
             conn: self.conn.clone(),
             scopes: validated,
+            string_scopes: Vec::new(),
         })
     }
 
@@ -97,9 +122,51 @@ impl ScopedDb {
         &self.scopes
     }
 
+    /// Add or override a scope whose database column is `TEXT`/`VARCHAR`, ensuring the
+    /// bound SQL parameter is always sent as a string even when `val` is all digits
+    /// (preventing PostgreSQL `operator does not exist: text = bigint` errors).
+    pub fn with_string_scope(
+        mut self,
+        col: impl Into<String>,
+        val: impl Into<String>,
+    ) -> Result<Self> {
+        let key = col.into();
+        let value = val.into();
+        let validated = validate_and_collect_scopes(&[(key.as_str(), value.as_str())])?;
+        let (clean_k, clean_v) = validated
+            .into_iter()
+            .next()
+            .ok_or(SyathirError::Forbidden)?;
+        if let Some(existing) = self
+            .scopes
+            .iter_mut()
+            .find(|(k, _)| scope_key_matches(k, &clean_k))
+        {
+            existing.0 = clean_k.clone();
+            existing.1 = clean_v;
+        } else {
+            self.scopes.push((clean_k.clone(), clean_v));
+        }
+        if !self
+            .string_scopes
+            .iter()
+            .any(|k| scope_key_matches(k, &clean_k))
+        {
+            self.string_scopes.push(clean_k);
+        }
+        Ok(self)
+    }
+
     /// Start a scoped [`crate::QueryBuilder`] on `table` with all active isolation scopes
     /// automatically enforced as locked [`crate::GlobalScope`] predicates (immune to OR-precedence
     /// leaks, `without_global_scope`, and enforced on writes/upserts/updates).
+    ///
+    /// # PostgreSQL Row-Level Security (RLS)
+    /// This method runs queries on the connection pool with application-level locked
+    /// `GlobalScope` predicates and does **not** execute `SET LOCAL app.current_<scope>_id`.
+    /// When PostgreSQL RLS policies are enabled, use [`Self::transaction`] (which binds
+    /// `SET LOCAL` on the transaction connection and yields a [`ScopedTx`]) so both RLS
+    /// and application-level predicates are enforced.
     pub fn table(&self, table: impl Into<String>) -> crate::QueryBuilder<'_> {
         let mut qb = crate::QueryBuilder::new_conn(QueryConn::Db(&self.conn), table);
         for (k, v) in &self.scopes {
@@ -108,7 +175,11 @@ impl ScopedDb {
             } else {
                 format!("{k}_id")
             };
-            let val = parse_scope_value(v);
+            let val = if self.is_string_scope(k) {
+                crate::Value::from(v.trim().to_string())
+            } else {
+                parse_scope_value(v)
+            };
             qb = qb.with_global_scope(crate::GlobalScope::eq_locked(col, val));
         }
         qb
@@ -139,6 +210,7 @@ impl ScopedDb {
         let scoped_tx = ScopedTx {
             tx: txn,
             scopes: self.scopes.clone(),
+            string_scopes: self.string_scopes.clone(),
         };
 
         match f(&scoped_tx).await {
@@ -173,7 +245,11 @@ impl ScopedTx {
             } else {
                 format!("{k}_id")
             };
-            let val = parse_scope_value(v);
+            let val = if self.is_string_scope(k) {
+                crate::Value::from(v.trim().to_string())
+            } else {
+                parse_scope_value(v)
+            };
             qb = qb.with_global_scope(crate::GlobalScope::eq_locked(col, val));
         }
         qb

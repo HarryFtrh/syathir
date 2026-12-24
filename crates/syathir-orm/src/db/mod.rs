@@ -352,17 +352,19 @@ impl Db {
         }
         let validated = validate_scope_pairs(scopes)?;
 
+        if self.backend() != Backend::Postgres {
+            return Err(SyathirError::Config(
+                "Db::with_scope_transaction requires PostgreSQL RLS; use ScopedDb::transaction for cross-backend tenant isolation".into(),
+            ));
+        }
+
         let txn = self
             .conn
             .begin()
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
 
-        if self.backend() == Backend::Postgres {
-            apply_postgres_rls_scopes(&txn, &validated).await?;
-        } else {
-            warn_rls_unsupported_once(self.backend());
-        }
+        apply_postgres_rls_scopes(&txn, &validated).await?;
 
         match f(&txn).await {
             Ok(val) => {
@@ -648,23 +650,30 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     #[tokio::test]
-    async fn scope_transaction_executes_and_rolls_back() {
+    async fn scope_transaction_fails_closed_on_sqlite_while_scoped_db_tx_works() {
         let db = Db::memory().await.unwrap();
-        let res = db
+        let err1 = db
             .with_scope_transaction(&[("organization", "1"), ("branch", "2")], |_txn| {
                 Box::pin(async { Ok(42) })
             })
             .await
-            .unwrap();
-        assert_eq!(res, 42);
+            .unwrap_err();
+        assert!(matches!(err1, SyathirError::Config(_)));
+        assert!(err1.to_string().contains("PostgreSQL RLS"));
 
-        let err = db
-            .with_scope_transaction(&[("tenant", "10")], |_txn| {
-                Box::pin(async { Err::<(), _>(SyathirError::Database("simulated failure".into())) })
-            })
+        let err2 = db
+            .with_scope_transaction(&[("tenant", "10")], |_txn| Box::pin(async { Ok(()) }))
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("simulated failure"));
+        assert!(matches!(err2, SyathirError::Config(_)));
+
+        // ScopedDb::transaction continues to work on SQLite for cross-backend tenant isolation.
+        let scoped = db.for_tenant("10").unwrap();
+        let res = scoped
+            .transaction(|_tx| Box::pin(async { Ok(42) }))
+            .await
+            .unwrap();
+        assert_eq!(res, 42);
     }
 
     #[test]

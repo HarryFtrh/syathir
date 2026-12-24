@@ -191,11 +191,12 @@ RATE_LIMIT_MAX=60
 RATE_LIMIT_WINDOW_SECS=60
 
 # Database
-POSTGRES_USER=postgres
+# Use a dedicated non-superuser role (NOSUPERUSER NOBYPASSRLS) so PostgreSQL FORCE ROW LEVEL SECURITY is enforced.
+POSTGRES_USER=syathir_app
 POSTGRES_PASSWORD={pg_pass}
 POSTGRES_DB={crate_name}
-DATABASE_URL=postgres://postgres:{pg_pass}@localhost:5432/{crate_name}
-# DATABASE_REPLICA_URL=postgres://postgres:{pg_pass}@localhost:5433/{crate_name}
+DATABASE_URL=postgres://syathir_app:{pg_pass}@localhost:5432/{crate_name}
+# DATABASE_REPLICA_URL=postgres://syathir_app:{pg_pass}@localhost:5433/{crate_name}
 DB_MAX_CONNECTIONS=10
 DB_MIN_CONNECTIONS=1
 DB_CONNECT_TIMEOUT=8

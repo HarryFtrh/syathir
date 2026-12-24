@@ -42,11 +42,40 @@ pub(crate) fn is_trusted_scope_peer(
         .unwrap_or_else(|| !syathir_core::is_production_like())
 }
 
+pub(crate) fn has_typed_scope_context(req: &axum::extract::Request, scope_name: &str) -> bool {
+    match scope_name {
+        TenantScope::SCOPE_NAME => req
+            .extensions()
+            .get::<ScopeContext<TenantScope>>()
+            .is_some(),
+        LocationScope::SCOPE_NAME => req
+            .extensions()
+            .get::<ScopeContext<LocationScope>>()
+            .is_some(),
+        OrganizationScope::SCOPE_NAME => req
+            .extensions()
+            .get::<ScopeContext<OrganizationScope>>()
+            .is_some(),
+        BranchScope::SCOPE_NAME => req
+            .extensions()
+            .get::<ScopeContext<BranchScope>>()
+            .is_some(),
+        WorkspaceScope::SCOPE_NAME => req
+            .extensions()
+            .get::<ScopeContext<WorkspaceScope>>()
+            .is_some(),
+        _ => false,
+    }
+}
+
 pub(crate) fn insert_typed_scope_context(
     req: &mut axum::extract::Request,
     scope_name: &str,
     scope_val: &str,
 ) {
+    if has_typed_scope_context(req, scope_name) {
+        return;
+    }
     match scope_name {
         TenantScope::SCOPE_NAME => {
             req.extensions_mut()

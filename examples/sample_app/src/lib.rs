@@ -578,9 +578,9 @@ pub async fn build_app_with_secrets(
                                 }
                             }),
                         )
-                        .layer(from_fn(require_csrf_for_cookie_session))
-                        .layer(from_fn(require_auth)),
-                ),
+                        .layer(from_fn(require_csrf_for_cookie_session)),
+                )
+                .layer(from_fn(require_auth)),
         )
 
         .route(

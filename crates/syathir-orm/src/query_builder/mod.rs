@@ -99,6 +99,12 @@ pub trait DbExec: Sync {
     fn active_scopes(&self) -> &[(String, String)] {
         &[]
     }
+
+    /// Returns `true` when `scope_key` (or its `<name>_id` column equivalent) is explicitly
+    /// bound as a SQL string (`TEXT`/`VARCHAR`) rather than auto-coerced to `BigInt`.
+    fn is_string_scope(&self, _scope_key: &str) -> bool {
+        false
+    }
 }
 
 impl DbExec for crate::db::Db {
@@ -139,6 +145,12 @@ impl GlobalScope {
             kind: GlobalScopeKind::Eq(val),
             locked: false,
         }
+    }
+
+    /// Create an equality global scope that always binds `value` as a SQL string (`TEXT`/`VARCHAR`),
+    /// avoiding integer coercion even when `value` consists solely of ASCII digits.
+    pub fn new_string(column: impl Into<String>, value: impl Into<String>) -> Self {
+        Self::eq(column, value.into())
     }
 
     pub(crate) fn eq_locked(column: impl Into<String>, value: impl IntoParam) -> Self {

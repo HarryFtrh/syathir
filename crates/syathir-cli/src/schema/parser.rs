@@ -315,9 +315,21 @@ impl Parser {
             "string" => {
                 let mut len = None;
                 if self.match_token(&TokenKind::LParen) {
+                    let num_span = self.current_span();
                     let num = self.expect_number()?;
+                    if num <= 0 {
+                        return Err(Diagnostic::error(
+                            "E0002",
+                            "String length must be a positive integer",
+                            num_span,
+                        )
+                        .boxed());
+                    }
+                    let u = usize::try_from(num).map_err(|_| {
+                        Diagnostic::error("E0002", "String length out of range", num_span).boxed()
+                    })?;
                     self.expect_token(TokenKind::RParen)?;
-                    len = Some(num as usize);
+                    len = Some(u);
                 }
                 Ok(FieldType::String(len))
             }
@@ -327,9 +339,30 @@ impl Parser {
             "decimal" => {
                 let mut precision = None;
                 if self.match_token(&TokenKind::LParen) {
-                    let p = self.expect_number()? as u8;
+                    let p_span = self.current_span();
+                    let p_raw = self.expect_number()?;
+                    let p = u8::try_from(p_raw).ok().filter(|&v| v > 0).ok_or_else(|| {
+                        Diagnostic::error(
+                            "E0002",
+                            "Decimal precision must be between 1 and 255",
+                            p_span,
+                        )
+                        .boxed()
+                    })?;
                     self.expect_token(TokenKind::Comma)?;
-                    let s = self.expect_number()? as u8;
+                    let s_span = self.current_span();
+                    let s_raw = self.expect_number()?;
+                    let s = u8::try_from(s_raw)
+                        .ok()
+                        .filter(|&v| v <= p)
+                        .ok_or_else(|| {
+                            Diagnostic::error(
+                                "E0002",
+                                "Decimal scale must be between 0 and precision",
+                                s_span,
+                            )
+                            .boxed()
+                        })?;
                     self.expect_token(TokenKind::RParen)?;
                     precision = Some((p, s));
                 }
@@ -337,9 +370,30 @@ impl Parser {
             }
             "float" => {
                 if self.match_token(&TokenKind::LParen) {
-                    let p = self.expect_number()? as u8;
+                    let p_span = self.current_span();
+                    let p_raw = self.expect_number()?;
+                    let p = u8::try_from(p_raw).ok().filter(|&v| v > 0).ok_or_else(|| {
+                        Diagnostic::error(
+                            "E0002",
+                            "Float precision must be between 1 and 255",
+                            p_span,
+                        )
+                        .boxed()
+                    })?;
                     self.expect_token(TokenKind::Comma)?;
-                    let s = self.expect_number()? as u8;
+                    let s_span = self.current_span();
+                    let s_raw = self.expect_number()?;
+                    let s = u8::try_from(s_raw)
+                        .ok()
+                        .filter(|&v| v <= p)
+                        .ok_or_else(|| {
+                            Diagnostic::error(
+                                "E0002",
+                                "Float scale must be between 0 and precision",
+                                s_span,
+                            )
+                            .boxed()
+                        })?;
                     self.expect_token(TokenKind::RParen)?;
                     Ok(FieldType::Decimal(Some((p, s))))
                 } else {
@@ -384,9 +438,18 @@ impl Parser {
             }
             "max" => {
                 self.expect_token(TokenKind::LParen)?;
+                let val_span = self.current_span();
                 let val = self.expect_number()?;
+                let max_val = usize::try_from(val).map_err(|_| {
+                    Diagnostic::error(
+                        "E0002",
+                        "@max value must be a non-negative integer",
+                        val_span,
+                    )
+                    .boxed()
+                })?;
                 let rparen = self.expect_token(TokenKind::RParen)?;
-                (Attribute::Max(val as usize), rparen.span.end)
+                (Attribute::Max(max_val), rparen.span.end)
             }
             "default" => {
                 self.expect_token(TokenKind::LParen)?;
@@ -673,6 +736,10 @@ impl Parser {
         } else {
             false
         }
+    }
+
+    fn current_span(&self) -> Span {
+        self.peek().map(|t| t.span).unwrap_or_else(Span::dummy)
     }
 
     fn expect_token(&mut self, kind: TokenKind) -> DiagnosticResult<Token> {

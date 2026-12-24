@@ -257,6 +257,11 @@ fn is_valid_host_header(host: &str) -> bool {
             .any(|b| matches!(b, b'/' | b'\\' | b'?' | b'#' | b'@') || b <= 0x20 || b == 0x7F)
 }
 
+/// Optional request extension specifying the canonical scheme (`"http"` or `"https"`)
+/// for direct TLS termination or custom listeners when reconstructing signed URLs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestScheme(pub String);
+
 fn build_request_url(parts: &Parts) -> std::result::Result<String, &'static str> {
     let path_and_query = parts
         .uri
@@ -283,13 +288,30 @@ fn build_request_url(parts: &Parts) -> std::result::Result<String, &'static str>
             .extensions
             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
             .is_some_and(|ci| {
-                let trusted = syathir_core::config::parse_trusted_proxies_from_env();
-                syathir_core::proxy::is_trusted_proxy(&ci.0.ip(), &trusted)
+                if let Some(state) = parts
+                    .extensions
+                    .get::<std::sync::Arc<syathir_core::AppState>>()
+                {
+                    syathir_core::proxy::is_trusted_proxy(
+                        &ci.0.ip(),
+                        &state.app_config.server.trusted_proxies,
+                    )
+                } else {
+                    let trusted = syathir_core::config::parse_trusted_proxies_from_env();
+                    syathir_core::proxy::is_trusted_proxy(&ci.0.ip(), &trusted)
+                }
             });
         let scheme = parts
             .uri
             .scheme_str()
             .map(str::to_ascii_lowercase)
+            .or_else(|| {
+                parts
+                    .extensions
+                    .get::<RequestScheme>()
+                    .map(|rs| rs.0.trim().to_ascii_lowercase())
+                    .filter(|s| s == "http" || s == "https")
+            })
             .or_else(|| {
                 if !peer_is_trusted {
                     return None;

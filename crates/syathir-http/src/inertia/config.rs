@@ -97,9 +97,10 @@ pub fn resolve_vite_assets() -> String {
         "web/app.js"
     };
 
+    let safe_dev_url = crate::security::escape_html(&dev_url);
     format!(
-        r#"<script type="module" src="{dev_url}/@vite/client"></script>
-    <script type="module" src="{dev_url}/{entry}"></script>"#
+        r#"<script type="module" src="{safe_dev_url}/@vite/client"></script>
+    <script type="module" src="{safe_dev_url}/{entry}"></script>"#
     )
 }
 
@@ -121,17 +122,17 @@ pub fn render_tags_from_manifest(manifest_json: &str) -> Option<String> {
     if let Some(css_list) = entry.get("css").and_then(|c| c.as_array()) {
         for css in css_list {
             if let Some(href) = css.as_str() {
+                let safe_href = crate::security::escape_html(href.trim_start_matches('/'));
                 tags.push(format!(
-                    r#"<link rel="stylesheet" href="/build/{}">"#,
-                    href.trim_start_matches('/')
+                    r#"<link rel="stylesheet" href="/build/{safe_href}">"#
                 ));
             }
         }
     }
     if let Some(file) = entry.get("file").and_then(|f| f.as_str()) {
+        let safe_file = crate::security::escape_html(file.trim_start_matches('/'));
         tags.push(format!(
-            r#"<script type="module" src="/build/{}"></script>"#,
-            file.trim_start_matches('/')
+            r#"<script type="module" src="/build/{safe_file}"></script>"#
         ));
     }
 

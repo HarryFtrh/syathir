@@ -139,6 +139,39 @@ pub(crate) fn evaluate_database_url_missing() -> DoctorCheck {
     }
 }
 
+pub(crate) fn evaluate_database_role(db_url: &str) -> Option<DoctorCheck> {
+    let trimmed = db_url.trim();
+    let rest = trimmed
+        .strip_prefix("postgres://")
+        .or_else(|| trimmed.strip_prefix("postgresql://"))?;
+    let (authority_and_path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let authority = authority_and_path.split('/').next().unwrap_or("");
+    let user_from_authority = authority
+        .rsplit_once('@')
+        .map(|(userinfo, _)| userinfo.split(':').next().unwrap_or("").trim())
+        .filter(|u| !u.is_empty());
+    let user_from_query = query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        if k.eq_ignore_ascii_case("user") {
+            let v = v.trim();
+            if !v.is_empty() {
+                return Some(v);
+            }
+        }
+        None
+    });
+    let user = user_from_authority.or(user_from_query)?;
+    if user.eq_ignore_ascii_case("postgres") {
+        Some(DoctorCheck {
+            name: "database_role".into(),
+            status: CheckStatus::Warn,
+            detail: "DATABASE_URL connects as PostgreSQL superuser `postgres` (bypasses FORCE ROW LEVEL SECURITY); use a dedicated NOSUPERUSER NOBYPASSRLS role such as `syathir_app`".into(),
+        })
+    } else {
+        None
+    }
+}
+
 pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
     let mut checks = Vec::new();
 
@@ -182,6 +215,9 @@ pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
 
     // 3. Database connectivity
     if let Some(db_url) = lookup_env(&dotenv, "DATABASE_URL") {
+        if let Some(role_check) = evaluate_database_role(&db_url) {
+            checks.push(role_check);
+        }
         let ping =
             tokio::time::timeout(Duration::from_secs(5), syathir_orm::Db::connect(&db_url)).await;
         match ping {
@@ -565,5 +601,23 @@ mod tests {
         assert_eq!(check.status, CheckStatus::Warn);
         assert!(check.detail.contains("PostgreSQL"));
         assert!(!check.detail.to_ascii_lowercase().contains("sqlite"));
+    }
+
+    #[test]
+    fn test_database_role_warns_on_postgres_superuser() {
+        let warn = evaluate_database_role("postgres://postgres:secret@localhost:5432/app")
+            .expect("superuser postgres should trigger a warning");
+        assert_eq!(warn.name, "database_role");
+        assert_eq!(warn.status, CheckStatus::Warn);
+        assert!(warn.detail.contains("NOSUPERUSER"));
+
+        let warn_query = evaluate_database_role("postgresql://localhost:5432/app?user=postgres")
+            .expect("query user=postgres should trigger a warning");
+        assert_eq!(warn_query.status, CheckStatus::Warn);
+
+        assert!(
+            evaluate_database_role("postgres://syathir_app:secret@localhost:5432/app").is_none()
+        );
+        assert!(evaluate_database_role("sqlite://./app.db").is_none());
     }
 }

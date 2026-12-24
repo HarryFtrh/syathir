@@ -106,7 +106,7 @@ impl Cache {
         &self.driver
     }
 
-    fn prefixed_key(&self, key: &str) -> String {
+    pub(crate) fn prefixed_key(&self, key: &str) -> String {
         if self.prefix.is_empty() {
             key.to_string()
         } else {
@@ -289,7 +289,9 @@ impl Cache {
     }
 
     pub fn with_scope(&self, scope_name: &str, scope_id: &str) -> Self {
-        let sub_prefix = format!("{}:{}", scope_name, scope_id);
+        let esc_name = scope_name.replace('%', "%25").replace(':', "%3A");
+        let esc_id = scope_id.replace('%', "%25").replace(':', "%3A");
+        let sub_prefix = format!("{esc_name}:{esc_id}");
         let prefix = if self.prefix.is_empty() {
             sub_prefix
         } else {

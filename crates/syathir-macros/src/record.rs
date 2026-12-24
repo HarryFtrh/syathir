@@ -4,6 +4,15 @@ use syn::{Data, DeriveInput, Fields, LitStr, Path};
 
 use crate::{pascal_to_snake, pluralize_snake};
 
+fn is_valid_sql_ident(raw: &str) -> bool {
+    let mut chars = raw.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 fn is_valid_sql_cast_type(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     if bytes.is_empty() || !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
@@ -78,13 +87,27 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
     for attr in &input.attrs {
         if attr.path().is_ident("table") {
             let lit: LitStr = attr.parse_args()?;
-            table_override = Some(lit.value());
+            let raw_table = lit.value();
+            if !is_valid_sql_ident(&raw_table) {
+                return Err(syn::Error::new_spanned(
+                    &lit,
+                    "#[table(...)] must contain a valid SQL identifier (ASCII letters, digits, and `_`, not starting with a digit)",
+                ));
+            }
+            table_override = Some(raw_table);
         } else if attr.path().is_ident("soft_delete") {
             if matches!(attr.meta, syn::Meta::Path(_)) {
                 soft_delete_col = Some("deleted_at".to_string());
             } else {
                 let lit: LitStr = attr.parse_args()?;
-                soft_delete_col = Some(lit.value());
+                let raw_col = lit.value();
+                if !is_valid_sql_ident(&raw_col) {
+                    return Err(syn::Error::new_spanned(
+                        &lit,
+                        "#[soft_delete(...)] must contain a valid SQL column identifier (ASCII letters, digits, and `_`, not starting with a digit)",
+                    ));
+                }
+                soft_delete_col = Some(raw_col);
             }
         } else if attr.path().is_ident("timestamps") {
             if matches!(attr.meta, syn::Meta::Path(_)) {
@@ -96,11 +119,31 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 attr.parse_nested_meta(|meta| {
                     if meta.path.is_ident("created") {
                         let lit: LitStr = meta.value()?.parse()?;
-                        c = if lit.value().is_empty() { None } else { Some(lit.value()) };
+                        let raw_col = lit.value();
+                        if raw_col.is_empty() {
+                            c = None;
+                        } else if !is_valid_sql_ident(&raw_col) {
+                            return Err(syn::Error::new_spanned(
+                                &lit,
+                                "#[timestamps(created = ...)] must contain a valid SQL column identifier or empty string",
+                            ));
+                        } else {
+                            c = Some(raw_col);
+                        }
                         Ok(())
                     } else if meta.path.is_ident("updated") {
                         let lit: LitStr = meta.value()?.parse()?;
-                        u = if lit.value().is_empty() { None } else { Some(lit.value()) };
+                        let raw_col = lit.value();
+                        if raw_col.is_empty() {
+                            u = None;
+                        } else if !is_valid_sql_ident(&raw_col) {
+                            return Err(syn::Error::new_spanned(
+                                &lit,
+                                "#[timestamps(updated = ...)] must contain a valid SQL column identifier or empty string",
+                            ));
+                        } else {
+                            u = Some(raw_col);
+                        }
                         Ok(())
                     } else {
                         Err(meta.error("unsupported #[timestamps(...)] option; expected `created` or `updated`"))
@@ -149,6 +192,28 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
             let fk = fk.ok_or_else(|| {
                 syn::Error::new_spanned(attr, "relation attribute requires `fk = \"...\"`")
             })?;
+            if !is_valid_sql_ident(&table) {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    format!("relation attribute `table` `{table}` must be a valid SQL identifier"),
+                ));
+            }
+            if !is_valid_sql_ident(&fk) {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    format!("relation attribute `fk` `{fk}` must be a valid SQL identifier"),
+                ));
+            }
+            if let Some(ref col) = owner_col {
+                if !is_valid_sql_ident(col) {
+                    return Err(syn::Error::new_spanned(
+                        attr,
+                        format!(
+                            "relation attribute `owner_col` `{col}` must be a valid SQL identifier"
+                        ),
+                    ));
+                }
+            }
             relations.push(if is_many {
                 DerivedRelation::HasMany {
                     name,
@@ -195,6 +260,26 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
             let fk = fk.ok_or_else(|| {
                 syn::Error::new_spanned(attr, "#[belongs_to(...)] requires `fk = \"...\"`")
             })?;
+            if !is_valid_sql_ident(&table) {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    format!("#[belongs_to(...)] `table` `{table}` must be a valid SQL identifier"),
+                ));
+            }
+            if !is_valid_sql_ident(&fk) {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    format!("#[belongs_to(...)] `fk` `{fk}` must be a valid SQL identifier"),
+                ));
+            }
+            if !is_valid_sql_ident(&target_pk) {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    format!(
+                        "#[belongs_to(...)] `target_pk` `{target_pk}` must be a valid SQL identifier"
+                    ),
+                ));
+            }
             relations.push(DerivedRelation::BelongsTo {
                 name,
                 table,
@@ -276,14 +361,10 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
             } else if attr.path().is_ident("col") {
                 let lit: LitStr = attr.parse_args()?;
                 let raw_col = lit.value();
-                if raw_col.is_empty()
-                    || !raw_col
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                {
+                if !is_valid_sql_ident(&raw_col) {
                     return Err(syn::Error::new_spanned(
                         &lit,
-                        "#[col(...)] must contain a valid SQL column identifier (ASCII alphanumeric and `_`)",
+                        "#[col(...)] must contain a valid SQL column identifier (ASCII letters, digits, and `_`, not starting with a digit)",
                     ));
                 }
                 col_name = raw_col;
@@ -437,12 +518,17 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 match &f.cast_type {
                     Some(ty) => {
                         let pg_expr = format!("{col}::{ty} AS {col}");
-                        let ansi_ty = if ty.eq_ignore_ascii_case("text")
+                        let ansi_ty: std::borrow::Cow<'_, str> = if ty.eq_ignore_ascii_case("text")
                             || ty.eq_ignore_ascii_case("varchar")
                         {
-                            "CHAR"
+                            std::borrow::Cow::Borrowed("CHAR")
+                        } else if ty
+                            .get(..8)
+                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("varchar("))
+                        {
+                            std::borrow::Cow::Owned(format!("CHAR{}", &ty[7..]))
                         } else {
-                            ty.as_str()
+                            std::borrow::Cow::Borrowed(ty.as_str())
                         };
                         let sqlite_expr = format!("CAST({col} AS {ty}) AS {col}");
                         let mysql_expr = format!("CAST({col} AS {ansi_ty}) AS {col}");
@@ -784,4 +870,57 @@ pub(crate) fn expand_from_query_result(input: &DeriveInput) -> syn::Result<Token
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_record_rejects_invalid_sql_identifiers_on_table_soft_delete_and_timestamps() {
+        let bad_table: DeriveInput = syn::parse_quote! {
+            #[table("users; DROP TABLE users;--")]
+            struct User {
+                id: i64,
+            }
+        };
+        assert!(expand_record(&bad_table).is_err());
+
+        let bad_soft_delete: DeriveInput = syn::parse_quote! {
+            #[table("users")]
+            #[soft_delete("deleted_at OR 1=1")]
+            struct User {
+                id: i64,
+            }
+        };
+        assert!(expand_record(&bad_soft_delete).is_err());
+
+        let bad_ts_created: DeriveInput = syn::parse_quote! {
+            #[table("users")]
+            #[timestamps(created = "created_at; --")]
+            struct User {
+                id: i64,
+            }
+        };
+        assert!(expand_record(&bad_ts_created).is_err());
+
+        let bad_ts_updated: DeriveInput = syn::parse_quote! {
+            #[table("users")]
+            #[timestamps(updated = "1bad_col")]
+            struct User {
+                id: i64,
+            }
+        };
+        assert!(expand_record(&bad_ts_updated).is_err());
+
+        let valid_empty_ts: DeriveInput = syn::parse_quote! {
+            #[table("audit_logs")]
+            #[soft_delete("archived_at")]
+            #[timestamps(created = "created_at", updated = "")]
+            struct AuditLog {
+                id: i64,
+            }
+        };
+        assert!(expand_record(&valid_empty_ts).is_ok());
+    }
 }

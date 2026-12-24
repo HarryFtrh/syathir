@@ -235,12 +235,10 @@ impl<'a> QueryBuilder<'a> {
                     let rewritten = rewrite_raw_placeholders(sql, backend, idx);
                     let placeholder_count = idx.saturating_sub(start_idx);
                     if placeholder_count != params.len() {
-                        tracing::warn!(
-                            placeholder_count,
-                            param_count = params.len(),
+                        return Err(SyathirError::Validation(format!(
                             "WhereClause::Raw placeholder count ({placeholder_count}) does not match param count ({})",
                             params.len()
-                        );
+                        )));
                     }
                     vals.extend(params.iter().cloned());
                     (*or, format!("({rewritten})"))
@@ -251,7 +249,15 @@ impl<'a> QueryBuilder<'a> {
                     subquery_sql,
                     params,
                 } => {
+                    let start_idx = *idx;
                     let rewritten = rewrite_raw_placeholders(subquery_sql, backend, idx);
+                    let placeholder_count = idx.saturating_sub(start_idx);
+                    if placeholder_count != params.len() {
+                        return Err(SyathirError::Validation(format!(
+                            "WhereClause::Exists placeholder count ({placeholder_count}) does not match param count ({})",
+                            params.len()
+                        )));
+                    }
                     vals.extend(params.iter().cloned());
                     let kw = if *negated { "NOT EXISTS" } else { "EXISTS" };
                     (*or, format!("{kw} ({rewritten})"))
@@ -511,7 +517,16 @@ impl<'a> QueryBuilder<'a> {
             let mut cte_parts = Vec::with_capacity(self.ctes.len());
             for cte in &self.ctes {
                 let name = validate_ident_for_backend(&cte.name, backend)?;
+                let before_idx = idx;
                 let rewritten = rewrite_raw_placeholders(&cte.sql, backend, &mut idx);
+                let placeholder_count = idx.saturating_sub(before_idx);
+                if placeholder_count != cte.params.len() {
+                    return Err(SyathirError::Validation(format!(
+                        "CTE '{}' placeholder count ({placeholder_count}) does not match param count ({})",
+                        cte.name,
+                        cte.params.len()
+                    )));
+                }
                 vals.extend(cte.params.iter().cloned());
                 cte_parts.push(format!("{name} AS ({rewritten})"));
             }
@@ -524,7 +539,16 @@ impl<'a> QueryBuilder<'a> {
 
         for lj in &self.lateral_joins {
             let alias = validate_ident_for_backend(&lj.alias, backend)?;
+            let before_idx = idx;
             let rewritten = rewrite_raw_placeholders(&lj.sql, backend, &mut idx);
+            let placeholder_count = idx.saturating_sub(before_idx);
+            if placeholder_count != lj.params.len() {
+                return Err(SyathirError::Validation(format!(
+                    "LATERAL JOIN '{}' placeholder count ({placeholder_count}) does not match param count ({})",
+                    lj.alias,
+                    lj.params.len()
+                )));
+            }
             vals.extend(lj.params.iter().cloned());
             join_sql.push_str(&format!(" {} ({rewritten}) AS {alias} ON TRUE", lj.kind));
         }
@@ -576,7 +600,15 @@ impl<'a> QueryBuilder<'a> {
             }
             for u in &self.unions {
                 let kw = if u.all { "UNION ALL" } else { "UNION" };
+                let before_idx = idx;
                 let rewritten = rewrite_raw_placeholders(&u.sql, backend, &mut idx);
+                let placeholder_count = idx.saturating_sub(before_idx);
+                if placeholder_count != u.params.len() {
+                    return Err(SyathirError::Validation(format!(
+                        "{kw} placeholder count ({placeholder_count}) does not match param count ({})",
+                        u.params.len()
+                    )));
+                }
                 vals.extend(u.params.iter().cloned());
                 sql.push_str(&format!(" {kw} {rewritten}"));
             }

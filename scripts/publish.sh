@@ -56,6 +56,11 @@ fi
 TOTAL="${#CRATES[@]}"
 INDEX=0
 
+cleanup_cli_docs() {
+  rm -rf crates/syathir-cli/docs
+}
+trap cleanup_cli_docs EXIT
+
 for CRATE in "${CRATES[@]}"; do
   INDEX=$((INDEX + 1))
 
@@ -68,16 +73,29 @@ for CRATE in "${CRATES[@]}"; do
     fi
   fi
 
+  if [[ "$CRATE" == "syathir-cli" ]]; then
+    mkdir -p crates/syathir-cli/docs
+    cp docs/*.md crates/syathir-cli/docs/
+  fi
+
   if [[ "$DRY_RUN" == "true" ]]; then
     echo "[$INDEX/$TOTAL] Verifying manifest & package list for $CRATE (dry-run)..."
     cargo package --list -p "$CRATE" --allow-dirty > /dev/null
   else
     echo "[$INDEX/$TOTAL] Publishing $CRATE to crates.io..."
-    cargo publish -p "$CRATE"
+    if [[ "$CRATE" == "syathir-cli" ]]; then
+      cargo publish -p "$CRATE" --allow-dirty
+    else
+      cargo publish -p "$CRATE"
+    fi
     if [[ "$INDEX" -lt "$TOTAL" && "$DELAY_SECS" -gt 0 ]]; then
       echo "Waiting ${DELAY_SECS}s for crates.io index propagation..."
       sleep "$DELAY_SECS"
     fi
+  fi
+
+  if [[ "$CRATE" == "syathir-cli" ]]; then
+    cleanup_cli_docs
   fi
 done
 

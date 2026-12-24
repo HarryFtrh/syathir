@@ -382,17 +382,29 @@ fn row_to_json_map(row: &QueryResult) -> JsonValue {
     JsonValue::Object(map)
 }
 
+/// Maximum nesting depth allowed for eager-loaded relation paths (guards against
+/// stack/query amplification from deeply nested relation graphs).
+pub const MAX_EAGER_DEPTH: usize = 16;
+
 #[derive(Default)]
 struct EagerTree {
     children: HashMap<String, EagerTree>,
 }
 
 impl EagerTree {
-    fn insert_path(&mut self, path: &str) {
+    fn insert_path(&mut self, path: &str) -> Result<()> {
         let mut node = self;
+        let mut depth = 0usize;
         for part in path.split('.').map(str::trim).filter(|s| !s.is_empty()) {
+            depth += 1;
+            if depth > MAX_EAGER_DEPTH {
+                return Err(SyathirError::Validation(format!(
+                    "Eager loading depth exceeds maximum of {MAX_EAGER_DEPTH}"
+                )));
+            }
             node = node.children.entry(part.to_string()).or_default();
         }
+        Ok(())
     }
 }
 
@@ -405,9 +417,9 @@ pub async fn resolve_eager_relations<E: DbExec>(
 ) -> Result<Vec<JsonValue>> {
     let mut tree = EagerTree::default();
     for rel in relations {
-        tree.insert_path(rel);
+        tree.insert_path(rel)?;
     }
-    resolve_level(exec, schema, root_table, &root_rows, &tree).await
+    resolve_level(exec, schema, root_table, &root_rows, &tree, 0).await
 }
 
 fn resolve_level<'a, E: DbExec>(
@@ -416,8 +428,14 @@ fn resolve_level<'a, E: DbExec>(
     owner_table: &'a str,
     owner_rows: &'a [QueryResult],
     tree: &'a EagerTree,
+    depth: usize,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<JsonValue>>> + Send + 'a>> {
     Box::pin(async move {
+        if depth > MAX_EAGER_DEPTH {
+            return Err(SyathirError::Validation(format!(
+                "Eager loading depth exceeds maximum of {MAX_EAGER_DEPTH}"
+            )));
+        }
         if owner_rows.is_empty() {
             return Ok(Vec::new());
         }
@@ -462,7 +480,8 @@ fn resolve_level<'a, E: DbExec>(
                             .await?;
                         child_rows.append(&mut batch);
                     }
-                    let child_json = resolve_level(exec, schema, tt, &child_rows, sub_tree).await?;
+                    let child_json =
+                        resolve_level(exec, schema, tt, &child_rows, sub_tree, depth + 1).await?;
                     let mut grouped: HashMap<String, Vec<JsonValue>> = HashMap::new();
                     for (cr, cj) in child_rows.iter().zip(child_json) {
                         if let Some((_, key)) = col_to_param_and_key(cr, fk) {
@@ -509,7 +528,8 @@ fn resolve_level<'a, E: DbExec>(
                             .await?;
                         child_rows.append(&mut batch);
                     }
-                    let child_json = resolve_level(exec, schema, tt, &child_rows, sub_tree).await?;
+                    let child_json =
+                        resolve_level(exec, schema, tt, &child_rows, sub_tree, depth + 1).await?;
                     let mut by_owner: HashMap<String, JsonValue> = HashMap::new();
                     for (cr, cj) in child_rows.iter().zip(child_json) {
                         if let Some((_, key)) = col_to_param_and_key(cr, fk) {
@@ -557,7 +577,7 @@ fn resolve_level<'a, E: DbExec>(
                         parent_rows.append(&mut batch);
                     }
                     let parent_json =
-                        resolve_level(exec, schema, tt, &parent_rows, sub_tree).await?;
+                        resolve_level(exec, schema, tt, &parent_rows, sub_tree, depth + 1).await?;
                     let mut by_pk: HashMap<String, JsonValue> = HashMap::new();
                     for (pr, pj) in parent_rows.iter().zip(parent_json) {
                         if let Some((_, key)) = col_to_param_and_key(pr, tp) {
@@ -625,7 +645,8 @@ fn resolve_level<'a, E: DbExec>(
                             child_rows.append(&mut batch);
                         }
                     }
-                    let child_json = resolve_level(exec, schema, tt, &child_rows, sub_tree).await?;
+                    let child_json =
+                        resolve_level(exec, schema, tt, &child_rows, sub_tree, depth + 1).await?;
                     let mut grouped: HashMap<String, Vec<JsonValue>> = HashMap::new();
                     for (cr, cj) in child_rows.iter().zip(child_json) {
                         if let Some((_, key)) = col_to_param_and_key(cr, "__syathir_pivot_owner_id")
@@ -677,7 +698,8 @@ fn resolve_level<'a, E: DbExec>(
                             .await?;
                         child_rows.append(&mut batch);
                     }
-                    let child_json = resolve_level(exec, schema, tt, &child_rows, sub_tree).await?;
+                    let child_json =
+                        resolve_level(exec, schema, tt, &child_rows, sub_tree, depth + 1).await?;
                     let mut grouped: HashMap<String, Vec<JsonValue>> = HashMap::new();
                     for (cr, cj) in child_rows.iter().zip(child_json) {
                         if let Some((_, key)) = col_to_param_and_key(cr, &id_col) {
@@ -736,5 +758,19 @@ mod tests {
         let posts = loaded[0]["posts"].as_array().unwrap();
         assert_eq!(posts.len(), 1);
         assert_eq!(posts[0]["title"], "Active T7");
+    }
+
+    #[tokio::test]
+    async fn eager_schema_rejects_excessive_nesting_depth() {
+        let db = Db::memory().await.unwrap();
+        let schema = EagerSchema::new();
+        let deep_path = (0..=MAX_EAGER_DEPTH)
+            .map(|i| format!("r{i}"))
+            .collect::<Vec<_>>()
+            .join(".");
+        let err = resolve_eager_relations(&db, &schema, "users", Vec::new(), &[deep_path])
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SyathirError::Validation(_)));
     }
 }

@@ -105,6 +105,8 @@ impl Job for IndexDocumentsJob {
 pub struct DeleteDocumentsJob {
     pub index: String,
     pub ids: Vec<String>,
+    #[serde(default)]
+    pub tenant_id: Option<String>,
 }
 
 impl DeleteDocumentsJob {
@@ -112,13 +114,31 @@ impl DeleteDocumentsJob {
         Self {
             index: index.into(),
             ids,
+            tenant_id: None,
         }
+    }
+
+    pub fn for_tenant(
+        index: impl Into<String>,
+        ids: Vec<String>,
+        tenant_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            index: index.into(),
+            ids,
+            tenant_id: Some(tenant_id.into()),
+        }
+    }
+
+    pub fn with_tenant(mut self, tenant_id: impl Into<String>) -> Self {
+        self.tenant_id = Some(tenant_id.into());
+        self
     }
 
     pub async fn handle(&self, search: &Search) -> Result<()> {
         search
             .engine()
-            .delete_documents(&self.index, &self.ids)
+            .delete_documents_scoped(&self.index, &self.ids, self.tenant_id.as_deref())
             .await
     }
 }
@@ -187,5 +207,57 @@ impl Job for FlushIndexJob {
 
     fn serialize_payload(&self) -> Result<String> {
         serde_json::to_string(self).map_err(|e| syathir_core::SyathirError::Internal(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search::query::SearchQuery;
+    use serde_json::{json, Map};
+
+    #[tokio::test]
+    async fn delete_documents_job_respects_tenant_scope_and_serde_default() {
+        let legacy: DeleteDocumentsJob =
+            serde_json::from_str(r#"{"index":"products","ids":["1"]}"#).unwrap();
+        assert_eq!(legacy.tenant_id, None);
+
+        let search = Search::memory();
+        let mut fa = Map::new();
+        fa.insert("name".into(), json!("Alpha"));
+        let mut fb = Map::new();
+        fb.insert("name".into(), json!("Beta"));
+
+        search
+            .index_documents(
+                "products",
+                &[
+                    SearchDocument::new("1", fa).with_scope("tenant", "t_a"),
+                    SearchDocument::new("1", fb).with_scope("tenant", "t_b"),
+                ],
+            )
+            .await
+            .unwrap();
+
+        let job = DeleteDocumentsJob::for_tenant("products", vec!["1".into()], "t_b");
+        job.handle(&search).await.unwrap();
+
+        let res_a = search
+            .engine()
+            .search(&SearchQuery::new("products", "").with_scope("tenant", "t_a"))
+            .await
+            .unwrap();
+        assert_eq!(res_a.total, 1);
+
+        let res_b = search
+            .engine()
+            .search(&SearchQuery::new("products", "").with_scope("tenant", "t_b"))
+            .await
+            .unwrap();
+        assert_eq!(res_b.total, 0);
+
+        let empty_tenant_job =
+            DeleteDocumentsJob::new("products", vec!["1".into()]).with_tenant("   ");
+        assert!(empty_tenant_job.handle(&search).await.is_err());
     }
 }

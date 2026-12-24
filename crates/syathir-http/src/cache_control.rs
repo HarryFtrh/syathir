@@ -231,7 +231,21 @@ pub async fn swr_cache_control_middleware(
         || req.headers().contains_key(axum::http::header::COOKIE)
         || req
             .headers()
-            .contains_key(axum::http::header::HeaderName::from_static("x-api-key"));
+            .contains_key(axum::http::header::HeaderName::from_static("x-api-key"))
+        || req
+            .headers()
+            .contains_key(axum::http::header::HeaderName::from_static("api-key"))
+        || req
+            .headers()
+            .contains_key(axum::http::header::HeaderName::from_static("client-cert"))
+        || req
+            .extensions()
+            .get::<syathir_core::VerifiedIdentity>()
+            .is_some()
+        || req
+            .extensions()
+            .get::<syathir_core::IsolationScopes>()
+            .is_some_and(|scopes| !scopes.is_empty());
     let state_app_name = req
         .extensions()
         .get::<std::sync::Arc<syathir_core::AppState>>()
@@ -401,6 +415,8 @@ mod tests {
             ("authorization", "Bearer tok"),
             ("cookie", "sid=abc"),
             ("x-api-key", "sk_live_123"),
+            ("api-key", "sk_live_456"),
+            ("client-cert", "MIIB..."),
         ] {
             let res = app
                 .clone()
@@ -418,6 +434,48 @@ mod tests {
                 "private, no-store"
             );
         }
+
+        // VerifiedIdentity extension must downgrade to private, no-store.
+        let mut verified_req = axum::http::Request::builder()
+            .uri("/open")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        verified_req
+            .extensions_mut()
+            .insert(syathir_core::VerifiedIdentity("user:42".to_string()));
+        let verified_res = app.clone().oneshot(verified_req).await.unwrap();
+        assert_eq!(
+            verified_res.headers().get(CACHE_CONTROL).unwrap(),
+            "private, no-store"
+        );
+
+        // Non-empty IsolationScopes extension must downgrade to private, no-store.
+        let mut scoped_req = axum::http::Request::builder()
+            .uri("/open")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let mut scopes = syathir_core::IsolationScopes::new();
+        scopes.push("tenant", "acme");
+        scoped_req.extensions_mut().insert(scopes);
+        let scoped_res = app.clone().oneshot(scoped_req).await.unwrap();
+        assert_eq!(
+            scoped_res.headers().get(CACHE_CONTROL).unwrap(),
+            "private, no-store"
+        );
+
+        // Empty IsolationScopes extension remains cacheable as public.
+        let mut empty_scope_req = axum::http::Request::builder()
+            .uri("/open")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        empty_scope_req
+            .extensions_mut()
+            .insert(syathir_core::IsolationScopes::new());
+        let empty_scope_res = app.clone().oneshot(empty_scope_req).await.unwrap();
+        assert_eq!(
+            empty_scope_res.headers().get(CACHE_CONTROL).unwrap(),
+            "public, max-age=60, stale-while-revalidate=120"
+        );
 
         let public_res = app
             .oneshot(

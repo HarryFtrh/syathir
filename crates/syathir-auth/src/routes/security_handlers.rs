@@ -249,6 +249,7 @@ impl std::fmt::Debug for VerifyEmailRequest {
 
 pub async fn verify_email(
     Extension(auth): Extension<Auth>,
+    purpose_store: Option<Extension<Arc<dyn crate::enterprise::PurposeTokenStore>>>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     app_state: Option<Extension<Arc<AppState>>>,
     headers: HeaderMap,
@@ -256,7 +257,7 @@ pub async fn verify_email(
 ) -> Response {
     let (client_ip, has_known_ip) =
         resolve_client_ip(&headers, connect_info.as_ref(), app_state.as_ref());
-    let ip_key = has_known_ip.then(|| format!("ip:{client_ip}"));
+    let ip_key = has_known_ip.then(|| format!("ip:verify:{client_ip}"));
     if let Some(ref key) = ip_key {
         if let Err(retry_after) = auth.throttler().check(key).await {
             return throttled_err(
@@ -266,12 +267,28 @@ pub async fn verify_email(
             );
         }
     }
-    let verified = auth
-        .verification_secrets()
-        .find_map(|s| {
-            crate::enterprise::verify_and_consume_email_verification_token(&body.token, s).ok()
-        })
-        .ok_or(());
+    let verified = if let Some(Extension(store)) = purpose_store {
+        let mut out = Err(());
+        for s in auth.verification_secrets() {
+            if let Ok(email) = crate::enterprise::verify_and_consume_email_verification_token_with(
+                &body.token,
+                s,
+                store.as_ref(),
+            )
+            .await
+            {
+                out = Ok(email);
+                break;
+            }
+        }
+        out
+    } else {
+        auth.verification_secrets()
+            .find_map(|s| {
+                crate::enterprise::verify_and_consume_email_verification_token(&body.token, s).ok()
+            })
+            .ok_or(())
+    };
     match verified {
         Ok(email) => match auth.users().mark_email_verified(&email).await {
             Ok(true) => (
@@ -612,6 +629,9 @@ pub async fn oauth_callback(
             "OAuthStateStore extension is required for CSRF-safe OAuth callbacks",
         );
     };
+    if body.state.trim().starts_with("mfa_pending:") {
+        return json_err(StatusCode::UNAUTHORIZED, "Invalid or expired OAuth state");
+    }
     let Some(verifier) = state_store_ref.consume(&body.state).await else {
         return json_err(StatusCode::UNAUTHORIZED, "Invalid or expired OAuth state");
     };
@@ -697,7 +717,15 @@ pub async fn oauth_callback(
                 )
                     .into_response()
             }
-            Err(e) => json_err(StatusCode::UNAUTHORIZED, e.to_string()),
+            Err(e) => {
+                tracing::warn!(error = %e, "OAuth callback authentication failed");
+                let msg = if syathir_core::is_production_like() {
+                    "OAuth authentication failed".to_string()
+                } else {
+                    e.to_string()
+                };
+                json_err(StatusCode::UNAUTHORIZED, msg)
+            }
         }
     }
     #[cfg(not(feature = "oauth"))]
@@ -1301,7 +1329,13 @@ mod passkey_impl {
             .update_counter(cred_id, record.credential.counter)
             .await
         {
-            return internal_err("passkey_login_finish.update_counter", e);
+            return match e {
+                syathir_core::SyathirError::Conflict(_) => json_err(
+                    StatusCode::UNAUTHORIZED,
+                    "Replay attack detected: passkey sign counter did not advance",
+                ),
+                other => internal_err("passkey_login_finish.update_counter", other),
+            };
         }
         if let Some(Extension(auth)) = auth_ext {
             let Ok(uid) = record.credential.user_id.parse::<i64>() else {

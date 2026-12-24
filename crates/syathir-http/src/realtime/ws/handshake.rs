@@ -74,16 +74,17 @@ pub fn validate_origin_with_allowlist(
                 return Err(StatusCode::FORBIDDEN);
             }
             let origin_lower = origin.to_ascii_lowercase();
-            if request_is_https(headers) && origin_lower.starts_with("http://") {
-                tracing::warn!(origin = %origin, "Rejected WebSocket handshake: HTTP Origin on HTTPS request (scheme downgrade)");
-                return Err(StatusCode::FORBIDDEN);
-            }
             let after_scheme = if origin_lower.starts_with("https://") {
                 &origin[8..]
             } else if origin_lower.starts_with("http://") {
+                if request_is_https(headers) || syathir_core::is_production_like() {
+                    tracing::warn!(origin = %origin, "Rejected WebSocket handshake: HTTP Origin on HTTPS/production request (scheme downgrade)");
+                    return Err(StatusCode::FORBIDDEN);
+                }
                 &origin[7..]
             } else {
-                origin
+                tracing::warn!(origin = %origin, "Rejected WebSocket handshake: non-HTTP(S) Origin scheme");
+                return Err(StatusCode::FORBIDDEN);
             };
             let origin_host = after_scheme.split('/').next().unwrap_or("");
             let host_matches = headers

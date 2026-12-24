@@ -1,4 +1,5 @@
 use super::*;
+use crate::search::engine::{composite_storage_id, extract_tenant_scope, INTERNAL_DOC_ID_FIELD};
 
 #[async_trait]
 impl SearchEngine for OpenSearchEngine {
@@ -93,16 +94,20 @@ impl SearchEngine for OpenSearchEngine {
         let mut docs = Vec::new();
         if let Some(hits) = payload.pointer("/hits/hits").and_then(|v| v.as_array()) {
             for hit in hits {
-                let id = hit
-                    .get("_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
                 let mut fields = hit
                     .get("_source")
                     .and_then(|v| v.as_object())
                     .cloned()
                     .unwrap_or_default();
+                let id = fields
+                    .remove(INTERNAL_DOC_ID_FIELD)
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_else(|| {
+                        hit.get("_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_string()
+                    });
                 let mut scopes = std::collections::HashMap::new();
                 if let Some(Value::Object(raw_scopes)) = fields.remove("_scopes") {
                     for (sk, sv) in raw_scopes {
@@ -129,8 +134,14 @@ impl SearchEngine for OpenSearchEngine {
         let idx = validate_es_index(index)?;
         let mut ndjson = String::new();
         for doc in docs {
-            let meta = json!({ "index": { "_index": idx, "_id": doc.id } });
+            let tenant = extract_tenant_scope(&doc.scopes, self.inner.scope_fields());
+            let storage_id = composite_storage_id(&doc.id, tenant);
+            let meta = json!({ "index": { "_index": idx, "_id": storage_id } });
             let mut src = doc.fields.clone();
+            src.remove(INTERNAL_DOC_ID_FIELD);
+            if storage_id != doc.id {
+                src.insert(INTERNAL_DOC_ID_FIELD.into(), Value::String(doc.id.clone()));
+            }
             if !doc.scopes.is_empty() {
                 let mut sc = serde_json::Map::new();
                 for (k, v) in &doc.scopes {
@@ -165,7 +176,40 @@ impl SearchEngine for OpenSearchEngine {
             ndjson.push('\n');
         }
         let _ = self.bulk_raw(ndjson).await?;
-        Ok(())
+
+        // Also delete tenant-scoped documents stored under composite IDs whose logical ID
+        // is recorded in `_syathir_doc_id`.
+        let payload = json!({
+            "query": {
+                "bool": {
+                    "should": [
+                        { "terms": { format!("{INTERNAL_DOC_ID_FIELD}.keyword"): ids } },
+                        { "terms": { INTERNAL_DOC_ID_FIELD: ids } }
+                    ],
+                    "minimum_should_match": 1
+                }
+            }
+        });
+        let encoded = serde_json::to_vec(&payload).map_err(|e| {
+            SyathirError::Validation(format!("OpenSearch composite delete encode: {e}"))
+        })?;
+        let (status, text) = self
+            .send_with_retry(
+                reqwest::Method::POST,
+                &format!("/{idx}/_delete_by_query?refresh=true&conflicts=proceed"),
+                Some(&encoded),
+                Some("application/json"),
+                "delete_documents_composite",
+            )
+            .await?;
+        if status.is_success() || status.as_u16() == 404 {
+            Ok(())
+        } else {
+            Err(SyathirError::Internal(format!(
+                "OpenSearch composite delete HTTP {}: {text}",
+                status.as_u16()
+            )))
+        }
     }
 
     async fn delete_documents_scoped(
@@ -174,24 +218,45 @@ impl SearchEngine for OpenSearchEngine {
         ids: &[String],
         tenant_id: Option<&str>,
     ) -> Result<()> {
-        let Some(tid) = tenant_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(raw_tid) = tenant_id else {
             return self.delete_documents(index, ids).await;
         };
+        let tid = raw_tid.trim();
+        if tid.is_empty() {
+            return Err(SyathirError::Validation(
+                "tenant_id must not be empty when performing a scoped delete".into(),
+            ));
+        }
         if ids.is_empty() {
             return Ok(());
         }
         let idx = validate_es_index(index)?;
+        let mut target_ids = Vec::with_capacity(ids.len() * 2);
+        for id in ids {
+            target_ids.push(composite_storage_id(id, Some(tid)));
+            target_ids.push(id.clone());
+        }
+        let scope_fields = self.inner.scope_fields();
+        let mut should_clauses = Vec::with_capacity(scope_fields.len().max(2));
+        if scope_fields.is_empty() {
+            should_clauses.push(json!({ "term": { "_scopes.tenant.keyword": tid } }));
+            should_clauses.push(json!({ "term": { "_scopes.tenant_id.keyword": tid } }));
+        } else {
+            for sf in scope_fields {
+                let safe_sf = validate_es_scope_key(sf)?;
+                should_clauses.push(json!({
+                    "term": { format!("_scopes.{safe_sf}.keyword"): tid }
+                }));
+            }
+        }
         let payload = json!({
             "query": {
                 "bool": {
                     "filter": [
-                        { "ids": { "values": ids } },
+                        { "ids": { "values": target_ids } },
                         {
                             "bool": {
-                                "should": [
-                                    { "term": { "_scopes.tenant.keyword": tid } },
-                                    { "term": { "_scopes.tenant_id.keyword": tid } }
-                                ],
+                                "should": should_clauses,
                                 "minimum_should_match": 1
                             }
                         }

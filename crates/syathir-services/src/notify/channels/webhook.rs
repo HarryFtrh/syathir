@@ -137,21 +137,11 @@ impl HttpWebhookChannel {
         timeout: std::time::Duration,
         allow_private_ips: bool,
     ) -> std::result::Result<reqwest::Client, String> {
-        let mut builder = reqwest::Client::builder().timeout(timeout);
+        let mut builder = reqwest::Client::builder()
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none());
         if !allow_private_ips {
-            builder = builder
-                .dns_resolver(std::sync::Arc::new(SafeWebhookDnsResolver))
-                .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                    if attempt.previous().len() >= 5 {
-                        return attempt.error("Too many webhook redirects");
-                    }
-                    if let Err(e) =
-                        syathir_core::proxy::validate_outbound_url(attempt.url().as_str())
-                    {
-                        return attempt.error(e);
-                    }
-                    attempt.follow()
-                }));
+            builder = builder.dns_resolver(std::sync::Arc::new(SafeWebhookDnsResolver));
         }
         builder
             .build()

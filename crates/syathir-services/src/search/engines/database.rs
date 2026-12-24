@@ -289,7 +289,7 @@ impl SearchEngine for DatabaseEngine {
             .page
             .saturating_add(5)
             .saturating_mul(query.per_page)
-            .clamp(1000, self.max_candidates);
+            .clamp(1000.min(self.max_candidates), self.max_candidates);
         let query_sql = format!(
             "SELECT document_id, scopes_json, fields_json FROM {table} WHERE {where_clause} ORDER BY document_id ASC LIMIT {candidate_limit}"
         );

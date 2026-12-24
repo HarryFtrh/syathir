@@ -2,10 +2,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
-use syathir_core::Result;
+use syathir_core::{Result, SyathirError};
 
 use crate::search::document::SearchDocument;
-use crate::search::engine::SearchEngine;
+use crate::search::engine::{composite_storage_id, extract_tenant_scope, SearchEngine};
 use crate::search::query::{RawSearchResult, SearchQuery};
 
 #[derive(Clone)]
@@ -135,26 +135,42 @@ impl SearchEngine for MemoryEngine {
 
         if let Some(ref sort_col) = query.sort_field {
             let asc = query.sort_ascending;
+            fn val_rank(v: Option<&serde_json::Value>) -> u8 {
+                match v {
+                    None | Some(serde_json::Value::Null) => 0,
+                    Some(serde_json::Value::Bool(_)) => 1,
+                    Some(serde_json::Value::Number(_)) => 2,
+                    Some(serde_json::Value::String(_)) => 3,
+                    Some(_) => 4,
+                }
+            }
             matched.sort_by(|a, b| {
                 let val_a = a.fields.get(sort_col);
                 let val_b = b.fields.get(sort_col);
-                let cmp = match (val_a, val_b) {
-                    (Some(serde_json::Value::String(sa)), Some(serde_json::Value::String(sb))) => {
-                        sa.cmp(sb)
-                    }
-                    (Some(serde_json::Value::Number(na)), Some(serde_json::Value::Number(nb))) => {
-                        let f_a = na.as_f64().unwrap_or(0.0);
-                        let f_b = nb.as_f64().unwrap_or(0.0);
-                        f_a.partial_cmp(&f_b).unwrap_or(std::cmp::Ordering::Equal)
-                    }
-                    _ => a.id.cmp(&b.id),
-                };
-
-                if asc {
-                    cmp
-                } else {
-                    cmp.reverse()
-                }
+                let ord =
+                    val_rank(val_a)
+                        .cmp(&val_rank(val_b))
+                        .then_with(|| match (val_a, val_b) {
+                            (
+                                Some(serde_json::Value::Bool(ba)),
+                                Some(serde_json::Value::Bool(bb)),
+                            ) => ba.cmp(bb),
+                            (
+                                Some(serde_json::Value::Number(na)),
+                                Some(serde_json::Value::Number(nb)),
+                            ) => {
+                                let f_a = na.as_f64().unwrap_or(0.0);
+                                let f_b = nb.as_f64().unwrap_or(0.0);
+                                f_a.total_cmp(&f_b)
+                            }
+                            (
+                                Some(serde_json::Value::String(sa)),
+                                Some(serde_json::Value::String(sb)),
+                            ) => sa.cmp(sb),
+                            _ => std::cmp::Ordering::Equal,
+                        });
+                let oriented = if asc { ord } else { ord.reverse() };
+                oriented.then_with(|| a.id.cmp(&b.id))
             });
         } else {
             matched.sort_by(|a, b| a.id.cmp(&b.id));
@@ -193,7 +209,9 @@ impl SearchEngine for MemoryEngine {
             }
         }
         for doc in docs {
-            map.insert(doc.id.clone(), doc.clone());
+            let tenant = extract_tenant_scope(&doc.scopes, &self.scope_fields);
+            let storage_key = composite_storage_id(&doc.id, tenant);
+            map.insert(storage_key, doc.clone());
         }
         Ok(())
     }
@@ -201,9 +219,7 @@ impl SearchEngine for MemoryEngine {
     async fn delete_documents(&self, index: &str, ids: &[String]) -> Result<()> {
         let mut indexes = self.indexes.write().unwrap_or_else(|e| e.into_inner());
         if let Some(map) = indexes.get_mut(index) {
-            for id in ids {
-                map.remove(id);
-            }
+            map.retain(|storage_key, doc| !ids.iter().any(|id| storage_key == id || doc.id == *id));
         }
         Ok(())
     }
@@ -214,21 +230,32 @@ impl SearchEngine for MemoryEngine {
         ids: &[String],
         tenant_id: Option<&str>,
     ) -> Result<()> {
-        let Some(tid) = tenant_id else {
+        let Some(raw_tid) = tenant_id else {
             return self.delete_documents(index, ids).await;
         };
+        let tid = raw_tid.trim();
+        if tid.is_empty() {
+            return Err(SyathirError::Validation(
+                "tenant_id must not be empty when performing a scoped delete".into(),
+            ));
+        }
         let mut indexes = self.indexes.write().unwrap_or_else(|e| e.into_inner());
         if let Some(map) = indexes.get_mut(index) {
             for id in ids {
-                let matches_tenant = map.get(id).is_some_and(|doc| {
-                    self.scope_fields
-                        .iter()
-                        .find_map(|f| doc.scopes.get(f))
-                        .map(|s| s.as_str())
-                        == Some(tid)
+                let composite = composite_storage_id(id, Some(tid));
+                let remove_composite = map.get(&composite).is_some_and(|doc| {
+                    extract_tenant_scope(&doc.scopes, &self.scope_fields) == Some(tid)
                 });
-                if matches_tenant {
-                    map.remove(id);
+                if remove_composite {
+                    map.remove(&composite);
+                }
+                if composite != *id {
+                    let remove_legacy = map.get(id).is_some_and(|doc| {
+                        extract_tenant_scope(&doc.scopes, &self.scope_fields) == Some(tid)
+                    });
+                    if remove_legacy {
+                        map.remove(id);
+                    }
                 }
             }
         }
@@ -239,5 +266,68 @@ impl SearchEngine for MemoryEngine {
         let mut indexes = self.indexes.write().unwrap_or_else(|e| e.into_inner());
         indexes.remove(index);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Map};
+
+    #[tokio::test]
+    async fn memory_engine_isolates_same_doc_id_across_tenants() {
+        let engine = MemoryEngine::new();
+
+        let mut fields_a = Map::new();
+        fields_a.insert("title".into(), json!("Tenant A Secret"));
+        let doc_a = SearchDocument::new("doc-1", fields_a).with_scope("tenant", "tenant_a");
+
+        let mut fields_b = Map::new();
+        fields_b.insert("title".into(), json!("Tenant B Overwrite Attempt"));
+        let doc_b = SearchDocument::new("doc-1", fields_b).with_scope("tenant", "tenant_b");
+
+        engine.index_documents("items", &[doc_a]).await.unwrap();
+        engine.index_documents("items", &[doc_b]).await.unwrap();
+
+        let res_a = engine
+            .search(&SearchQuery::new("items", "").with_scope("tenant", "tenant_a"))
+            .await
+            .unwrap();
+        assert_eq!(res_a.total, 1);
+        assert_eq!(res_a.documents[0].id, "doc-1");
+        assert_eq!(res_a.documents[0].fields["title"], "Tenant A Secret");
+
+        let res_b = engine
+            .search(&SearchQuery::new("items", "").with_scope("tenant", "tenant_b"))
+            .await
+            .unwrap();
+        assert_eq!(res_b.total, 1);
+        assert_eq!(res_b.documents[0].id, "doc-1");
+        assert_eq!(
+            res_b.documents[0].fields["title"],
+            "Tenant B Overwrite Attempt"
+        );
+
+        // Scoped delete for tenant_b must leave tenant_a intact
+        engine
+            .delete_documents_scoped("items", &["doc-1".to_string()], Some("tenant_b"))
+            .await
+            .unwrap();
+        let res_a_after = engine
+            .search(&SearchQuery::new("items", "").with_scope("tenant", "tenant_a"))
+            .await
+            .unwrap();
+        assert_eq!(res_a_after.total, 1);
+        let res_b_after = engine
+            .search(&SearchQuery::new("items", "").with_scope("tenant", "tenant_b"))
+            .await
+            .unwrap();
+        assert_eq!(res_b_after.total, 0);
+
+        // Empty tenant_id must fail closed
+        assert!(engine
+            .delete_documents_scoped("items", &["doc-1".to_string()], Some("   "))
+            .await
+            .is_err());
     }
 }

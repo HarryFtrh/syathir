@@ -338,34 +338,38 @@ pub(super) fn build_m2m_pivot_ddls(
                 .map(|tm| resolve_pk_col_and_sql_type(tm, dialect))
                 .unwrap_or_else(|| ("id".to_string(), default_id_ty.clone()));
 
-            let is_tenant =
-                model.is_tenant_scoped || target_model.is_some_and(|tm| tm.is_tenant_scoped);
-            let tenant_spec = if is_tenant {
-                let tenant_field = model
-                    .fields
-                    .iter()
-                    .find(|f| matches!(f.name.as_str(), "tenant_id" | "org_id" | "account_id"))
-                    .or_else(|| {
-                        target_model.and_then(|tm| {
-                            tm.fields.iter().find(|f| {
-                                matches!(f.name.as_str(), "tenant_id" | "org_id" | "account_id")
-                            })
-                        })
-                    });
-                if let Some(tf) = tenant_field {
+            let is_scoped =
+                model.is_scoped() || target_model.is_some_and(|tm| tm.is_scoped());
+            let tenant_spec = if is_scoped {
+                fn find_scope_field(m: &Model) -> Option<&Field> {
+                    m.scoped_fields().into_iter().next().or_else(|| {
+                        ["tenant_id", "org_id", "account_id"]
+                            .into_iter()
+                            .find_map(|name| m.fields.iter().find(|f| f.name == name))
+                    })
+                }
+                let scope_field = find_scope_field(model)
+                    .or_else(|| target_model.and_then(find_scope_field));
+                if let Some(tf) = scope_field {
                     Some((
                         tf.name.as_str(),
                         dialect.sql_type(&tf.field_type),
                         rls_cast_for_type(&tf.field_type),
+                        rls_guc_key_for_field(tf),
                     ))
                 } else {
-                    Some(("tenant_id", default_id_ty.clone(), "::bigint"))
+                    Some((
+                        "tenant_id",
+                        default_id_ty.clone(),
+                        "::bigint",
+                        "app.current_tenant_id".to_string(),
+                    ))
                 }
             } else {
                 None
             };
 
-            let mut ddl = if let Some((tenant_col, tenant_sql_ty, _)) = &tenant_spec {
+            let mut ddl = if let Some((tenant_col, tenant_sql_ty, _, _)) = &tenant_spec {
                 format!(
                     "CREATE TABLE IF NOT EXISTS {pivot_name} (\n\
                         {tenant_col} {tenant_sql_ty} NOT NULL,\n\
@@ -388,10 +392,11 @@ pub(super) fn build_m2m_pivot_ddls(
                 )
             };
 
-            if let (Some((tenant_col, _, tenant_cast)), "postgres") = (&tenant_spec, dialect.name())
+            if let (Some((tenant_col, _, tenant_cast, guc_key)), "postgres") =
+                (&tenant_spec, dialect.name())
             {
                 let policy_expr = format!(
-                    "{tenant_col} = NULLIF(current_setting('app.current_{tenant_col}', true), ''){tenant_cast}"
+                    "{tenant_col} = NULLIF(current_setting('{guc_key}', true), ''){tenant_cast}"
                 );
                 ddl.push_str(&format!(
                     "\n\n-- Fail-Closed PostgreSQL Row Level Security (RLS)\n\
@@ -523,22 +528,26 @@ pub fn rls_cast_for_type(ty: &ResolvedType) -> &'static str {
     }
 }
 
+fn rls_guc_key_for_field(f: &Field) -> String {
+    if let Some(s) = f.scope.as_deref() {
+        let s_snake = super::rust::to_snake(s);
+        if s_snake.ends_with("_id") {
+            format!("app.current_{s_snake}")
+        } else {
+            format!("app.current_{s_snake}_id")
+        }
+    } else {
+        format!("app.current_{}", f.name)
+    }
+}
+
 pub fn build_rls_policy_expr(model: &Model) -> String {
     let scoped = model.scoped_fields();
     if !scoped.is_empty() {
         scoped
             .iter()
             .map(|f| {
-                let guc_key = if let Some(s) = f.scope.as_deref() {
-                    let s_snake = super::rust::to_snake(s);
-                    if s_snake.ends_with("_id") {
-                        format!("app.current_{s_snake}")
-                    } else {
-                        format!("app.current_{s_snake}_id")
-                    }
-                } else {
-                    format!("app.current_{}", f.name)
-                };
+                let guc_key = rls_guc_key_for_field(f);
                 let cast = rls_cast_for_type(&f.field_type);
                 format!(
                     "{name} = NULLIF(current_setting('{guc_key}', true), ''){cast}",

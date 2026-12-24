@@ -277,10 +277,16 @@ pub async fn revoke_other_sessions(
     match reg.revoke_others_async(user.id, &keep_id).await {
         Ok(revoked) => {
             if let Some(Extension(rstore)) = refresh_store {
-                for sess in prior_sessions {
+                let keep_family = prior_sessions
+                    .iter()
+                    .find(|s| s.session_id == keep_id)
+                    .and_then(|s| s.refresh_family_id.as_deref());
+                for sess in &prior_sessions {
                     if sess.session_id != keep_id {
                         if let Some(fam) = sess.refresh_family_id.as_deref() {
-                            rstore.revoke_family(fam).await;
+                            if Some(fam) != keep_family {
+                                rstore.revoke_family(fam).await;
+                            }
                         }
                     }
                 }
@@ -325,15 +331,36 @@ pub async fn introspect(
     }
 
     let cfg = auth.config();
+    let caller_is_denied = |perm: &str| {
+        caller.permissions.iter().any(|dp| {
+            dp.trim()
+                .strip_prefix('!')
+                .is_some_and(|denied| crate::rbac::permission_matches(denied, perm))
+        })
+    };
+    let caller_deny_all =
+        caller.permissions.iter().any(|p| p.trim() == "!*") || caller_is_denied("*");
     let role_privileged = cfg.introspect_roles.iter().any(|r| r == &caller.role)
         || caller
             .roles
             .iter()
             .any(|r| cfg.introspect_roles.iter().any(|ir| ir == r));
-    let caller_perm_privileged = caller
-        .permissions
+    let caller_any_specific_denied = cfg
+        .introspect_permissions
         .iter()
-        .any(|p| cfg.introspect_permissions.iter().any(|ip| ip == p));
+        .map(|ip| ip.trim())
+        .filter(|ip| !ip.is_empty() && *ip != "*")
+        .any(&caller_is_denied);
+    let caller_perm_privileged = !caller_deny_all
+        && !caller_any_specific_denied
+        && caller.permissions.iter().any(|p| {
+            let trimmed = p.trim();
+            !trimmed.starts_with('!')
+                && cfg
+                    .introspect_permissions
+                    .iter()
+                    .any(|ip| !caller_is_denied(ip) && crate::rbac::permission_matches(trimmed, ip))
+        });
 
     #[cfg(feature = "database")]
     let is_privileged = if let Some(Extension(store)) = rbac_store {
@@ -343,45 +370,69 @@ pub async fn introspect(
             .unwrap_or_default();
         match store.effective_for_scopes(caller.id, &scopes).await {
             Ok(eff) => {
-                let deny_all = eff.permissions.iter().any(|p| p.trim() == "!*");
-                if deny_all {
+                let is_denied = |perm: &str| {
+                    caller_is_denied(perm)
+                        || eff.permissions.iter().any(|dp| {
+                            dp.trim()
+                                .strip_prefix('!')
+                                .is_some_and(|denied| crate::rbac::permission_matches(denied, perm))
+                        })
+                };
+                let deny_all = caller_deny_all
+                    || eff.permissions.iter().any(|p| p.trim() == "!*")
+                    || is_denied("*");
+                let any_specific_denied = cfg
+                    .introspect_permissions
+                    .iter()
+                    .map(|ip| ip.trim())
+                    .filter(|ip| !ip.is_empty() && *ip != "*")
+                    .any(&is_denied);
+                if deny_all || any_specific_denied {
                     false
                 } else {
-                    let is_denied = |perm: &str| {
-                        eff.permissions
-                            .iter()
-                            .any(|dp| dp.strip_prefix('!') == Some(perm))
-                    };
                     let eff_role_ok = eff
                         .roles
                         .iter()
                         .any(|r| cfg.introspect_roles.iter().any(|ir| ir == r));
                     let eff_perm_ok = eff.permissions.iter().any(|p| {
-                        !p.starts_with('!')
-                            && cfg
-                                .introspect_permissions
-                                .iter()
-                                .any(|ip| ip == p && !is_denied(ip))
+                        let trimmed = p.trim();
+                        !trimmed.starts_with('!')
+                            && cfg.introspect_permissions.iter().any(|ip| {
+                                !is_denied(ip) && crate::rbac::permission_matches(trimmed, ip)
+                            })
                     });
                     let caller_perm_ok = caller.permissions.iter().any(|p| {
-                        cfg.introspect_permissions
-                            .iter()
-                            .any(|ip| ip == p && !is_denied(ip))
+                        let trimmed = p.trim();
+                        !trimmed.starts_with('!')
+                            && cfg.introspect_permissions.iter().any(|ip| {
+                                !is_denied(ip) && crate::rbac::permission_matches(trimmed, ip)
+                            })
                     });
                     role_privileged || eff_role_ok || eff_perm_ok || caller_perm_ok
                 }
             }
             Err(err) => {
-                tracing::warn!(error = %err, user_id = caller.id, "Failed to evaluate RBAC store during introspect; falling back to caller claims only if deny rules unavailable");
-                role_privileged || caller_perm_privileged
+                tracing::error!(
+                    error = %err,
+                    user_id = caller.id,
+                    "Failed to evaluate RBAC store during introspect; failing closed"
+                );
+                return json_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Authorization store temporarily unavailable",
+                );
             }
         }
     } else {
-        role_privileged || caller_perm_privileged
+        !caller_deny_all
+            && !caller_any_specific_denied
+            && (role_privileged || caller_perm_privileged)
     };
 
     #[cfg(not(feature = "database"))]
-    let is_privileged = role_privileged || caller_perm_privileged;
+    let is_privileged = !caller_deny_all
+        && !caller_any_specific_denied
+        && (role_privileged || caller_perm_privileged);
 
     match auth.user_from_token(token).await {
         Ok(Some(user)) if is_privileged || user.id == caller.id => (
@@ -484,7 +535,7 @@ pub async fn forgot_password(
 ) -> Response {
     let (client_ip, has_known_ip) =
         resolve_client_ip(&headers, connect_info.as_ref(), app_state.as_ref());
-    let ip_key = has_known_ip.then(|| format!("ip:{client_ip}"));
+    let ip_key = has_known_ip.then(|| format!("ip:forgot:{client_ip}"));
     if let Some(ref key) = ip_key {
         if let Err(retry_after) = auth.throttler().check(key).await {
             return throttled_err(
@@ -572,7 +623,7 @@ pub async fn reset_password(
 ) -> Response {
     let (client_ip, has_known_ip) =
         resolve_client_ip(&headers, connect_info.as_ref(), app_state.as_ref());
-    let ip_key = has_known_ip.then(|| format!("ip:{client_ip}"));
+    let ip_key = has_known_ip.then(|| format!("ip:reset:{client_ip}"));
     if let Some(ref key) = ip_key {
         if let Err(retry_after) = auth.throttler().check(key).await {
             return throttled_err(
@@ -647,7 +698,7 @@ pub async fn reset_password(
     auth.throttler().clear(&token_key).await;
     auth.throttler().clear(&email_key).await;
 
-    let min_len = auth.config().min_password_length.max(1);
+    let min_len = auth.config().min_password_length.max(8);
     if body.password.trim().len() < min_len {
         return code_err(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -884,7 +935,7 @@ pub async fn register(
 ) -> Response {
     let (client_ip, has_known_ip) =
         resolve_client_ip(&headers, connect_info.as_ref(), app_state.as_ref());
-    let ip_key = has_known_ip.then(|| format!("ip:{client_ip}"));
+    let ip_key = has_known_ip.then(|| format!("ip:register:{client_ip}"));
     if let Some(ref key) = ip_key {
         if let Err(retry_after) = auth.throttler().check(key).await {
             return throttled_err(

@@ -813,11 +813,45 @@ pub(crate) async fn db_wipe_cmd(path: PathBuf, force: bool) -> Result<()> {
                 .await;
         }
         DatabaseBackend::Postgres => {
-            db.conn
-                .execute_unprepared("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+            let rows = db
+                .conn
+                .query_all(Statement::from_string(
+                    backend,
+                    "SELECT table_name, table_type FROM information_schema.tables \
+                     WHERE table_schema = current_schema() \
+                       AND table_type IN ('BASE TABLE', 'VIEW') \
+                     ORDER BY CASE WHEN table_type = 'VIEW' THEN 0 ELSE 1 END, table_name;",
+                ))
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
-            println!("Dropped and recreated PostgreSQL public schema.");
+
+            for row in rows {
+                let name: String = row
+                    .try_get("", "table_name")
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                let kind: String = row
+                    .try_get("", "table_type")
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                let safe_name = name.replace('"', "\"\"");
+                if kind == "VIEW" {
+                    db.conn
+                        .execute_unprepared(&format!(
+                            "DROP VIEW IF EXISTS \"{safe_name}\" CASCADE;"
+                        ))
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    println!("Dropped view: {name}");
+                } else {
+                    db.conn
+                        .execute_unprepared(&format!(
+                            "DROP TABLE IF EXISTS \"{safe_name}\" CASCADE;"
+                        ))
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    println!("Dropped table: {name}");
+                }
+            }
+            println!("Wiped PostgreSQL objects in current_schema().");
         }
         DatabaseBackend::MySql => {
             let _ = db

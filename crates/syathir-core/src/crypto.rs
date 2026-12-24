@@ -396,10 +396,10 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     }
     padded.extend_from_slice(&bit_len.to_be_bytes());
 
-    for chunk in padded.chunks_exact(64) {
+    for chunk in padded.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
-        for (i, word) in chunk.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*word);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -462,12 +462,12 @@ fn encode_hex(bytes: &[u8]) -> String {
 
 fn decode_standard_base64(input: &str) -> Option<Vec<u8>> {
     let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    if clean.is_empty() || clean.len() % 4 != 0 {
+    if clean.is_empty() || !clean.len().is_multiple_of(4) {
         return None;
     }
     let mut out = Vec::with_capacity((clean.len() / 4) * 3);
     let total_chunks = clean.len() / 4;
-    for (idx, chunk) in clean.chunks_exact(4).enumerate() {
+    for (idx, chunk) in clean.as_chunks::<4>().0.iter().enumerate() {
         let is_last = idx + 1 == total_chunks;
         if (chunk[2] == b'=' || chunk[3] == b'=') && !is_last {
             return None;

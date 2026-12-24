@@ -373,12 +373,22 @@ impl Mailer for HttpMailer {
             };
 
             match req.send().await {
-                Ok(resp) => {
+                Ok(mut resp) => {
                     let status = resp.status();
                     if status.is_success() {
                         return Ok(());
                     }
-                    let err_body = resp.text().await.unwrap_or_default();
+                    const MAX_ERR_BYTES: usize = 16 * 1024;
+                    let mut err_buf = Vec::new();
+                    while let Ok(Some(chunk)) = resp.chunk().await {
+                        let remaining = MAX_ERR_BYTES.saturating_sub(err_buf.len());
+                        if remaining == 0 {
+                            break;
+                        }
+                        let take = chunk.len().min(remaining);
+                        err_buf.extend_from_slice(&chunk[..take]);
+                    }
+                    let err_body = String::from_utf8_lossy(&err_buf);
                     let retryable = matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504);
                     last_err = format!("HttpMailer provider returned HTTP {status}: {err_body}");
                     if !retryable || attempt >= max_attempts {
@@ -386,7 +396,7 @@ impl Mailer for HttpMailer {
                     }
                 }
                 Err(e) => {
-                    last_err = format!("HttpMailer request failed: {e}");
+                    last_err = format!("HttpMailer request failed: {}", e.without_url());
                     if attempt >= max_attempts {
                         return Err(SyathirError::Internal(last_err));
                     }

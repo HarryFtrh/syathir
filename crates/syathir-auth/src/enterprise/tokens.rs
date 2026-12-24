@@ -119,9 +119,13 @@ impl SessionRegistry {
         ttl: Option<std::time::Duration>,
     ) -> Result<DeviceSession> {
         let now = chrono::Utc::now();
-        let expires_at = ttl
-            .and_then(|d| chrono::Duration::from_std(d).ok())
-            .map(|d| now + d);
+        let expires_at = ttl.map(|d| {
+            chrono::Duration::from_std(d)
+                .ok()
+                .and_then(|cd| now.checked_add_signed(cd))
+                .or_else(|| now.checked_add_signed(chrono::Duration::days(365)))
+                .unwrap_or(now)
+        });
         let rec = DeviceSession {
             session_id: session_id.into(),
             user_id,
@@ -375,4 +379,272 @@ pub fn verify_email_verification_token(token: &str, secret: &str) -> Result<Stri
 
 pub fn verify_and_consume_email_verification_token(token: &str, secret: &str) -> Result<String> {
     verify_and_consume_purpose_token("email_verify", token, secret)
+}
+
+#[async_trait]
+pub trait PurposeTokenStore: Send + Sync {
+    /// Atomically mark `jti` as consumed until `expires_at_secs` (Unix timestamp).
+    /// Returns `Ok(true)` if newly consumed (first use), or `Ok(false)` if already consumed.
+    async fn consume_jti(&self, jti: &str, expires_at_secs: i64) -> Result<bool>;
+}
+
+#[derive(Clone)]
+pub struct MemoryPurposeTokenStore {
+    consumed: Arc<std::sync::Mutex<HashMap<String, i64>>>,
+    max_entries: usize,
+}
+
+impl Default for MemoryPurposeTokenStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MemoryPurposeTokenStore {
+    pub fn new() -> Self {
+        Self {
+            consumed: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            max_entries: MAX_CONSUMED_PURPOSE_JTIS,
+        }
+    }
+
+    pub fn with_max_entries(mut self, max_entries: usize) -> Self {
+        self.max_entries = max_entries.max(16);
+        self
+    }
+}
+
+#[async_trait]
+impl PurposeTokenStore for MemoryPurposeTokenStore {
+    async fn consume_jti(&self, jti: &str, expires_at_secs: i64) -> Result<bool> {
+        let now = chrono::Utc::now().timestamp();
+        let mut guard = self.consumed.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, &mut stored_exp| stored_exp >= now);
+        if guard.contains_key(jti) {
+            return Ok(false);
+        }
+        if guard.len() >= self.max_entries {
+            if let Some(oldest) = guard
+                .iter()
+                .min_by_key(|(_, &stored_exp)| stored_exp)
+                .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest);
+            }
+        }
+        guard.insert(jti.to_string(), expires_at_secs);
+        Ok(true)
+    }
+}
+
+#[cfg(feature = "database")]
+pub const DEFAULT_PURPOSE_TOKENS_TABLE: &str = "auth_purpose_tokens";
+
+#[cfg(feature = "database")]
+#[derive(Clone)]
+pub struct DatabasePurposeTokenStore {
+    db: syathir_orm::Db,
+    table_name: String,
+}
+
+#[cfg(feature = "database")]
+impl DatabasePurposeTokenStore {
+    pub const DEFAULT_TABLE: &'static str = DEFAULT_PURPOSE_TOKENS_TABLE;
+
+    pub fn from_db(db: &syathir_orm::Db) -> Self {
+        Self {
+            db: db.clone(),
+            table_name: DEFAULT_PURPOSE_TOKENS_TABLE.to_string(),
+        }
+    }
+
+    pub fn new(db: syathir_orm::DatabaseConnection) -> Self {
+        Self {
+            db: syathir_orm::Db { conn: db },
+            table_name: DEFAULT_PURPOSE_TOKENS_TABLE.to_string(),
+        }
+    }
+
+    pub fn with_table(mut self, table: impl Into<String>) -> Self {
+        self.table_name = table.into();
+        self
+    }
+
+    pub async fn ensure_table(&self) -> Result<()> {
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
+        let backend = self.db.backend();
+        let sql = format!(
+            "CREATE TABLE IF NOT EXISTS {table} (\
+                jti VARCHAR(255) PRIMARY KEY, \
+                expires_at_secs BIGINT NOT NULL\
+            )"
+        );
+        self.db
+            .exec(&sql, syathir_orm::params![])
+            .await
+            .map_err(|e| SyathirError::Database(format!("Failed to create {table}: {e}")))?;
+        if backend != syathir_orm::Backend::MySql {
+            let idx_sql =
+                format!("CREATE INDEX IF NOT EXISTS idx_{table}_exp ON {table} (expires_at_secs)");
+            self.db
+                .exec(&idx_sql, syathir_orm::params![])
+                .await
+                .map_err(|e| {
+                    SyathirError::Database(format!("Failed to create index on {table}: {e}"))
+                })?;
+        }
+        Ok(())
+    }
+
+    pub async fn prune_expired(&self) -> Result<usize> {
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
+        let now = chrono::Utc::now().timestamp();
+        let sql = format!(
+            "DELETE FROM {table} WHERE expires_at_secs < {}",
+            syathir_orm::sql_placeholder(self.db.backend(), 1)
+        );
+        let affected = self
+            .db
+            .exec(&sql, syathir_orm::params![now])
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        Ok(affected as usize)
+    }
+}
+
+#[cfg(feature = "database")]
+#[async_trait]
+impl PurposeTokenStore for DatabasePurposeTokenStore {
+    async fn consume_jti(&self, jti: &str, expires_at_secs: i64) -> Result<bool> {
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
+        let backend = self.db.backend();
+        let now = chrono::Utc::now().timestamp();
+        let del_sql = format!(
+            "DELETE FROM {table} WHERE jti = {} AND expires_at_secs < {}",
+            syathir_orm::sql_placeholder(backend, 1),
+            syathir_orm::sql_placeholder(backend, 2),
+        );
+        let _ = self
+            .db
+            .exec(&del_sql, syathir_orm::params![jti.to_string(), now])
+            .await;
+
+        let ins_sql = match backend {
+            syathir_orm::Backend::Postgres => format!(
+                "INSERT INTO {table} (jti, expires_at_secs) VALUES ($1, $2) ON CONFLICT (jti) DO NOTHING"
+            ),
+            syathir_orm::Backend::Sqlite => format!(
+                "INSERT OR IGNORE INTO {table} (jti, expires_at_secs) VALUES (?, ?)"
+            ),
+            syathir_orm::Backend::MySql => format!(
+                "INSERT IGNORE INTO {table} (jti, expires_at_secs) VALUES (?, ?)"
+            ),
+        };
+        let affected = self
+            .db
+            .exec(
+                &ins_sql,
+                syathir_orm::params![jti.to_string(), expires_at_secs],
+            )
+            .await
+            .map_err(|e| {
+                SyathirError::Database(format!("DatabasePurposeTokenStore consume error: {e}"))
+            })?;
+        Ok(affected > 0)
+    }
+}
+
+#[cfg(feature = "redis")]
+#[derive(Clone)]
+pub struct RedisPurposeTokenStore {
+    conn: syathir_redis::SharedRedisConn,
+    prefix: String,
+}
+
+#[cfg(feature = "redis")]
+impl RedisPurposeTokenStore {
+    pub fn from_url(redis_url: &str) -> Result<Self> {
+        let client = redis::Client::open(redis_url).map_err(|e| {
+            SyathirError::Config(format!("Invalid Redis purpose token store URL: {e}"))
+        })?;
+        Ok(Self::new(client))
+    }
+
+    pub fn new(client: redis::Client) -> Self {
+        Self {
+            conn: syathir_redis::SharedRedisConn::new(client),
+            prefix: "syathir:purpose_jti".to_string(),
+        }
+    }
+
+    pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = prefix.into();
+        self
+    }
+}
+
+#[cfg(feature = "redis")]
+#[async_trait]
+impl PurposeTokenStore for RedisPurposeTokenStore {
+    async fn consume_jti(&self, jti: &str, expires_at_secs: i64) -> Result<bool> {
+        let mut conn = self.conn.get().await.map_err(|e| {
+            SyathirError::Database(format!("Redis purpose token connection error: {e}"))
+        })?;
+        let ttl_secs = expires_at_secs
+            .saturating_sub(chrono::Utc::now().timestamp())
+            .max(1) as u64;
+        let key = format!("{}:{jti}", self.prefix);
+        let res: std::result::Result<Option<String>, _> = redis::cmd("SET")
+            .arg(&key)
+            .arg("1")
+            .arg("EX")
+            .arg(ttl_secs)
+            .arg("NX")
+            .query_async(&mut conn)
+            .await;
+        match res {
+            Ok(set) => Ok(set.is_some()),
+            Err(e) => {
+                self.conn.invalidate().await;
+                Err(SyathirError::Database(format!(
+                    "Redis purpose token SET NX error: {e}"
+                )))
+            }
+        }
+    }
+}
+
+async fn verify_and_consume_purpose_token_with(
+    purpose: &str,
+    token: &str,
+    secret: &str,
+    store: &dyn PurposeTokenStore,
+) -> Result<String> {
+    let (subject, exp, jti_opt) = verify_purpose_token_parts(purpose, token, secret)?;
+    let replay_key = jti_opt.unwrap_or_else(|| {
+        let digest = Sha256::digest(token.as_bytes());
+        format!("tok:{}", hex::encode(digest))
+    });
+    let scoped_key = format!("{purpose}:{replay_key}");
+    let newly_consumed = store.consume_jti(&scoped_key, exp).await?;
+    if !newly_consumed {
+        return Err(SyathirError::Unauthorized);
+    }
+    Ok(subject)
+}
+
+pub async fn verify_and_consume_magic_link_token_with(
+    token: &str,
+    secret: &str,
+    store: &dyn PurposeTokenStore,
+) -> Result<String> {
+    verify_and_consume_purpose_token_with("magic_link", token, secret, store).await
+}
+
+pub async fn verify_and_consume_email_verification_token_with(
+    token: &str,
+    secret: &str,
+    store: &dyn PurposeTokenStore,
+) -> Result<String> {
+    verify_and_consume_purpose_token_with("email_verify", token, secret, store).await
 }

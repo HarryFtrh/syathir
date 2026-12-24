@@ -150,7 +150,7 @@ impl CacheDriver for DatabaseDriver {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
         let now = current_timestamp_ms();
-        let exp = now.saturating_add(ttl.as_millis() as i64);
+        let exp = now.saturating_add(i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX));
 
         let k = Self::key_col(backend);
         let sql = match backend {
@@ -184,7 +184,7 @@ impl CacheDriver for DatabaseDriver {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
         let now = current_timestamp_ms();
-        let exp = now.saturating_add(ttl.as_millis() as i64);
+        let exp = now.saturating_add(i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX));
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let k = Self::key_col(backend);
@@ -449,78 +449,136 @@ impl CacheDriver for DatabaseDriver {
         use syathir_orm::{DatabaseBackend, TransactionTrait};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let pg = matches!(backend, DatabaseBackend::Postgres);
         let k = Self::key_col(backend);
         let now = current_timestamp_ms();
-        let exp = now.saturating_add(ttl.as_millis() as i64);
+        let exp = now.saturating_add(i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX));
 
-        let txn = self.db.begin().await.map_err(|e| {
-            SyathirError::Database(format!("Database cache increment tx begin: {e}"))
-        })?;
-
-        let sel_sql = match backend {
+        match backend {
             DatabaseBackend::Postgres => {
-                format!("SELECT value, expiration_ms FROM {table} WHERE {k} = $1 FOR UPDATE")
-            }
-            DatabaseBackend::MySql => {
-                format!("SELECT value, expiration_ms FROM {table} WHERE {k} = ? FOR UPDATE")
+                let sql = format!(
+                    "INSERT INTO {table} ({k}, value, expiration_ms) VALUES ($1, $2, $3) \
+                     ON CONFLICT ({k}) DO UPDATE SET \
+                       value = CASE WHEN {table}.expiration_ms <= $4 THEN $2 \
+                                    ELSE (CAST(CASE WHEN {table}.value ~ '^-?[0-9]+$' THEN {table}.value ELSE '0' END AS BIGINT) + $5)::TEXT END, \
+                       expiration_ms = $3 \
+                     RETURNING value"
+                );
+                let row = self
+                    .db
+                    .query_one(Statement::from_sql_and_values(
+                        backend,
+                        &sql,
+                        [
+                            key.to_string().into(),
+                            delta.to_string().into(),
+                            exp.into(),
+                            now.into(),
+                            delta.into(),
+                        ],
+                    ))
+                    .await
+                    .map_err(|e| {
+                        SyathirError::Database(format!("Database cache increment error: {e}"))
+                    })?;
+                let val_str: String = row
+                    .and_then(|r| r.try_get("", "value").ok())
+                    .unwrap_or_else(|| delta.to_string());
+                Ok(val_str.parse::<i64>().unwrap_or(delta))
             }
             DatabaseBackend::Sqlite => {
-                format!("SELECT value, expiration_ms FROM {table} WHERE {k} = ?")
+                let sql = format!(
+                    "INSERT INTO {table} ({k}, value, expiration_ms) VALUES (?, ?, ?) \
+                     ON CONFLICT ({k}) DO UPDATE SET \
+                       value = CASE WHEN {table}.expiration_ms <= ? THEN ? \
+                                    ELSE CAST(CAST({table}.value AS INTEGER) + ? AS TEXT) END, \
+                       expiration_ms = ? \
+                     RETURNING value"
+                );
+                let row = self
+                    .db
+                    .query_one(Statement::from_sql_and_values(
+                        backend,
+                        &sql,
+                        [
+                            key.to_string().into(),
+                            delta.to_string().into(),
+                            exp.into(),
+                            now.into(),
+                            delta.to_string().into(),
+                            delta.into(),
+                            exp.into(),
+                        ],
+                    ))
+                    .await
+                    .map_err(|e| {
+                        SyathirError::Database(format!("Database cache increment error: {e}"))
+                    })?;
+                let val_str: String = row
+                    .and_then(|r| r.try_get("", "value").ok())
+                    .unwrap_or_else(|| delta.to_string());
+                Ok(val_str.parse::<i64>().unwrap_or(delta))
             }
-        };
-        let row = txn
-            .query_one(Statement::from_sql_and_values(
-                backend,
-                &sel_sql,
-                [key.to_string().into()],
-            ))
-            .await
-            .map_err(|e| SyathirError::Database(format!("Database cache increment read: {e}")))?;
-
-        let cur_val: i64 = row
-            .and_then(|r| {
-                let row_exp: i64 = r.try_get("", "expiration_ms").ok()?;
-                if row_exp <= now {
-                    return None;
-                }
-                let val: String = r.try_get("", "value").ok()?;
-                val.parse::<i64>().ok()
-            })
-            .unwrap_or(0);
-        let new_val = cur_val.saturating_add(delta);
-
-        let upsert_sql = if pg {
-            format!(
-                "INSERT INTO {table} ({k}, value, expiration_ms) VALUES ($1, $2, $3) \
-                 ON CONFLICT ({k}) DO UPDATE SET value = EXCLUDED.value, expiration_ms = EXCLUDED.expiration_ms"
-            )
-        } else if matches!(backend, DatabaseBackend::MySql) {
-            format!(
-                "INSERT INTO {table} ({k}, value, expiration_ms) VALUES (?, ?, ?) \
-                 ON DUPLICATE KEY UPDATE value = VALUES(value), expiration_ms = VALUES(expiration_ms)"
-            )
-        } else {
-            format!(
-                "INSERT INTO {table} ({k}, value, expiration_ms) VALUES (?, ?, ?) \
-                 ON CONFLICT ({k}) DO UPDATE SET value = EXCLUDED.value, expiration_ms = EXCLUDED.expiration_ms"
-            )
-        };
-        txn.execute(Statement::from_sql_and_values(
-            backend,
-            &upsert_sql,
-            [
-                key.to_string().into(),
-                new_val.to_string().into(),
-                exp.into(),
-            ],
-        ))
-        .await
-        .map_err(|e| SyathirError::Database(format!("Database cache increment write: {e}")))?;
-        txn.commit()
-            .await
-            .map_err(|e| SyathirError::Database(format!("Database cache increment commit: {e}")))?;
-        Ok(new_val)
+            DatabaseBackend::MySql => {
+                let txn = self.db.begin().await.map_err(|e| {
+                    SyathirError::Database(format!("Database cache increment tx begin: {e}"))
+                })?;
+                // Ensure the row exists so SELECT ... FOR UPDATE always acquires a row lock (no cold-key race).
+                let seed_sql = format!(
+                    "INSERT IGNORE INTO {table} ({k}, value, expiration_ms) VALUES (?, '0', 0)"
+                );
+                txn.execute(Statement::from_sql_and_values(
+                    backend,
+                    &seed_sql,
+                    [key.to_string().into()],
+                ))
+                .await
+                .map_err(|e| {
+                    SyathirError::Database(format!("Database cache increment seed: {e}"))
+                })?;
+                let sel_sql =
+                    format!("SELECT value, expiration_ms FROM {table} WHERE {k} = ? FOR UPDATE");
+                let row = txn
+                    .query_one(Statement::from_sql_and_values(
+                        backend,
+                        &sel_sql,
+                        [key.to_string().into()],
+                    ))
+                    .await
+                    .map_err(|e| {
+                        SyathirError::Database(format!("Database cache increment read: {e}"))
+                    })?;
+                let cur_val: i64 = row
+                    .and_then(|r| {
+                        let row_exp: i64 = r.try_get("", "expiration_ms").ok()?;
+                        if row_exp <= now {
+                            return None;
+                        }
+                        let val: String = r.try_get("", "value").ok()?;
+                        val.parse::<i64>().ok()
+                    })
+                    .unwrap_or(0);
+                let new_val = cur_val.saturating_add(delta);
+                let upd_sql =
+                    format!("UPDATE {table} SET value = ?, expiration_ms = ? WHERE {k} = ?");
+                txn.execute(Statement::from_sql_and_values(
+                    backend,
+                    &upd_sql,
+                    [
+                        new_val.to_string().into(),
+                        exp.into(),
+                        key.to_string().into(),
+                    ],
+                ))
+                .await
+                .map_err(|e| {
+                    SyathirError::Database(format!("Database cache increment write: {e}"))
+                })?;
+                txn.commit().await.map_err(|e| {
+                    SyathirError::Database(format!("Database cache increment commit: {e}"))
+                })?;
+                Ok(new_val)
+            }
+        }
     }
 }
 

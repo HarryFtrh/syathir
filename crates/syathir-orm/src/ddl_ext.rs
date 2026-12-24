@@ -15,9 +15,13 @@ fn escape_sql_literal(val: &str) -> String {
 pub fn create_materialized_view_sql(name: &str, select_sql: &str) -> Result<String> {
     let view = validate_ddl_ident(name)?;
     let body = select_sql.trim().trim_end_matches(';');
-    if body.is_empty() {
+    if body.is_empty()
+        || body.contains(';')
+        || body.contains('\0')
+        || crate::replicated::classify_statement(body) != crate::replicated::QueryIntent::Read
+    {
         return Err(SyathirError::Validation(
-            "Materialized view SELECT SQL cannot be empty".into(),
+            "Materialized view SELECT SQL must be a single read-only query".into(),
         ));
     }
     Ok(format!(
@@ -60,9 +64,52 @@ pub fn create_range_partition_table_sql(
     let tbl = validate_ddl_ident(table)?;
     let pcol = validate_ddl_ident(partition_col)?;
     let cols = columns_ddl.trim();
-    if cols.is_empty() {
+    if cols.is_empty()
+        || cols.contains(';')
+        || cols.contains("--")
+        || cols.contains("/*")
+        || cols.contains("*/")
+        || cols.contains('\0')
+    {
         return Err(SyathirError::Validation(
-            "Partitioned table columns DDL cannot be empty".into(),
+            "Invalid partitioned table columns DDL".into(),
+        ));
+    }
+    let mut in_single = false;
+    let mut depth: i32 = 0;
+    let bytes = cols.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_single {
+            if b == b'\'' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                    i += 2;
+                    continue;
+                }
+                in_single = false;
+            }
+        } else {
+            match b {
+                b'\'' => in_single = true,
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return Err(SyathirError::Validation(
+                            "Unbalanced parentheses in partitioned table columns DDL".into(),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    if in_single || depth != 0 {
+        return Err(SyathirError::Validation(
+            "Unclosed string literal or unbalanced parentheses in partitioned table columns DDL"
+                .into(),
         ));
     }
     Ok(format!(

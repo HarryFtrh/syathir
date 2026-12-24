@@ -185,7 +185,7 @@ impl AppDatabaseExt for App {
         let primary = db.primary().clone();
         let db_for_close = db.clone();
         let db_for_probe = db.clone();
-        let config_is_prod = self.app_config().server.env.is_production();
+        let config_is_prod = self.app_config().server.env.is_production_like();
         self.set_service(primary.clone())
             .with_extension(primary)
             .with_extension(db)
@@ -196,7 +196,7 @@ impl AppDatabaseExt for App {
                 let db = db_for_probe.clone();
                 async move {
                     db.ping().await.map_err(|e| {
-                        if config_is_prod || syathir_core::is_production() {
+                        if config_is_prod || syathir_core::is_production_like() {
                             tracing::error!(error = %e, "Database readiness probe failed");
                             "database unavailable".to_string()
                         } else {
@@ -211,7 +211,7 @@ impl AppDatabaseExt for App {
     fn with_clickhouse(self, ch: syathir_orm::ClickHouseClient) -> Self {
         let ch_for_probe = ch.clone();
         let ch_for_shutdown = ch.clone();
-        let config_is_prod = self.app_config().server.env.is_production();
+        let config_is_prod = self.app_config().server.env.is_production_like();
         self.set_service(ch.clone())
             .with_extension(ch)
             .on_shutdown(move || async move {
@@ -227,7 +227,7 @@ impl AppDatabaseExt for App {
                 let ch = ch_for_probe.clone();
                 async move {
                     ch.ping().await.map_err(|e| {
-                        if config_is_prod || syathir_core::is_production() {
+                        if config_is_prod || syathir_core::is_production_like() {
                             tracing::error!(error = %e, "ClickHouse readiness probe failed");
                             "clickhouse unavailable".to_string()
                         } else {
@@ -460,7 +460,7 @@ pub trait AppTelemetryExt {
 impl AppTelemetryExt for App {
     fn with_telemetry(self, registry: Arc<MetricsRegistry>) -> Self {
         let reg_for_handler = registry.clone();
-        let config_is_prod = self.app_config().server.env.is_production();
+        let config_is_prod = self.app_config().server.env.is_production_like();
         let metrics_raw = syathir_core::env_or("METRICS_PATH", "/metrics");
         let metrics_path = if metrics_raw.trim().starts_with('/') {
             metrics_raw.trim().to_string()
@@ -474,7 +474,7 @@ impl AppTelemetryExt for App {
                     let r = reg_for_handler.clone();
                     async move {
                         use axum::response::IntoResponse;
-                        if (config_is_prod || syathir_core::is_production())
+                        if (config_is_prod || syathir_core::is_production_like())
                             && !syathir_core::env_bool("METRICS_PUBLIC", false)
                         {
                             let expected = std::env::var("METRICS_TOKEN")

@@ -120,4 +120,60 @@ mod enterprise_tests {
         assert!(reg2.revoke_async("sess-a").await.unwrap());
         assert!(reg2.list_for_user_async(10).await.unwrap().is_empty());
     }
+
+    #[tokio::test]
+    async fn purpose_token_store_memory_enforces_single_use() {
+        let secret = "super-secret-32-byte-signing-key-for-tests";
+        let store = MemoryPurposeTokenStore::new();
+
+        let magic = generate_magic_link_token("dist@example.com", 300, secret).unwrap();
+        assert_eq!(
+            verify_and_consume_magic_link_token_with(&magic, secret, &store)
+                .await
+                .unwrap(),
+            "dist@example.com"
+        );
+        assert!(
+            verify_and_consume_magic_link_token_with(&magic, secret, &store)
+                .await
+                .is_err()
+        );
+
+        let verify = generate_email_verification_token("dist-v@example.com", 300, secret).unwrap();
+        assert_eq!(
+            verify_and_consume_email_verification_token_with(&verify, secret, &store)
+                .await
+                .unwrap(),
+            "dist-v@example.com"
+        );
+        assert!(
+            verify_and_consume_email_verification_token_with(&verify, secret, &store)
+                .await
+                .is_err()
+        );
+    }
+
+    #[cfg(feature = "database")]
+    #[tokio::test]
+    async fn purpose_token_store_database_enforces_single_use_across_instances() {
+        let db = syathir_orm::Db::memory().await.unwrap();
+        let store1 = DatabasePurposeTokenStore::from_db(&db);
+        store1.ensure_table().await.unwrap();
+        let store2 = DatabasePurposeTokenStore::from_db(&db);
+
+        let secret = "super-secret-32-byte-signing-key-for-tests";
+        let magic = generate_magic_link_token("db-pod@example.com", 300, secret).unwrap();
+        assert_eq!(
+            verify_and_consume_magic_link_token_with(&magic, secret, &store1)
+                .await
+                .unwrap(),
+            "db-pod@example.com"
+        );
+        // Second pod sharing the same DB must reject replay
+        assert!(
+            verify_and_consume_magic_link_token_with(&magic, secret, &store2)
+                .await
+                .is_err()
+        );
+    }
 }

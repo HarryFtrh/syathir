@@ -18,17 +18,21 @@ pub mod token;
 pub mod totp;
 pub mod user;
 
-#[cfg(feature = "redis")]
-pub use enterprise::RedisSessionRegistryStore;
 pub use enterprise::{
     generate_email_verification_token, generate_magic_link_token,
-    verify_and_consume_email_verification_token, verify_and_consume_magic_link_token,
+    verify_and_consume_email_verification_token, verify_and_consume_email_verification_token_with,
+    verify_and_consume_magic_link_token, verify_and_consume_magic_link_token_with,
     verify_email_verification_token, verify_magic_link_token, DeviceSession,
-    ImpersonationAuditEvent, ImpersonationContext, MemorySessionRegistryStore, SessionRegistry,
-    SessionRegistryStore,
+    ImpersonationAuditEvent, ImpersonationContext, MemoryPurposeTokenStore,
+    MemorySessionRegistryStore, PurposeTokenStore, SessionRegistry, SessionRegistryStore,
 };
 #[cfg(feature = "database")]
-pub use enterprise::{DatabaseSessionRegistryStore, DEFAULT_DEVICE_SESSIONS_TABLE};
+pub use enterprise::{
+    DatabasePurposeTokenStore, DatabaseSessionRegistryStore, DEFAULT_DEVICE_SESSIONS_TABLE,
+    DEFAULT_PURPOSE_TOKENS_TABLE,
+};
+#[cfg(feature = "redis")]
+pub use enterprise::{RedisPurposeTokenStore, RedisSessionRegistryStore};
 pub use gate::{Ability, BeforeHook, Gate, Guard, GuestGuard, Policy};
 pub use user::{Authorizable, User};
 
@@ -523,7 +527,7 @@ impl Auth {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|ip| format!("ip:{ip}"));
+            .map(|ip| format!("ip:login:{ip}"));
 
         if let Err(retry_after) = self.throttler.check(&email_key).await {
             return Err(SyathirError::TooManyRequests(retry_after));

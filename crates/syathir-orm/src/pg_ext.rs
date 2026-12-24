@@ -158,6 +158,9 @@ pub fn build_copy_to_stdout_sql(table: &str, columns: &[&str], has_header: bool)
 }
 
 #[cfg(feature = "postgres")]
+pub const DEFAULT_PG_COPY_OUT_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+#[cfg(feature = "postgres")]
 pub async fn pg_copy_csv_out(
     db: &Db,
     table: &str,
@@ -165,6 +168,10 @@ pub async fn pg_copy_csv_out(
     has_header: bool,
 ) -> Result<Vec<u8>> {
     use futures_util::TryStreamExt;
+    let max_bytes: usize =
+        syathir_core::env_parse("PG_COPY_OUT_MAX_BYTES", DEFAULT_PG_COPY_OUT_MAX_BYTES)
+            .unwrap_or(DEFAULT_PG_COPY_OUT_MAX_BYTES)
+            .max(1);
     let pool = db.conn.as_pg_pool().ok_or_else(|| {
         SyathirError::Config("pg_copy_csv_out requires a PostgreSQL database connection".into())
     })?;
@@ -183,6 +190,11 @@ pub async fn pg_copy_csv_out(
         .await
         .map_err(|e| SyathirError::Database(e.to_string()))?
     {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(SyathirError::Validation(format!(
+                "COPY TO STDOUT output exceeds PG_COPY_OUT_MAX_BYTES limit ({max_bytes} bytes)"
+            )));
+        }
         out.extend_from_slice(&chunk);
     }
     Ok(out)

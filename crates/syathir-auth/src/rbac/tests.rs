@@ -327,4 +327,42 @@ mod rbac_tests {
             &["admin:read"]
         ));
     }
+
+    #[cfg(all(feature = "database", feature = "redis"))]
+    #[tokio::test]
+    async fn test_database_rbac_bypasses_local_cache_on_redis_outage() {
+        let db = syathir_orm::Db::memory().await.unwrap();
+        let store = DatabaseRbacStore::from_db(&db)
+            .with_cache_ttl(std::time::Duration::from_secs(300))
+            .with_redis_url("redis://127.0.0.1:1")
+            .unwrap();
+        store.ensure_tables().await.unwrap();
+        let rid = store
+            .upsert_role("EDITOR", "Editor", None, false)
+            .await
+            .unwrap();
+        store
+            .seed_permissions(&[("posts:read", "posts", "Read posts")])
+            .await
+            .unwrap();
+        store
+            .set_role_permissions(rid, &["posts:read".into()])
+            .await
+            .unwrap();
+        store.assign_role(7, "EDITOR").await.unwrap();
+
+        let eff1 = store.effective_user_permissions(7, None).await.unwrap();
+        assert!(eff1.permissions.contains(&"posts:read".to_string()));
+
+        // Mutate RBAC in DB via a separate store instance (simulating another pod)
+        let other_pod = DatabaseRbacStore::from_db(&db);
+        other_pod.set_role_permissions(rid, &[]).await.unwrap();
+
+        // With Redis unreachable, local cache must NOT serve stale permissions
+        let eff2 = store.effective_user_permissions(7, None).await.unwrap();
+        assert!(
+            !eff2.permissions.contains(&"posts:read".to_string()),
+            "Stale local cache must be bypassed during Redis outage"
+        );
+    }
 }

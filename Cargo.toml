@@ -31,7 +31,7 @@ license = "MIT"
 authors = ["Syathir Contributors"]
 repository = "https://github.com/HarryFtrh/syathir"
 documentation = "https://github.com/HarryFtrh/syathir/tree/master/docs"
-rust-version = "1.85"
+rust-version = "1.94"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -66,7 +66,7 @@ sha1 = "0.11"
 sha2 = "0.11"
 subtle = "2.6"
 lettre = { version = "0.11.26", default-features = false, features = ["tokio1-rustls-tls", "builder", "smtp-transport"] }
-redis = { version = "1", default-features = false, features = ["tokio-comp", "aio", "script"] }
+redis = { version = "1", default-features = false, features = ["tokio-comp", "tokio-rustls-comp", "aio", "script"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls", "stream"] }
 sqlx = { version = "0.9", default-features = false, features = [
     "runtime-tokio",

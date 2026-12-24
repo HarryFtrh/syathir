@@ -30,6 +30,8 @@ pub struct ModelDiff {
     pub dropped_indexes: Vec<IndexDiff>,
     pub timestamps_changed: bool,
     pub soft_deletes_changed: bool,
+    pub tenant_scoped_changed: Option<bool>,
+    pub scope_fields_changed: bool,
 }
 
 impl ModelDiff {
@@ -41,6 +43,8 @@ impl ModelDiff {
             && self.dropped_indexes.is_empty()
             && !self.timestamps_changed
             && !self.soft_deletes_changed
+            && self.tenant_scoped_changed.is_none()
+            && !self.scope_fields_changed
     }
 }
 
@@ -176,6 +180,30 @@ fn diff_model(old: &Model, new: &Model) -> ModelDiff {
 
     let timestamps_changed = old.has_timestamps != new.has_timestamps;
     let soft_deletes_changed = old.is_soft_deletes != new.is_soft_deletes;
+    let tenant_scoped_changed =
+        (old.is_tenant_scoped != new.is_tenant_scoped).then_some(new.is_tenant_scoped);
+
+    let mut old_scopes: Vec<(&str, &str, &ResolvedType)> = old
+        .fields
+        .iter()
+        .filter_map(|f| {
+            f.scope
+                .as_deref()
+                .map(|s| (f.name.as_str(), s, &f.field_type))
+        })
+        .collect();
+    old_scopes.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    let mut new_scopes: Vec<(&str, &str, &ResolvedType)> = new
+        .fields
+        .iter()
+        .filter_map(|f| {
+            f.scope
+                .as_deref()
+                .map(|s| (f.name.as_str(), s, &f.field_type))
+        })
+        .collect();
+    new_scopes.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    let scope_fields_changed = old_scopes != new_scopes;
 
     if timestamps_changed {
         for ts_col in ["created_at", "updated_at"] {
@@ -226,5 +254,7 @@ fn diff_model(old: &Model, new: &Model) -> ModelDiff {
         dropped_indexes,
         timestamps_changed,
         soft_deletes_changed,
+        tenant_scoped_changed,
+        scope_fields_changed,
     }
 }

@@ -310,6 +310,7 @@ pub fn validate_zip_ooxml_structure(
     let mut has_xlsx_root = false;
     let mut has_docx_root = false;
     let mut has_pptx_root = false;
+    let mut entry_ranges: Vec<(u64, u64)> = Vec::new();
 
     while pos < cd_end {
         if pos + 46 > cd_end || &bytes[pos..pos + 4] != b"PK\x01\x02" {
@@ -380,9 +381,13 @@ pub fn validate_zip_ooxml_structure(
         let lfh_data_start = lfh_name_start
             .saturating_add(lfh_name_len)
             .saturating_add(lfh_extra_len);
-        if lfh_data_start > cd_offset {
+        let lfh_data_end = (lfh_data_start as u64)
+            .checked_add(comp_size)
+            .ok_or("ZIP local file entry size overflow")?;
+        if lfh_data_start > cd_offset || lfh_data_end > cd_offset as u64 {
             return Err("Corrupted ZIP local file header bounds");
         }
+        entry_ranges.push((local_off as u64, lfh_data_end));
         if lfh_method != method
             || lfh_name_len != name_len
             || &bytes[lfh_name_start..lfh_name_start + lfh_name_len] != cd_name_bytes
@@ -447,6 +452,12 @@ pub fn validate_zip_ooxml_structure(
 
     if parsed_entries != total_entries {
         return Err("ZIP entry count does not match central directory header");
+    }
+    entry_ranges.sort_unstable_by_key(|&(start, _)| start);
+    for pair in entry_ranges.windows(2) {
+        if pair[0].1 > pair[1].0 {
+            return Err("Overlapping ZIP local file entries rejected (anti-zip-bomb)");
+        }
     }
 
     if let Some(ext) = expected_ext {

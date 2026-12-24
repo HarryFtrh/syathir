@@ -96,19 +96,20 @@ pub fn queue_dashboard_routes(state: QueueDashboardState) -> Router {
 }
 
 fn queue_ui_prod_guard(headers: &axum::http::HeaderMap) -> Option<Response> {
-    if !syathir_core::is_production_like() {
-        return None;
-    }
-
     let expected = std::env::var("QUEUE_DASHBOARD_TOKEN")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+
     let Some(expected_token) = expected else {
-        return Some(
-            (StatusCode::NOT_FOUND, Json(json!({ "error": "Not Found" }))).into_response(),
-        );
+        if syathir_core::is_production_like() {
+            return Some(
+                (StatusCode::NOT_FOUND, Json(json!({ "error": "Not Found" }))).into_response(),
+            );
+        }
+        return None;
     };
+
     let provided = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -125,6 +126,100 @@ fn queue_ui_prod_guard(headers: &axum::http::HeaderMap) -> Option<Response> {
                 .into_response(),
         )
     }
+}
+
+fn queue_ui_mutation_guard(headers: &axum::http::HeaderMap) -> Option<Response> {
+    if let Some(resp) = queue_ui_prod_guard(headers) {
+        return Some(resp);
+    }
+    // If authenticated via a configured & verified Bearer token, browser CSRF does not apply.
+    let token_configured = std::env::var("QUEUE_DASHBOARD_TOKEN")
+        .ok()
+        .is_some_and(|t| !t.trim().is_empty());
+    let has_bearer = token_configured
+        && headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(syathir_core::proxy::extract_bearer_token)
+            .is_some();
+    if has_bearer {
+        return None;
+    }
+    // Non-browser API clients authenticated by app-level Bearer middleware (no cookies)
+    // are not exposed to CSRF; allow them through regardless of Origin/Fetch Metadata.
+    let bearer_without_cookie = !headers.contains_key(axum::http::header::COOKIE)
+        && headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(syathir_core::proxy::extract_bearer_token)
+            .is_some();
+    if bearer_without_cookie {
+        return None;
+    }
+    // Reject explicit cross-site Fetch Metadata headers on mutations.
+    if let Some(sfs) = headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+    {
+        if !sfs.eq_ignore_ascii_case("same-origin") && !sfs.eq_ignore_ascii_case("none") {
+            return Some(
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "error": "Cross-site mutation rejected" })),
+                )
+                    .into_response(),
+            );
+        }
+    }
+    // Enforce same-origin check when Origin or Referer is present on mutating requests.
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|h| !h.is_empty());
+    let origin_or_referer = headers
+        .get(axum::http::header::ORIGIN)
+        .or_else(|| headers.get(axum::http::header::REFERER))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim);
+    if let Some(raw_src) = origin_or_referer {
+        let src_host = raw_src
+            .split("://")
+            .nth(1)
+            .unwrap_or(raw_src)
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("");
+        if let Some(expected_host) = host {
+            if !src_host.eq_ignore_ascii_case(expected_host) {
+                return Some(
+                    (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "error": "Cross-origin mutation rejected" })),
+                    )
+                        .into_response(),
+                );
+            }
+        } else {
+            return Some(
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "error": "Missing Host header on cross-origin check" })),
+                )
+                    .into_response(),
+            );
+        }
+    } else if headers.contains_key(axum::http::header::COOKIE) {
+        return Some(
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "Missing Origin/Referer on cookie-authenticated mutation" })),
+            )
+                .into_response(),
+        );
+    }
+    None
 }
 
 fn safe_queue_err(e: impl std::fmt::Display) -> String {
@@ -159,7 +254,9 @@ async fn dashboard_html_handler(
         return resp;
     }
     let stats = state.queue.stats().await.unwrap_or_default();
-    let failed = state.queue.list_failed().await.unwrap_or_default();
+    let mut failed = state.queue.list_failed().await.unwrap_or_default();
+    let limit = usize::try_from(state.dead_letters_limit.max(1)).unwrap_or(usize::MAX);
+    failed.truncate(limit);
     let pools = state
         .supervisor
         .as_ref()
@@ -256,7 +353,7 @@ async fn api_schedule_failed_purge_handler(
     headers: axum::http::HeaderMap,
     State(state): State<QueueDashboardState>,
 ) -> Response {
-    if let Some(resp) = queue_ui_prod_guard(&headers) {
+    if let Some(resp) = queue_ui_mutation_guard(&headers) {
         return resp;
     }
     let Some(ref store) = state.schedule_store else {
@@ -280,7 +377,18 @@ async fn api_failed_list_handler(
         return resp;
     }
     match state.queue.list_failed().await {
-        Ok(failed) => Json(json!({ "status": "ok", "failed_jobs": failed })).into_response(),
+        Ok(mut failed) => {
+            let total = failed.len();
+            let limit = usize::try_from(state.dead_letters_limit.max(1)).unwrap_or(usize::MAX);
+            failed.truncate(limit);
+            Json(json!({
+                "status": "ok",
+                "failed_jobs": failed,
+                "total": total,
+                "limit": limit,
+            }))
+            .into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": safe_queue_err(e) })),
@@ -293,7 +401,7 @@ async fn api_failed_flush_handler(
     headers: axum::http::HeaderMap,
     State(state): State<QueueDashboardState>,
 ) -> Response {
-    if let Some(resp) = queue_ui_prod_guard(&headers) {
+    if let Some(resp) = queue_ui_mutation_guard(&headers) {
         return resp;
     }
     match state.queue.clear_failed().await {
@@ -314,7 +422,7 @@ async fn api_retry_handler(
     State(state): State<QueueDashboardState>,
     Path(job_id): Path<String>,
 ) -> Response {
-    if let Some(resp) = queue_ui_prod_guard(&headers) {
+    if let Some(resp) = queue_ui_mutation_guard(&headers) {
         return resp;
     }
     match state.queue.retry_failed(&job_id).await {

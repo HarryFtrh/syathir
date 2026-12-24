@@ -93,6 +93,16 @@ pub fn generate_diff_migration_sql(
 
     for model_diff in &diff.altered_models {
         let table_name = to_snake_plural(&model_diff.model_name);
+        let mut model_down_lines = Vec::new();
+        let pg_rls_changed = dialect.name() == "postgres"
+            && (model_diff.tenant_scoped_changed.is_some() || model_diff.scope_fields_changed);
+        let rls_policy_name = format!("{table_name}_tenant_isolation_policy");
+
+        if pg_rls_changed {
+            up_lines.push(format!(
+                "DROP POLICY IF EXISTS {rls_policy_name} ON {table_name};"
+            ));
+        }
 
         let sqlite_will_rebuild = dialect.name() != "postgres"
             && dialect.name() != "mysql"
@@ -106,7 +116,7 @@ pub fn generate_diff_migration_sql(
                     col_def = col_def.replace(" UNIQUE", "");
                 }
                 up_lines.push(format!("ALTER TABLE {table_name} ADD COLUMN {col_def};"));
-                down_lines.insert(
+                model_down_lines.insert(
                     0,
                     format!("ALTER TABLE {table_name} DROP COLUMN {};", field.name),
                 );
@@ -118,7 +128,7 @@ pub fn generate_diff_migration_sql(
                         "CREATE {unique}INDEX {idx_name} ON {table_name} ({});",
                         field.name
                     ));
-                    down_lines.insert(0, drop_index_sql(dialect, &table_name, &idx_name));
+                    model_down_lines.insert(0, drop_index_sql(dialect, &table_name, &idx_name));
                 }
             }
 
@@ -131,12 +141,13 @@ pub fn generate_diff_migration_sql(
                 if dialect.name() == "sqlite" {
                     col_def = col_def.replace(" UNIQUE", "");
                 }
-                down_lines.insert(0, format!("ALTER TABLE {table_name} ADD COLUMN {col_def};"));
+                model_down_lines
+                    .insert(0, format!("ALTER TABLE {table_name} ADD COLUMN {col_def};"));
 
                 if (field.is_unique || field.is_indexed) && !field.is_primary {
                     let idx_name = format!("idx_{table_name}_{}", field.name);
                     let unique = if field.is_unique { "UNIQUE " } else { "" };
-                    down_lines.push(format!(
+                    model_down_lines.push(format!(
                         "CREATE {unique}INDEX {idx_name} ON {table_name} ({});",
                         field.name
                     ));
@@ -153,7 +164,7 @@ pub fn generate_diff_migration_sql(
                         "ALTER TABLE {table_name} ALTER COLUMN {} TYPE {new_type};",
                         alter.new_field.name
                     ));
-                    down_lines.insert(
+                    model_down_lines.insert(
                         0,
                         format!(
                             "ALTER TABLE {table_name} ALTER COLUMN {} TYPE {old_type};",
@@ -168,7 +179,7 @@ pub fn generate_diff_migration_sql(
                             "ALTER TABLE {table_name} ALTER COLUMN {} DROP NOT NULL;",
                             alter.new_field.name
                         ));
-                        down_lines.insert(
+                        model_down_lines.insert(
                             0,
                             format!(
                                 "ALTER TABLE {table_name} ALTER COLUMN {} SET NOT NULL;",
@@ -180,7 +191,7 @@ pub fn generate_diff_migration_sql(
                             "ALTER TABLE {table_name} ALTER COLUMN {} SET NOT NULL;",
                             alter.new_field.name
                         ));
-                        down_lines.insert(
+                        model_down_lines.insert(
                             0,
                             format!(
                                 "ALTER TABLE {table_name} ALTER COLUMN {} DROP NOT NULL;",
@@ -210,7 +221,7 @@ pub fn generate_diff_migration_sql(
                     match &alter.old_field.default_value {
                         Some(def) => {
                             let expr = format_default_clause(def, dialect);
-                            down_lines.insert(
+                            model_down_lines.insert(
                                 0,
                                 format!(
                                     "ALTER TABLE {table_name} ALTER COLUMN {} SET DEFAULT {expr};",
@@ -219,7 +230,7 @@ pub fn generate_diff_migration_sql(
                             );
                         }
                         None => {
-                            down_lines.insert(
+                            model_down_lines.insert(
                                 0,
                                 format!(
                                     "ALTER TABLE {table_name} ALTER COLUMN {} DROP DEFAULT;",
@@ -235,7 +246,7 @@ pub fn generate_diff_migration_sql(
                 let new_def = mysql_modify_column_def(&alter.new_field, dialect);
                 let old_def = mysql_modify_column_def(&alter.old_field, dialect);
                 up_lines.push(format!("ALTER TABLE {table_name} MODIFY COLUMN {new_def};"));
-                down_lines.insert(
+                model_down_lines.insert(
                     0,
                     format!("ALTER TABLE {table_name} MODIFY COLUMN {old_def};"),
                 );
@@ -328,7 +339,7 @@ PRAGMA foreign_keys=on;"
                 format!("\n{}", old_idx_stmts.join("\n"))
             };
 
-            down_lines.insert(
+            model_down_lines.insert(
                 0,
                 format!(
                     "PRAGMA foreign_keys=off;\n\
@@ -347,7 +358,7 @@ PRAGMA foreign_keys=on;"
             let idx_name = format!("idx_{table_name}_{}", idx.column_name);
             let unique = if idx.is_unique { "UNIQUE " } else { "" };
             up_lines.push(drop_index_sql(dialect, &table_name, &idx_name));
-            down_lines.insert(
+            model_down_lines.insert(
                 0,
                 format!(
                     "CREATE {unique}INDEX {idx_name} ON {table_name} ({});",
@@ -363,7 +374,35 @@ PRAGMA foreign_keys=on;"
                 "CREATE {unique}INDEX {idx_name} ON {table_name} ({});",
                 idx.column_name
             ));
-            down_lines.insert(0, drop_index_sql(dialect, &table_name, &idx_name));
+            model_down_lines.insert(0, drop_index_sql(dialect, &table_name, &idx_name));
+        }
+
+        if pg_rls_changed {
+            if let Some(rls_sql) = build_rls_ddl(&model_diff.new_model, dialect, true) {
+                up_lines.push(rls_sql);
+            } else {
+                up_lines.push(format!(
+                    "ALTER TABLE {table_name} NO FORCE ROW LEVEL SECURITY;\n\
+                    ALTER TABLE {table_name} DISABLE ROW LEVEL SECURITY;"
+                ));
+            }
+
+            model_down_lines.insert(
+                0,
+                format!("DROP POLICY IF EXISTS {rls_policy_name} ON {table_name};"),
+            );
+            if let Some(old_rls_sql) = build_rls_ddl(&model_diff.old_model, dialect, false) {
+                model_down_lines.push(old_rls_sql);
+            } else {
+                model_down_lines.push(format!(
+                    "ALTER TABLE {table_name} NO FORCE ROW LEVEL SECURITY;\n\
+                    ALTER TABLE {table_name} DISABLE ROW LEVEL SECURITY;"
+                ));
+            }
+        }
+
+        for line in model_down_lines.into_iter().rev() {
+            down_lines.insert(0, line);
         }
     }
 

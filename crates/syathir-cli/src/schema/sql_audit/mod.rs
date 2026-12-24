@@ -150,7 +150,7 @@ fn parse_create_table(stmt: &str, catalog: &mut MigrationCatalog) {
         return;
     };
 
-    let close_idx = find_matching_paren(stmt, open_idx).unwrap_or(stmt.len());
+    let close_idx = find_matching_sql_paren(stmt, open_idx).unwrap_or(stmt.len());
     let body = &stmt[open_idx + 1..close_idx];
     let entry = catalog.tables.entry(table).or_default();
 

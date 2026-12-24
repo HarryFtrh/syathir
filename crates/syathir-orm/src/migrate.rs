@@ -319,7 +319,9 @@ impl Migrator {
             files.into_iter().map(|f| (f.name.clone(), f)).collect();
 
         let max_batch = applied.iter().map(|(_, b)| *b).max().unwrap_or(0);
-        let min_batch = (max_batch - steps as i32 + 1).max(1);
+        let steps_i64 = i64::from(steps);
+        let min_batch_i64 = (i64::from(max_batch) - steps_i64 + 1).max(1);
+        let min_batch = i32::try_from(min_batch_i64).unwrap_or(i32::MAX);
 
         let mut to_rollback: Vec<(usize, (String, i32))> = applied
             .into_iter()
@@ -385,39 +387,48 @@ pub(crate) struct MigrationLock {
 
 impl MigrationLock {
     pub(crate) async fn release(mut self) {
-        let Some(inner) = self.inner.take() else {
-            return;
-        };
-        match inner {
+        match self.inner.as_mut() {
             #[cfg(feature = "postgres")]
-            MigrationLockInner::Postgres(mut c, key) => {
-                if let Err(err) = sqlx::query("SELECT pg_advisory_unlock($1)")
+            Some(MigrationLockInner::Postgres(c, key)) => {
+                let key = *key;
+                let res = sqlx::query("SELECT pg_advisory_unlock($1)")
                     .bind(key)
-                    .execute(&mut *c)
-                    .await
-                {
-                    tracing::warn!(
-                        key,
-                        error = %err,
-                        "Failed to release PostgreSQL migration advisory lock"
-                    );
+                    .execute(&mut **c)
+                    .await;
+                if let Some(MigrationLockInner::Postgres(c, _)) = self.inner.take() {
+                    if let Err(err) = res {
+                        tracing::warn!(
+                            key,
+                            error = %err,
+                            "Failed to release PostgreSQL migration advisory lock; detaching and closing connection"
+                        );
+                        let raw = c.detach();
+                        let _ = sqlx::Connection::close(raw).await;
+                    }
                 }
             }
             #[cfg(feature = "mysql")]
-            MigrationLockInner::MySql(mut c, lock_name) => {
-                if let Err(err) = sqlx::query("SELECT RELEASE_LOCK(?)")
+            Some(MigrationLockInner::MySql(c, lock_name)) => {
+                let lock_name = lock_name.clone();
+                let res = sqlx::query("SELECT RELEASE_LOCK(?)")
                     .bind(&lock_name)
-                    .execute(&mut *c)
-                    .await
-                {
-                    tracing::warn!(
-                        error = %err,
-                        lock_name = %lock_name,
-                        "Failed to release MySQL migration advisory lock"
-                    );
+                    .execute(&mut **c)
+                    .await;
+                if let Some(MigrationLockInner::MySql(c, _)) = self.inner.take() {
+                    if let Err(err) = res {
+                        tracing::warn!(
+                            error = %err,
+                            lock_name = %lock_name,
+                            "Failed to release MySQL migration advisory lock; detaching and closing connection"
+                        );
+                        let raw = c.detach();
+                        let _ = sqlx::Connection::close(raw).await;
+                    }
                 }
             }
-            MigrationLockInner::None => {}
+            Some(MigrationLockInner::None) | None => {
+                let _ = self.inner.take();
+            }
         }
     }
 }
@@ -440,8 +451,10 @@ impl Drop for MigrationLock {
                             tracing::warn!(
                                 key,
                                 error = %err,
-                                "Failed to release PostgreSQL migration advisory lock during drop cleanup"
+                                "Failed to release PostgreSQL migration advisory lock during drop cleanup; detaching and closing connection"
                             );
+                            let raw = c.detach();
+                            let _ = sqlx::Connection::close(raw).await;
                         }
                     });
                 } else {
@@ -460,8 +473,10 @@ impl Drop for MigrationLock {
                             tracing::warn!(
                                 error = %err,
                                 lock_name = %lock_name,
-                                "Failed to release MySQL migration advisory lock during drop cleanup"
+                                "Failed to release MySQL migration advisory lock during drop cleanup; detaching and closing connection"
                             );
+                            let raw = c.detach();
+                            let _ = sqlx::Connection::close(raw).await;
                         }
                     });
                 } else {
@@ -476,34 +491,44 @@ impl Drop for MigrationLock {
 pub(crate) async fn acquire_migration_lock(db: &Db, key: i64) -> Result<MigrationLock> {
     #[cfg(feature = "postgres")]
     if let Some(pool) = db.conn.as_pg_pool() {
-        let mut conn = pool.acquire().await.map_err(db_err)?;
-        sqlx::query("SELECT pg_advisory_lock($1)")
-            .bind(key)
-            .execute(&mut *conn)
-            .await
-            .map_err(db_err)?;
-        return Ok(MigrationLock {
+        let conn = pool.acquire().await.map_err(db_err)?;
+        let mut guard = MigrationLock {
             inner: Some(MigrationLockInner::Postgres(conn, key)),
-        });
+        };
+        if let Some(MigrationLockInner::Postgres(ref mut conn, key)) = guard.inner {
+            sqlx::query("SELECT pg_advisory_lock($1)")
+                .bind(key)
+                .execute(&mut **conn)
+                .await
+                .map_err(db_err)?;
+        }
+        return Ok(guard);
     }
 
     #[cfg(feature = "mysql")]
     if let Some(pool) = db.conn.as_mysql_pool() {
-        let mut conn = pool.acquire().await.map_err(db_err)?;
+        let conn = pool.acquire().await.map_err(db_err)?;
         let lock_name = format!("syathir_migrate_{:016x}", key as u64);
-        let acquired: Option<i32> = sqlx::query_scalar("SELECT GET_LOCK(?, 30)")
-            .bind(&lock_name)
-            .fetch_one(&mut *conn)
-            .await
-            .map_err(db_err)?;
+        let mut guard = MigrationLock {
+            inner: Some(MigrationLockInner::MySql(conn, lock_name.clone())),
+        };
+        let acquired: Option<i32> =
+            if let Some(MigrationLockInner::MySql(ref mut conn, ref name)) = guard.inner {
+                sqlx::query_scalar("SELECT GET_LOCK(?, 30)")
+                    .bind(name)
+                    .fetch_one(&mut **conn)
+                    .await
+                    .map_err(db_err)?
+            } else {
+                None
+            };
         if acquired != Some(1) {
+            let _ = guard.inner.take();
             return Err(SyathirError::Database(format!(
                 "Failed to acquire MySQL migration advisory lock `{lock_name}` within timeout"
             )));
         }
-        return Ok(MigrationLock {
-            inner: Some(MigrationLockInner::MySql(conn, lock_name)),
-        });
+        return Ok(guard);
     }
 
     let _ = (db, key);

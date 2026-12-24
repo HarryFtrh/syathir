@@ -3,7 +3,7 @@ pub struct RbacPolicy {
     super_roles: Vec<String>,
 }
 
-fn permission_matches(pattern: &str, required: &str) -> bool {
+pub(crate) fn permission_matches(pattern: &str, required: &str) -> bool {
     let g = pattern.trim();
     if g == "*" || g == required {
         return true;

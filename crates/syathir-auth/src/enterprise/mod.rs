@@ -67,7 +67,13 @@ impl MemorySessionRegistryStore {
         let days = syathir_core::env_parse("AUTH_SESSION_REVOKED_RETENTION_DAYS", 30i64)
             .unwrap_or(30)
             .max(1);
-        chrono::Duration::days(days)
+        chrono::Duration::try_days(days).unwrap_or_else(|| chrono::Duration::days(365))
+    }
+
+    fn revoked_expiry(now: chrono::DateTime<chrono::Utc>) -> chrono::DateTime<chrono::Utc> {
+        now.checked_add_signed(Self::revoked_retention())
+            .or_else(|| now.checked_add_signed(chrono::Duration::days(365)))
+            .unwrap_or(now)
     }
 
     fn prune_locked(
@@ -183,7 +189,7 @@ impl MemorySessionRegistryStore {
             if rev.len() >= MAX_MEMORY_DEVICE_SESSIONS {
                 Self::prune_revoked_locked(&mut rev, now);
             }
-            rev.insert(session_id.to_string(), now + Self::revoked_retention());
+            rev.insert(session_id.to_string(), Self::revoked_expiry(now));
         }
         removed
     }
@@ -203,7 +209,7 @@ impl MemorySessionRegistryStore {
         };
         if !to_revoke.is_empty() {
             let now = chrono::Utc::now();
-            let exp = now + Self::revoked_retention();
+            let exp = Self::revoked_expiry(now);
             let mut rev = self.revoked.write().unwrap_or_else(|e| e.into_inner());
             if rev.len().saturating_add(to_revoke.len()) >= MAX_MEMORY_DEVICE_SESSIONS {
                 Self::prune_revoked_locked(&mut rev, now);
@@ -230,7 +236,7 @@ impl MemorySessionRegistryStore {
         };
         if !to_revoke.is_empty() {
             let now = chrono::Utc::now();
-            let exp = now + Self::revoked_retention();
+            let exp = Self::revoked_expiry(now);
             let mut rev = self.revoked.write().unwrap_or_else(|e| e.into_inner());
             if rev.len().saturating_add(to_revoke.len()) >= MAX_MEMORY_DEVICE_SESSIONS {
                 Self::prune_revoked_locked(&mut rev, now);

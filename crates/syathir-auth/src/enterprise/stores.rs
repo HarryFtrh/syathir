@@ -594,11 +594,6 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             Some(exp) => ((exp.timestamp() - now_ts).max(1) as u64).max(self.default_ttl_secs),
             None => self.default_ttl_secs.max(30 * 86_400),
         };
-        let del: i64 = redis::cmd("DEL")
-            .arg(&sk)
-            .query_async(&mut conn)
-            .await
-            .map_err(|e| SyathirError::Database(format!("Redis session del error: {e}")))?;
         redis::cmd("SETEX")
             .arg(&rev_key)
             .arg(rev_ttl_secs)
@@ -608,6 +603,11 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             .map_err(|e| {
                 SyathirError::Database(format!("Redis session revocation marker error: {e}"))
             })?;
+        let del: i64 = redis::cmd("DEL")
+            .arg(&sk)
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| SyathirError::Database(format!("Redis session del error: {e}")))?;
         if let Some(sess) = sess_opt {
             if let Err(e) = redis::cmd("SREM")
                 .arg(self.user_key(sess.user_id))
@@ -639,13 +639,6 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             .query_async(&mut conn)
             .await
             .unwrap_or_default();
-        let removed: i64 = redis::cmd("DEL")
-            .arg(&keys)
-            .query_async(&mut conn)
-            .await
-            .map_err(|e| {
-                SyathirError::Database(format!("Redis session revoke_others error: {e}"))
-            })?;
         let now_ts = chrono::Utc::now().timestamp();
         let mut pipe = redis::pipe();
         for (idx, id) in to_del.iter().enumerate() {
@@ -660,9 +653,19 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             };
             pipe.set_ex(format!("{}:rev:{id}", self.prefix), "1", rev_ttl_secs);
         }
-        if let Err(e) = pipe.query_async::<()>(&mut conn).await {
-            tracing::warn!(user_id, error = %e, "Failed to write Redis batch session revocation markers");
-        }
+        pipe.query_async::<()>(&mut conn).await.map_err(|e| {
+            tracing::error!(user_id, error = %e, "Failed to write Redis batch session revocation markers");
+            SyathirError::Database(format!(
+                "Failed to write Redis batch session revocation markers: {e}"
+            ))
+        })?;
+        let removed: i64 = redis::cmd("DEL")
+            .arg(&keys)
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| {
+                SyathirError::Database(format!("Redis session revoke_others error: {e}"))
+            })?;
         if let Err(e) = redis::cmd("SREM")
             .arg(&uk)
             .arg(&to_del)
@@ -691,11 +694,6 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             .query_async(&mut conn)
             .await
             .unwrap_or_default();
-        let removed: i64 = redis::cmd("DEL")
-            .arg(&keys)
-            .query_async(&mut conn)
-            .await
-            .map_err(|e| SyathirError::Database(format!("Redis session revoke_all error: {e}")))?;
         let now_ts = chrono::Utc::now().timestamp();
         let mut pipe = redis::pipe();
         for (idx, id) in ids.iter().enumerate() {
@@ -710,9 +708,17 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             };
             pipe.set_ex(format!("{}:rev:{id}", self.prefix), "1", rev_ttl_secs);
         }
-        if let Err(e) = pipe.query_async::<()>(&mut conn).await {
-            tracing::warn!(user_id, error = %e, "Failed to write Redis session revocation markers on revoke_all");
-        }
+        pipe.query_async::<()>(&mut conn).await.map_err(|e| {
+            tracing::error!(user_id, error = %e, "Failed to write Redis session revocation markers on revoke_all");
+            SyathirError::Database(format!(
+                "Failed to write Redis session revocation markers on revoke_all: {e}"
+            ))
+        })?;
+        let removed: i64 = redis::cmd("DEL")
+            .arg(&keys)
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| SyathirError::Database(format!("Redis session revoke_all error: {e}")))?;
         if let Err(e) = redis::cmd("DEL")
             .arg(&uk)
             .query_async::<()>(&mut conn)

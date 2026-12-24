@@ -684,15 +684,18 @@ impl CacheWorkflowLock {
 #[async_trait]
 impl WorkflowLockDriver for CacheWorkflowLock {
     async fn acquire(&self, key: &str, owner: &str, ttl: std::time::Duration) -> Result<bool> {
-        self.cache.driver().add(key, owner, ttl).await
+        let full_key = self.cache.prefixed_key(key);
+        self.cache.driver().add(&full_key, owner, ttl).await
     }
 
     async fn extend(&self, key: &str, owner: &str, ttl: std::time::Duration) -> Result<bool> {
-        self.cache.driver().extend_lock(key, owner, ttl).await
+        let full_key = self.cache.prefixed_key(key);
+        self.cache.driver().extend_lock(&full_key, owner, ttl).await
     }
 
     async fn release(&self, key: &str, owner: &str) -> Result<()> {
-        let _ = self.cache.driver().release_lock(key, owner).await?;
+        let full_key = self.cache.prefixed_key(key);
+        let _ = self.cache.driver().release_lock(&full_key, owner).await?;
         Ok(())
     }
 }
@@ -836,11 +839,12 @@ impl WorkflowRunner {
         }
         impl DistributedLockGuard {
             async fn release(mut self) {
-                self.released = true;
                 if let Some(handle) = self.renewal.take() {
                     handle.abort();
                     let _ = handle.await;
                 }
+                // Only mark released after the driver call completes so that a
+                // cancellation mid-release still lets `Drop` schedule cleanup.
                 if let Err(err) = self.driver.release(&self.key, &self.owner).await {
                     tracing::warn!(
                         lock_key = %self.key,
@@ -848,6 +852,7 @@ impl WorkflowRunner {
                         "Failed to release distributed workflow lock"
                     );
                 }
+                self.released = true;
             }
         }
         impl Drop for DistributedLockGuard {

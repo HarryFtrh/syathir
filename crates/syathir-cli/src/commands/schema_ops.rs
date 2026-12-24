@@ -422,31 +422,60 @@ pub(crate) fn schema_ts_cmd(
         .canonicalize()
         .unwrap_or_else(|_| project_root.to_path_buf());
     let raw_input = input.to_string_lossy();
-    let spec: serde_json::Value =
-        if raw_input.starts_with("http://") || raw_input.starts_with("https://") {
-            let url = raw_input.to_string();
-            let rt = tokio::runtime::Runtime::new()?;
-            rt.block_on(async move {
-                let resp = reqwest::get(&url)
+    let spec: serde_json::Value = if raw_input.starts_with("http://")
+        || raw_input.starts_with("https://")
+    {
+        let url = raw_input.to_string();
+        let rt = tokio::runtime::Runtime::new()?;
+        rt.block_on(async move {
+                const MAX_OPENAPI_BYTES: usize = 10 * 1024 * 1024;
+                let client = reqwest::Client::builder()
+                    .connect_timeout(std::time::Duration::from_secs(15))
+                    .timeout(std::time::Duration::from_secs(15))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .context("building HTTP client for OpenAPI fetch")?;
+                let mut resp = client
+                    .get(&url)
+                    .send()
                     .await
                     .with_context(|| format!("fetching OpenAPI spec from {url}"))?;
                 if !resp.status().is_success() {
                     bail!("OpenAPI endpoint {url} returned HTTP {}", resp.status());
                 }
-                resp.json::<serde_json::Value>()
+                if let Some(len) = resp.content_length() {
+                    if len > MAX_OPENAPI_BYTES as u64 {
+                        bail!(
+                            "OpenAPI response from {url} exceeds maximum allowed size ({MAX_OPENAPI_BYTES} bytes)"
+                        );
+                    }
+                }
+                let mut body = Vec::new();
+                while let Some(chunk) = resp
+                    .chunk()
                     .await
+                    .with_context(|| format!("reading OpenAPI response from {url}"))?
+                {
+                    if body.len().saturating_add(chunk.len()) > MAX_OPENAPI_BYTES {
+                        bail!(
+                            "OpenAPI response from {url} exceeds maximum allowed size ({MAX_OPENAPI_BYTES} bytes)"
+                        );
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+                serde_json::from_slice::<serde_json::Value>(&body)
                     .with_context(|| format!("parsing OpenAPI JSON from {url}"))
             })?
+    } else {
+        let input_file = resolve_in_root(&root, input);
+        if input_file.extension().and_then(|e| e.to_str()) == Some("json") {
+            let text = fs::read_to_string(&input_file)
+                .with_context(|| format!("reading {}", input_file.display()))?;
+            serde_json::from_str(&text)?
         } else {
-            let input_file = resolve_in_root(&root, input);
-            if input_file.extension().and_then(|e| e.to_str()) == Some("json") {
-                let text = fs::read_to_string(&input_file)
-                    .with_context(|| format!("reading {}", input_file.display()))?;
-                serde_json::from_str(&text)?
-            } else {
-                schema::export_openapi_spec(&input_file, title, version)?
-            }
-        };
+            schema::export_openapi_spec(&input_file, title, version)?
+        }
+    };
     let ts = schema::codegen::openapi_ts::generate_ts_from_openapi(&spec);
     let target = if output.is_relative() {
         root.join(output)

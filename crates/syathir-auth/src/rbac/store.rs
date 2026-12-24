@@ -5,7 +5,7 @@ use super::*;
 struct CachedEffective {
     value: EffectivePermissions,
     expires_at: std::time::Instant,
-    version_stamp: (u64, u64),
+    version_stamp: (u64, u64, u64),
 }
 
 #[cfg(feature = "database")]
@@ -81,6 +81,7 @@ pub struct DatabaseRbacStore {
     db: syathir_orm::Db,
     tables: RbacTables,
     cache: std::sync::Arc<tokio::sync::RwLock<EffectiveCache>>,
+    local_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
     cache_ttl: std::time::Duration,
     cache_max_entries: usize,
     #[cfg(feature = "redis")]
@@ -105,6 +106,7 @@ impl DatabaseRbacStore {
             db: db.clone(),
             tables: RbacTables::default(),
             cache: std::sync::Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+            local_generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             cache_ttl: std::time::Duration::from_secs(cache_ttl_secs),
             cache_max_entries,
             #[cfg(feature = "redis")]
@@ -150,7 +152,10 @@ impl DatabaseRbacStore {
         self
     }
 
-    async fn current_version_stamp(&self, user_id: i64) -> (u64, u64) {
+    async fn current_version_stamp(&self, user_id: i64) -> Option<(u64, u64, u64)> {
+        let local_gen = self
+            .local_generation
+            .load(std::sync::atomic::Ordering::Acquire);
         #[cfg(feature = "redis")]
         if let Some(ref redis) = self.redis {
             if let Ok(mut conn) = redis.get().await {
@@ -162,18 +167,20 @@ impl DatabaseRbacStore {
                     .query_async(&mut conn)
                     .await;
                 match res {
-                    Ok((gv, uv)) => return (gv.unwrap_or(0), uv.unwrap_or(0)),
+                    Ok((gv, uv)) => {
+                        return Some((gv.unwrap_or(0), uv.unwrap_or(0), local_gen));
+                    }
                     Err(_) => {
                         redis.invalidate().await;
-                        // Return unique non-cached stamp so local cache is bypassed on Redis error
-                        return (u64::MAX, u64::MAX);
+                        // Return None so local cache is bypassed and never populated on Redis outage
+                        return None;
                     }
                 }
             }
-            return (u64::MAX, u64::MAX);
+            return None;
         }
         let _ = user_id;
-        (0, 0)
+        Some((0, 0, local_gen))
     }
 
     async fn bump_global_version(&self) {
@@ -212,11 +219,15 @@ impl DatabaseRbacStore {
     }
 
     pub async fn invalidate_all(&self) {
+        self.local_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.cache.write().await.clear();
         self.bump_global_version().await;
     }
 
     pub async fn invalidate_user(&self, user_id: i64) {
+        self.local_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.cache
             .write()
             .await
@@ -903,13 +914,14 @@ impl DatabaseRbacStore {
             scope.map(|(st, si)| (st.to_string(), si.to_string())),
         );
         let version_stamp = self.current_version_stamp(user_id).await;
-        if !self.cache_ttl.is_zero() {
-            let guard = self.cache.read().await;
-            if let Some(entry) = guard.get(&cache_key) {
-                if std::time::Instant::now() < entry.expires_at
-                    && entry.version_stamp == version_stamp
-                {
-                    return Ok(entry.value.clone());
+        if let Some(stamp) = version_stamp {
+            if !self.cache_ttl.is_zero() {
+                let guard = self.cache.read().await;
+                if let Some(entry) = guard.get(&cache_key) {
+                    if std::time::Instant::now() < entry.expires_at && entry.version_stamp == stamp
+                    {
+                        return Ok(entry.value.clone());
+                    }
                 }
             }
         }
@@ -1009,25 +1021,32 @@ impl DatabaseRbacStore {
             roles,
             permissions: perms,
         };
-        if !self.cache_ttl.is_zero() {
-            let mut cache = self.cache.write().await;
-            if cache.len() >= self.cache_max_entries {
-                let now = std::time::Instant::now();
-                cache.retain(|_, v| v.expires_at > now);
-                if cache.len() >= self.cache_max_entries {
-                    cache.clear();
+        if let Some(stamp) = version_stamp {
+            if !self.cache_ttl.is_zero() {
+                let mut cache = self.cache.write().await;
+                let current_local = self
+                    .local_generation
+                    .load(std::sync::atomic::Ordering::Acquire);
+                if current_local == stamp.2 {
+                    if cache.len() >= self.cache_max_entries {
+                        let now = std::time::Instant::now();
+                        cache.retain(|_, v| v.expires_at > now);
+                        if cache.len() >= self.cache_max_entries {
+                            cache.clear();
+                        }
+                    }
+                    let now = std::time::Instant::now();
+                    if let Some(expires_at) = now.checked_add(self.cache_ttl) {
+                        cache.insert(
+                            cache_key,
+                            CachedEffective {
+                                value: result.clone(),
+                                expires_at,
+                                version_stamp: stamp,
+                            },
+                        );
+                    }
                 }
-            }
-            let now = std::time::Instant::now();
-            if let Some(expires_at) = now.checked_add(self.cache_ttl) {
-                cache.insert(
-                    cache_key,
-                    CachedEffective {
-                        value: result.clone(),
-                        expires_at,
-                        version_stamp,
-                    },
-                );
             }
         }
         Ok(result)

@@ -583,12 +583,19 @@ impl DatabaseTotpStore {
 }
 
 #[cfg(feature = "database")]
-const TOTP_ENC_PREFIX: &str = "enc:v1:";
+const TOTP_ENC_PREFIX_V1: &str = "enc:v1:";
+#[cfg(feature = "database")]
+const TOTP_ENC_PREFIX_V2: &str = "enc:v2:";
 
 #[cfg(feature = "database")]
-fn encrypt_totp_secret(secret_base32: &str) -> Result<String> {
+fn totp_aad(user_id: i64) -> String {
+    format!("syathir:totp:v2:user:{user_id}")
+}
+
+#[cfg(feature = "database")]
+fn encrypt_totp_secret(user_id: i64, secret_base32: &str) -> Result<String> {
     use aes_gcm::{
-        aead::{Aead, KeyInit},
+        aead::{Aead, KeyInit, Payload},
         Aes256Gcm, Nonce,
     };
     use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
@@ -603,23 +610,34 @@ fn encrypt_totp_secret(secret_base32: &str) -> Result<String> {
     getrandom::fill(&mut nonce_bytes)
         .map_err(|e| SyathirError::Internal(format!("TOTP nonce CSPRNG failed: {e}")))?;
     let nonce = Nonce::from(nonce_bytes);
+    let aad = totp_aad(user_id);
     let ciphertext = cipher
-        .encrypt(&nonce, secret_base32.as_bytes())
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: secret_base32.as_bytes(),
+                aad: aad.as_bytes(),
+            },
+        )
         .map_err(|e| SyathirError::Internal(format!("TOTP secret encryption failed: {e}")))?;
     let mut payload = Vec::with_capacity(12 + ciphertext.len());
     payload.extend_from_slice(&nonce_bytes);
     payload.extend_from_slice(&ciphertext);
-    Ok(format!("{TOTP_ENC_PREFIX}{}", BASE64.encode(payload)))
+    Ok(format!("{TOTP_ENC_PREFIX_V2}{}", BASE64.encode(payload)))
 }
 
 #[cfg(feature = "database")]
-fn decrypt_totp_secret(stored: &str) -> Result<String> {
-    let Some(encoded) = stored.strip_prefix(TOTP_ENC_PREFIX) else {
+fn decrypt_totp_secret(user_id: i64, stored: &str) -> Result<String> {
+    let (encoded, use_aad) = if let Some(enc) = stored.strip_prefix(TOTP_ENC_PREFIX_V2) {
+        (enc, true)
+    } else if let Some(enc) = stored.strip_prefix(TOTP_ENC_PREFIX_V1) {
+        (enc, false)
+    } else {
         // Legacy plaintext row compatibility.
         return Ok(stored.to_string());
     };
     use aes_gcm::{
-        aead::{Aead, KeyInit},
+        aead::{Aead, KeyInit, Payload},
         Aes256Gcm, Nonce,
     };
     use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
@@ -639,9 +657,21 @@ fn decrypt_totp_secret(stored: &str) -> Result<String> {
         syathir_core::KeyDomain::Auth,
         "syathir-dev-totp-secret-key",
     )?;
+    let aad = totp_aad(user_id);
     for key in ring.all_keys() {
         if let Ok(cipher) = Aes256Gcm::new_from_slice(key) {
-            if let Ok(plain) = cipher.decrypt(&nonce, ciphertext) {
+            let decrypted = if use_aad {
+                cipher.decrypt(
+                    &nonce,
+                    Payload {
+                        msg: ciphertext,
+                        aad: aad.as_bytes(),
+                    },
+                )
+            } else {
+                cipher.decrypt(&nonce, ciphertext)
+            };
+            if let Ok(plain) = decrypted {
                 return String::from_utf8(plain).map_err(|_| {
                     SyathirError::Internal("Decrypted TOTP secret is not valid UTF-8".into())
                 });
@@ -660,7 +690,7 @@ impl TotpStore for DatabaseTotpStore {
         use syathir_orm::{ConnectionTrait, DatabaseBackend, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table)?;
         let backend = self.db.get_database_backend();
-        let encrypted_secret = encrypt_totp_secret(&state.secret_base32)?;
+        let encrypted_secret = encrypt_totp_secret(user_id, &state.secret_base32)?;
         let codes_json = serde_json::to_string(&state.recovery_codes)
             .map_err(|e| SyathirError::Internal(format!("TOTP recovery_codes encode: {e}")))?;
         let sql = match backend {
@@ -722,7 +752,7 @@ impl TotpStore for DatabaseTotpStore {
         let stored_secret: String = row
             .try_get("", "secret_base32")
             .map_err(|e| SyathirError::Database(e.to_string()))?;
-        let secret_base32 = decrypt_totp_secret(&stored_secret)?;
+        let secret_base32 = decrypt_totp_secret(user_id, &stored_secret)?;
         let enabled = row
             .try_get::<bool>("", "enabled")
             .or_else(|_| row.try_get::<i64>("", "enabled").map(|v| v != 0))
@@ -791,7 +821,7 @@ impl TotpStore for DatabaseTotpStore {
         let stored_secret: String = row
             .try_get("", "secret_base32")
             .map_err(|e| SyathirError::Database(e.to_string()))?;
-        let secret_base32 = decrypt_totp_secret(&stored_secret)?;
+        let secret_base32 = decrypt_totp_secret(user_id, &stored_secret)?;
         let prev_step: Option<u64> = row
             .try_get::<Option<i64>>("", "last_verified_step")
             .ok()
@@ -1000,5 +1030,40 @@ mod tests {
         assert!(s2.len() >= 52);
         assert!(Totp::new(s1).is_ok());
         assert!(Totp::new(s2).is_ok());
+    }
+
+    #[cfg(feature = "database")]
+    #[test]
+    fn test_totp_secret_v2_aad_binds_user_id_and_preserves_v1_read() {
+        let secret = "JBSWY3DPEHPK3PXP";
+        let encrypted = encrypt_totp_secret(42, secret).unwrap();
+        assert!(encrypted.starts_with(TOTP_ENC_PREFIX_V2));
+        assert_eq!(decrypt_totp_secret(42, &encrypted).unwrap(), secret);
+        assert!(
+            decrypt_totp_secret(99, &encrypted).is_err(),
+            "enc:v2 TOTP secret must not decrypt under a different user_id"
+        );
+
+        // Verify enc:v1 legacy row (no AAD) still decrypts cleanly
+        use aes_gcm::{
+            aead::{Aead, KeyInit},
+            Aes256Gcm, Nonce,
+        };
+        use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+        let ring = syathir_core::DomainKeyRing::resolve(
+            syathir_core::KeyDomain::Auth,
+            "syathir-dev-totp-secret-key",
+        )
+        .unwrap();
+        let cipher = Aes256Gcm::new_from_slice(ring.primary_bytes()).unwrap();
+        let nonce_bytes = [7u8; 12];
+        let ct = cipher
+            .encrypt(&Nonce::from(nonce_bytes), secret.as_bytes())
+            .unwrap();
+        let mut raw = Vec::with_capacity(12 + ct.len());
+        raw.extend_from_slice(&nonce_bytes);
+        raw.extend_from_slice(&ct);
+        let legacy_v1 = format!("{TOTP_ENC_PREFIX_V1}{}", BASE64.encode(raw));
+        assert_eq!(decrypt_totp_secret(42, &legacy_v1).unwrap(), secret);
     }
 }

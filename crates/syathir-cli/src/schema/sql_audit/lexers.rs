@@ -618,31 +618,121 @@ pub(super) fn split_top_level_angles_parens_commas(s: &str) -> Vec<&str> {
 }
 
 pub(super) fn find_matching_paren(s: &str, open_idx: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = open_idx;
     let mut depth = 0usize;
     let mut in_quote = false;
     let mut prev_escape = false;
-    for (offset, ch) in s[open_idx..].char_indices() {
+    let mut raw_hashes: Option<usize> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+
+        if let Some(hashes) = raw_hashes {
+            if b == b'"' {
+                let mut h = 0usize;
+                while h < hashes && i + 1 + h < bytes.len() && bytes[i + 1 + h] == b'#' {
+                    h += 1;
+                }
+                if h == hashes {
+                    raw_hashes = None;
+                    i += 1 + hashes;
+                    continue;
+                }
+            }
+            i += 1;
+            continue;
+        }
+
         if in_quote {
             if prev_escape {
                 prev_escape = false;
-            } else if ch == '\\' {
+            } else if b == b'\\' {
                 prev_escape = true;
-            } else if ch == '"' {
+            } else if b == b'"' {
                 in_quote = false;
             }
+            i += 1;
             continue;
         }
-        match ch {
-            '"' => in_quote = true,
-            '(' => depth += 1,
-            ')' => {
+
+        if b == b'r' {
+            let prev_is_ident =
+                i > open_idx && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            if !prev_is_ident {
+                let mut j = i + 1;
+                while j < bytes.len() && bytes[j] == b'#' {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'"' {
+                    raw_hashes = Some(j - (i + 1));
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+
+        match b {
+            b'"' => in_quote = true,
+            b'(' => depth += 1,
+            b')' => {
                 depth -= 1;
                 if depth == 0 {
-                    return Some(open_idx + offset);
+                    return Some(i);
                 }
             }
             _ => {}
         }
+        i += 1;
+    }
+    None
+}
+
+pub(super) fn find_matching_sql_paren(s: &str, open_idx: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = open_idx;
+    let mut depth = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_single {
+            if b == b'\'' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                    i += 2;
+                    continue;
+                }
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if b == b'"' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+                    i += 2;
+                    continue;
+                }
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        match b {
+            b'\'' => in_single = true,
+            b'"' => in_double = true,
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
     }
     None
 }

@@ -720,6 +720,16 @@ impl<'a> SemanticResolver<'a> {
             let mut ir_fields = Vec::new();
             let mut primary_key = None;
 
+            let has_explicit_scope = ast_model.fields.iter().any(|f| f.scope().is_some());
+            let auto_tenant_field: Option<&str> =
+                if ast_model.is_tenant_scoped && !has_explicit_scope {
+                    ["tenant_id", "org_id", "account_id"]
+                        .into_iter()
+                        .find(|&candidate| ast_model.fields.iter().any(|f| f.name == candidate))
+                } else {
+                    None
+                };
+
             for (f_idx, ast_field) in ast_model.fields.iter().enumerate() {
                 let field_id = FieldId(f_idx);
                 let is_primary = ast_field.is_primary();
@@ -767,6 +777,14 @@ impl<'a> SemanticResolver<'a> {
                     }
                 }
 
+                let scope = ast_field.scope().map(|s| s.to_string()).or_else(|| {
+                    if auto_tenant_field == Some(ast_field.name.as_str()) {
+                        Some("tenant".to_string())
+                    } else {
+                        None
+                    }
+                });
+
                 let ir_field = ir::Field {
                     id: field_id,
                     name: ast_field.name.clone(),
@@ -776,7 +794,7 @@ impl<'a> SemanticResolver<'a> {
                     is_autoincrement: ast_field.is_autoincrement(),
                     is_unique: ast_field.is_unique(),
                     is_indexed: ast_field.is_indexed(),
-                    scope: ast_field.scope().map(|s| s.to_string()),
+                    scope,
                     min_val: ast_field.min_val(),
                     max_len: ast_field.max_length(),
                     is_email: ast_field

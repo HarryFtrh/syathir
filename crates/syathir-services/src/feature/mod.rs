@@ -82,7 +82,8 @@ pub struct RedisFeatureDriver {
 #[cfg(feature = "redis-feature")]
 impl RedisFeatureDriver {
     pub fn connect(redis_url: &str) -> Result<Self, String> {
-        let client = redis::Client::open(redis_url).map_err(|e| e.to_string())?;
+        let client = redis::Client::open(redis_url)
+            .map_err(|_| "Invalid Redis feature driver URL".to_string())?;
         Ok(Self::new(client))
     }
 

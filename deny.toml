@@ -1,6 +1,8 @@
 [advisories]
 version = 2
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained warning (0 CVE); transitive via sqlx/cron and v3 public API, planned migration to jiff in v4.0" },
+]
 
 [licenses]
 version = 2

@@ -103,20 +103,21 @@ impl RedisDriver {
             .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))
     }
 
-    async fn reset_conn(&self) {
-        self.conn.invalidate().await;
-    }
-
     async fn exec_with_retry<T, F, Fut>(&self, context: &str, op: F) -> Result<T>
     where
         F: Fn(redis::aio::MultiplexedConnection) -> Fut,
         Fut: std::future::Future<Output = redis::RedisResult<T>>,
     {
-        let conn = self.get_conn().await?;
+        let (conn, epoch) = self
+            .conn
+            .get_with_epoch()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))?;
         match op(conn).await {
             Ok(val) => Ok(val),
             Err(e) if e.is_io_error() || e.is_connection_dropped() => {
-                self.reset_conn().await;
+                // Epoch-guarded: a stale error cannot evict a freshly reconnected handle.
+                self.conn.invalidate_if_epoch(epoch).await;
                 let fresh = self.get_conn().await?;
                 op(fresh)
                     .await

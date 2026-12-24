@@ -417,4 +417,23 @@ mod tests {
             "unexpected error: {err}"
         );
     }
+
+    #[test]
+    fn test_server_config_staging_disables_debug_by_default() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g_env = EnvGuard::set("APP_ENV", "staging");
+        let _g_debug = EnvGuard::remove("APP_DEBUG");
+
+        let cfg = ServerConfig::from_env();
+        assert_eq!(cfg.env, Env::Staging);
+        assert!(!cfg.debug);
+        assert!(!cfg.is_debug());
+
+        let staging_forced = ServerConfig {
+            env: Env::Staging,
+            debug: true,
+            ..Default::default()
+        };
+        assert!(!staging_forced.is_debug());
+    }
 }

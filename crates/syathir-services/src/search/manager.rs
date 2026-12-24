@@ -165,8 +165,11 @@ impl Search {
                     ))
                 }
             }
+            "database" => Err(syathir_core::SyathirError::Config(
+                "SEARCH_DRIVER=database requires a database connection; use `Search::from_config_with_db(config, Some(&db))` or `Search::from_db(&db)` (feature `database-search`)".into(),
+            )),
             other => Err(syathir_core::SyathirError::Config(format!(
-                "Unsupported SEARCH_DRIVER '{other}'. Valid values are 'memory', 'database', 'meilisearch', 'opensearch', or 'elasticsearch'."
+                "Unsupported SEARCH_DRIVER '{other}'. Valid values for `try_from_config` are 'memory', 'meilisearch', 'opensearch', or 'elasticsearch' ('database' requires `from_config_with_db`)."
             ))),
         }
     }

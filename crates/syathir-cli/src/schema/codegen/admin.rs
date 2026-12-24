@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use super::{is_editable_field, resolve_pk_name, to_title};
+use super::{is_editable_field_for_model, is_sensitive_secret_field, resolve_pk_name, to_title};
 use crate::schema::ir::{ResolvedType, Schema};
 
 fn field_input_type(ty: &ResolvedType) -> &'static str {
@@ -33,11 +33,14 @@ pub fn generate_admin_panel(schema: &Schema, project_root: &Path) -> Result<Vec<
         let title = to_title(&slug);
         let mut fields_meta = Vec::new();
         for f in &m.fields {
+            if is_sensitive_secret_field(&f.name) {
+                continue;
+            }
             fields_meta.push(serde_json::json!({
                 "name": f.name,
                 "label": to_title(&f.name),
                 "inputType": field_input_type(&f.field_type),
-                "editable": is_editable_field(f),
+                "editable": is_editable_field_for_model(m, f),
                 "required": !f.optional && !f.is_primary,
                 "primary": f.is_primary,
             }));
@@ -47,7 +50,7 @@ pub fn generate_admin_panel(schema: &Schema, project_root: &Path) -> Result<Vec<
             "slug": slug,
             "title": title,
             "pk": pk,
-            "endpoint": format!("/{slug}"),
+            "endpoint": format!("/admin/api/{slug}"),
             "permissionPrefix": slug,
             "fields": fields_meta,
         }));
@@ -209,8 +212,9 @@ async function fetchRows() {
     const res = await fetch(`${resource.value.endpoint}?${params.toString()}`, { credentials: 'same-origin' });
     if (!res.ok) throw new Error(`Request failed (${res.status})`);
     const json = await res.json();
-    rows.value = Array.isArray(json.data) ? json.data : Array.isArray(json.items) ? json.items : Array.isArray(json) ? json : [];
-    total.value = Number(json.meta?.total ?? json.total ?? rows.value.length);
+    const payload = json.data && !Array.isArray(json.data) ? json.data : json;
+    rows.value = Array.isArray(payload.data) ? payload.data : Array.isArray(payload.items) ? payload.items : Array.isArray(payload) ? payload : [];
+    total.value = Number(payload.meta?.total ?? payload.total ?? rows.value.length);
     selectedIds.value = [];
   } catch (err) {
     errorMsg.value = err?.message || 'Failed to load records';
@@ -284,7 +288,9 @@ function openEdit(row) {
 async function save() {
   errorMsg.value = '';
   const isEdit = editingId.value !== null;
-  const url = isEdit ? `${resource.value.endpoint}/${editingId.value}` : resource.value.endpoint;
+  const url = isEdit
+    ? `${resource.value.endpoint}/${encodeURIComponent(String(editingId.value))}`
+    : resource.value.endpoint;
   const res = await fetch(url, {
     method: isEdit ? 'PUT' : 'POST',
     credentials: 'same-origin',
@@ -301,7 +307,7 @@ async function save() {
 
 async function removeRow(row) {
   const id = row[resource.value.pk];
-  const res = await fetch(`${resource.value.endpoint}/${id}`, {
+  const res = await fetch(`${resource.value.endpoint}/${encodeURIComponent(String(id))}`, {
     method: 'DELETE',
     credentials: 'same-origin',
     headers: csrfHeaders(),
@@ -315,7 +321,7 @@ async function bulkDelete() {
   errorMsg.value = '';
   const failed = [];
   for (const id of selectedIds.value) {
-    const res = await fetch(`${resource.value.endpoint}/${id}`, {
+    const res = await fetch(`${resource.value.endpoint}/${encodeURIComponent(String(id))}`, {
       method: 'DELETE',
       credentials: 'same-origin',
       headers: csrfHeaders(),
@@ -494,6 +500,119 @@ onMounted(fetchRows);
 "#,
     )?;
     written.push(resource_path);
+
+    let controllers_dir = project_root.join("src/http/controllers");
+    fs::create_dir_all(&controllers_dir)?;
+    let admin_controller_path = controllers_dir.join("admin_controller.rs");
+    let resource_slugs = schema
+        .models
+        .iter()
+        .map(|m| format!("    \"{}\",", super::sql::to_snake_plural(&m.name)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let admin_controller_rs = format!(
+        r#"//! Auto-generated server-side Admin Panel API controller.
+//!
+//! Enforces authenticated admin authorization on every admin endpoint in addition
+//! to client-side `useAbility()` UI gating.
+
+use syathir::prelude::*;
+
+const ADMIN_RESOURCES: &[&str] = &[
+{resource_slugs}
+];
+
+fn ensure_admin_access(auth: &AuthUser) -> std::result::Result<(), ApiError> {{
+    auth.ensure_active()
+        .map_err(|_| ApiError::forbidden_with("Account is inactive"))?;
+    if auth.has_role("admin") || auth.ensure_permission("admin.access").is_ok() {{
+        Ok(())
+    }} else {{
+        Err(ApiError::forbidden_with("Admin access required"))
+    }}
+}}
+
+fn ensure_resource_permission(
+    auth: &AuthUser,
+    slug: &str,
+    action: &str,
+) -> std::result::Result<(), ApiError> {{
+    ensure_admin_access(auth)?;
+    if auth.has_role("admin")
+        || auth
+            .ensure_permission(&format!("{{slug}}.{{action}}"))
+            .is_ok()
+    {{
+        Ok(())
+    }} else {{
+        Err(ApiError::forbidden_with(format!(
+            "Missing admin permission '{{slug}}.{{action}}'"
+        )))
+    }}
+}}
+
+pub struct AdminController;
+
+impl AdminController {{
+    /// `GET /admin` — List admin resources accessible to authenticated administrators.
+    pub async fn index(auth: AuthUser) -> ApiResult {{
+        ensure_admin_access(&auth)?;
+        ok(json!({{
+            "resources": ADMIN_RESOURCES,
+        }}))
+    }}
+
+    /// `GET /admin/{{slug}}` — Retrieve metadata for a registered admin resource.
+    pub async fn resource(auth: AuthUser, Path(slug): Path<String>) -> ApiResult {{
+        ensure_resource_permission(&auth, &slug, "read")?;
+        if !ADMIN_RESOURCES.contains(&slug.as_str()) {{
+            return Err(ApiError::not_found("Admin resource not found"));
+        }}
+        ok(json!({{
+            "slug": slug,
+        }}))
+    }}
+
+    /// Wrap a resource CRUD router for mounting under `/admin/api/{{slug}}` so every
+    /// HTTP method enforces server-side admin + per-action RBAC (`read`/`create`/`update`/`delete`).
+    pub fn guard_resource_router<S>(slug: &'static str, router: Router<S>) -> Router<S>
+    where
+        S: Clone + Send + Sync + 'static,
+    {{
+        router.layer(axum::middleware::from_fn(
+            move |auth: AuthUser, req: axum::extract::Request, next: axum::middleware::Next| async move {{
+                let action = match *req.method() {{
+                    axum::http::Method::GET | axum::http::Method::HEAD => "read",
+                    axum::http::Method::POST => "create",
+                    axum::http::Method::PUT | axum::http::Method::PATCH => "update",
+                    axum::http::Method::DELETE => "delete",
+                    _ => return ApiError::forbidden_with("Unsupported admin method").into_response(),
+                }};
+                if let Err(err) = ensure_resource_permission(&auth, slug, action) {{
+                    return err.into_response();
+                }}
+                next.run(req).await
+            }},
+        ))
+    }}
+
+    /// Pre-wired Axum Router for the server-side Admin Panel endpoints.
+    ///
+    /// Mount resource routers under `/admin/api/{{slug}}` using [`Self::guard_resource_router`], e.g.:
+    /// `AdminController::router().nest("/admin/api/posts", AdminController::guard_resource_router("posts", PostController::router()))`
+    pub fn router<S>() -> Router<S>
+    where
+        S: Clone + Send + Sync + 'static,
+    {{
+        Router::new()
+            .route("/admin", get(Self::index))
+            .route("/admin/{{slug}}", get(Self::resource))
+    }}
+}}
+"#
+    );
+    fs::write(&admin_controller_path, admin_controller_rs)?;
+    written.push(admin_controller_path);
 
     Ok(written)
 }

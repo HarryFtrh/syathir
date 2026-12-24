@@ -242,6 +242,11 @@ impl ReplicatedDb {
             Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
         >,
     {
+        if self.primary.backend() != crate::db::Backend::Postgres {
+            return Err(syathir_core::SyathirError::Config(
+                "Db::with_scope_transaction requires PostgreSQL RLS; use ScopedDb::transaction for cross-backend tenant isolation".into(),
+            ));
+        }
         self.mark_written();
         self.primary.with_isolation_transaction(isolation, f).await
     }
@@ -296,6 +301,11 @@ impl ReplicatedDb {
             Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
         >,
     {
+        if self.primary.backend() != crate::db::Backend::Postgres {
+            return Err(syathir_core::SyathirError::Config(
+                "Db::with_scope_transaction requires PostgreSQL RLS; use ScopedDb::transaction for cross-backend tenant isolation".into(),
+            ));
+        }
         self.mark_written();
         self.primary.with_scope_transaction(scopes, f).await
     }

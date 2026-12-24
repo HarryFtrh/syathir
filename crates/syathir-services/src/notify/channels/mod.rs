@@ -42,9 +42,25 @@ impl MemoryDatabase {
             .collect()
     }
 
+    /// Admin/internal helper that marks a notification read by ID without checking ownership.
+    /// For user-facing endpoints, prefer [`Self::mark_as_read_for_user`] to prevent IDOR.
     pub async fn mark_as_read(&self, id: &str) -> bool {
         let mut rows = self.rows.write().await;
         if let Some(row) = rows.iter_mut().find(|r| r.id == id) {
+            row.read = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Marks a notification as read only if it belongs to `notifiable_id` (IDOR-safe).
+    pub async fn mark_as_read_for_user(&self, id: &str, notifiable_id: &str) -> bool {
+        let mut rows = self.rows.write().await;
+        if let Some(row) = rows
+            .iter_mut()
+            .find(|r| r.id == id && r.notifiable_id == notifiable_id)
+        {
             row.read = true;
             true
         } else {
@@ -267,6 +283,8 @@ impl SqlDatabaseChannel {
         Ok(count as u64)
     }
 
+    /// Admin/internal helper that marks a notification read by ID without checking ownership.
+    /// For user-facing endpoints, prefer [`Self::mark_as_read_for_user`] to prevent IDOR.
     pub async fn mark_as_read(&self, id: &str) -> Result<()> {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
@@ -288,6 +306,35 @@ impl SqlDatabaseChannel {
             SyathirError::Database(format!("Failed to mark notification as read: {e}"))
         })?;
         Ok(())
+    }
+
+    /// Marks a notification as read only if it belongs to `notifiable_id` (IDOR-safe).
+    /// Returns `Ok(true)` if a matching notification was updated, `Ok(false)` otherwise.
+    pub async fn mark_as_read_for_user(&self, id: &str, notifiable_id: &str) -> Result<bool> {
+        use syathir_orm::{ConnectionTrait, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
+        let backend = self.db.get_database_backend();
+        let read_col = if backend == syathir_orm::DatabaseBackend::MySql {
+            "`read`"
+        } else {
+            "read"
+        };
+        let sql = match backend {
+            syathir_orm::DatabaseBackend::Postgres => {
+                format!("UPDATE {table} SET {read_col} = 1 WHERE id = $1 AND notifiable_id = $2")
+            }
+            _ => format!("UPDATE {table} SET {read_col} = 1 WHERE id = ? AND notifiable_id = ?"),
+        };
+
+        let stmt = Statement::from_sql_and_values(
+            backend,
+            sql,
+            [id.to_string().into(), notifiable_id.to_string().into()],
+        );
+        let res = self.db.execute(stmt).await.map_err(|e| {
+            SyathirError::Database(format!("Failed to mark notification as read: {e}"))
+        })?;
+        Ok(res.rows_affected() > 0)
     }
 
     pub async fn mark_all_as_read(&self, notifiable_id: &str) -> Result<()> {

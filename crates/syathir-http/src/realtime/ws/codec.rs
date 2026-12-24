@@ -309,7 +309,11 @@ pub struct MessageAssembler {
     initial_opcode: Option<u8>,
     buffer: Vec<u8>,
     max_frame_bytes: usize,
+    fragment_count: usize,
+    max_fragments: usize,
 }
+
+const DEFAULT_MAX_WS_FRAGMENTS: usize = 128;
 
 impl Default for MessageAssembler {
     fn default() -> Self {
@@ -317,6 +321,8 @@ impl Default for MessageAssembler {
             initial_opcode: None,
             buffer: Vec::new(),
             max_frame_bytes: max_ws_frame_bytes(),
+            fragment_count: 0,
+            max_fragments: DEFAULT_MAX_WS_FRAGMENTS,
         }
     }
 }
@@ -331,6 +337,8 @@ impl MessageAssembler {
             initial_opcode: None,
             buffer: Vec::new(),
             max_frame_bytes: max_frame_bytes.max(1024),
+            fragment_count: 0,
+            max_fragments: DEFAULT_MAX_WS_FRAGMENTS,
         }
     }
 
@@ -362,6 +370,7 @@ impl MessageAssembler {
                 } else {
                     self.initial_opcode = Some(opcode);
                     self.buffer = payload;
+                    self.fragment_count = 1;
                     Ok(None)
                 }
             }
@@ -369,17 +378,27 @@ impl MessageAssembler {
                 let initial_op = self.initial_opcode.ok_or(WsError::Protocol(
                     "Unexpected continuation frame without initial fragment",
                 ))?;
+                self.fragment_count = self.fragment_count.saturating_add(1);
+                if self.fragment_count > self.max_fragments {
+                    self.buffer.clear();
+                    self.buffer.shrink_to_fit();
+                    self.initial_opcode = None;
+                    self.fragment_count = 0;
+                    return Err(WsError::Protocol("Too many WebSocket message fragments"));
+                }
                 let new_len = self.buffer.len().saturating_add(payload.len());
                 if new_len > self.max_frame_bytes {
                     self.buffer.clear();
                     self.buffer.shrink_to_fit();
                     self.initial_opcode = None;
+                    self.fragment_count = 0;
                     return Err(WsError::PayloadTooLarge(new_len));
                 }
                 self.buffer.extend_from_slice(&payload);
                 if fin {
                     let full = std::mem::take(&mut self.buffer);
                     self.initial_opcode = None;
+                    self.fragment_count = 0;
                     if initial_op == 0x1 {
                         Ok(Some(Message::Text(String::from_utf8(full)?)))
                     } else {

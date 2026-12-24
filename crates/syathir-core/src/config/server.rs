@@ -39,7 +39,7 @@ impl ServerConfig {
     }
 
     pub fn is_debug(&self) -> bool {
-        self.debug && !self.env.is_production()
+        self.debug && !self.env.is_production_like()
     }
 
     pub(super) fn from_source(src: &EnvSource<'_>, strict: bool) -> Result<Self> {
@@ -56,7 +56,7 @@ impl ServerConfig {
         Ok(Self {
             name: src.or("APP_NAME", DEFAULT_APP_NAME),
             env,
-            debug: if env.is_production() {
+            debug: if env.is_production_like() {
                 false
             } else {
                 src.bool("APP_DEBUG", true)

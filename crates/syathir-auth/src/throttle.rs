@@ -139,7 +139,11 @@ impl ThrottleStore for MemoryThrottleStore {
         entry.attempts.push(now);
 
         if entry.attempts.len() as u32 >= config.max_attempts {
-            entry.locked_until = Some(now + config.lockout);
+            let locked_until = now
+                .checked_add(config.lockout)
+                .or_else(|| now.checked_add(Duration::from_secs(86_400 * 365)))
+                .unwrap_or(now);
+            entry.locked_until = Some(locked_until);
             entry.attempts.clear();
             true
         } else {

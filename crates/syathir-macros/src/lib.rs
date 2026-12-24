@@ -334,7 +334,10 @@ fn expand_api_resource(input: &DeriveInput) -> syn::Result<TokenStream2> {
             });
             continue;
         }
-        let key_name = cfg.rename.unwrap_or_else(|| ident.to_string());
+        let key_name = cfg.rename.unwrap_or_else(|| {
+            let raw = ident.to_string();
+            raw.strip_prefix("r#").unwrap_or(&raw).to_string()
+        });
         if cfg.skip_if_none {
             field_builders.push(quote! {
                 obj = obj.when_some(#key_name, model.#ident.as_ref());

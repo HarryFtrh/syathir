@@ -185,9 +185,11 @@ impl AppBootExt for App {
                 options.skip_auto_migrate_for_cli_subcommand;
             let mut app = App::with_app_config(config.clone()).with_health_checks();
 
+            let is_prod =
+                config.server.env.is_production_like() || syathir_core::is_production_like();
+
             #[allow(unused_variables)]
-            let auto_ensure_tables =
-                syathir_core::env_bool("DB_AUTO_ENSURE_TABLES", !syathir_core::is_production());
+            let auto_ensure_tables = syathir_core::env_bool("DB_AUTO_ENSURE_TABLES", !is_prod);
 
             #[cfg(feature = "storage")]
             {
@@ -607,7 +609,7 @@ impl AppBootExt for App {
                     use axum::response::IntoResponse;
                     let engine_clone = engine;
                     let app_name = config.server.name.clone();
-                    let config_is_prod = config.server.env.is_production();
+                    let config_is_prod = config.server.env.is_production_like();
 
                     app = app.route(
                         "/",
@@ -643,7 +645,7 @@ impl AppBootExt for App {
                                         }),
                                     )
                                     .unwrap_or_else(|e| {
-                                        if config_is_prod || syathir_core::is_production() {
+                                        if config_is_prod || syathir_core::is_production_like() {
                                             tracing::error!(error = %e, "Failed to render welcome template");
                                             "<h1>Internal Server Error</h1>".to_string()
                                         } else {
@@ -740,7 +742,6 @@ impl AppBootExt for App {
 
             #[cfg(feature = "auth")]
             {
-                let is_prod = config.server.env.is_production() || syathir_core::is_production();
                 let auth_driver = std::env::var("AUTH_DRIVER")
                     .ok()
                     .map(|s| s.trim().to_ascii_lowercase())
@@ -872,8 +873,9 @@ impl AppBootExt for App {
                             if let Some(rs) = from_redis {
                                 rs
                             } else {
-                                match syathir_auth::RefreshTokenStore::database(
+                                match syathir_auth::RefreshTokenStore::database_with_options(
                                     std::sync::Arc::new(db.conn.clone()),
+                                    auto_ensure_tables,
                                 )
                                 .await
                                 {
@@ -915,9 +917,10 @@ impl AppBootExt for App {
                             if let Some(os) = from_redis {
                                 os
                             } else {
-                                match syathir_auth::OAuthStateStore::database(std::sync::Arc::new(
-                                    db.conn.clone(),
-                                ))
+                                match syathir_auth::OAuthStateStore::database_with_options(
+                                    std::sync::Arc::new(db.conn.clone()),
+                                    auto_ensure_tables,
+                                )
                                 .await
                                 {
                                     Ok(os) => os,
@@ -933,9 +936,60 @@ impl AppBootExt for App {
                                 }
                             }
                         };
+                        let purpose_token_store: std::sync::Arc<
+                            dyn syathir_auth::PurposeTokenStore,
+                        > = {
+                            #[cfg(feature = "redis-auth")]
+                            let from_redis: Option<
+                                std::sync::Arc<dyn syathir_auth::PurposeTokenStore>,
+                            > = if let Some(rurl) = redis_url_opt.as_deref() {
+                                match syathir_auth::RedisPurposeTokenStore::from_url(rurl) {
+                                    Ok(ps) => Some(std::sync::Arc::new(ps)),
+                                    Err(err) if is_prod => {
+                                        return Err(syathir_core::SyathirError::Config(format!(
+                                            "Failed to initialize RedisPurposeTokenStore in production: {err}"
+                                        )));
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(error = %err, "RedisPurposeTokenStore failed; falling back to database store (dev only)");
+                                        None
+                                    }
+                                }
+                            } else {
+                                None
+                            };
+                            #[cfg(not(feature = "redis-auth"))]
+                            let from_redis: Option<
+                                std::sync::Arc<dyn syathir_auth::PurposeTokenStore>,
+                            > = None;
+                            if let Some(ps) = from_redis {
+                                ps
+                            } else {
+                                let db_ps = syathir_auth::DatabasePurposeTokenStore::from_db(db);
+                                if auto_ensure_tables {
+                                    match db_ps.ensure_table().await {
+                                        Ok(()) => std::sync::Arc::new(db_ps),
+                                        Err(err) if is_prod => {
+                                            return Err(syathir_core::SyathirError::Config(format!(
+                                                "Failed to initialize DatabasePurposeTokenStore in production: {err}"
+                                            )));
+                                        }
+                                        Err(err) => {
+                                            tracing::warn!(error = %err, "DatabasePurposeTokenStore failed; falling back to in-memory store (dev only)");
+                                            std::sync::Arc::new(
+                                                syathir_auth::MemoryPurposeTokenStore::new(),
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    std::sync::Arc::new(db_ps)
+                                }
+                            }
+                        };
                         app = app
                             .with_extension(refresh_store)
-                            .with_extension(oauth_state_store);
+                            .with_extension(oauth_state_store)
+                            .with_extension(purpose_token_store);
                         app = if _mount_auth_routes {
                             app.with_auth(auth)
                         } else {
@@ -1099,7 +1153,6 @@ impl AppBootExt for App {
                 registry.install_sql_metrics_observer();
                 app = app.with_telemetry(registry);
 
-                let is_prod = config.server.env.is_production() || syathir_core::is_production();
                 if !is_prod || syathir_core::env_bool("INSPECTOR_ENABLED", false) {
                     let inspector =
                         std::sync::Arc::new(syathir_http::telemetry::Inspector::default());
@@ -1303,7 +1356,6 @@ impl AppBootExt for App {
                 app = app.with_search(search);
             }
 
-            let is_prod = config.server.env.is_production() || syathir_core::is_production();
             if syathir_core::env_bool("OPENAPI_ENABLED", !is_prod) {
                 let docs_path = syathir_core::env_or("OPENAPI_DOCS_PATH", "/docs");
                 let spec_path = syathir_core::env_or("OPENAPI_SPEC_PATH", "/openapi.json");

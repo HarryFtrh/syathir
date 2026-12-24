@@ -810,9 +810,20 @@ impl Driver for S3Driver {
                     "S3 list unexpected status {status}"
                 )));
             }
-            let body = resp.text().await.map_err(|e| {
+            const S3_LIST_MAX_PAGE_BYTES: usize = 16 * 1024 * 1024;
+            let mut raw = Vec::new();
+            let mut resp = resp;
+            while let Some(chunk) = resp.chunk().await.map_err(|e| {
                 SyathirError::Internal(format!("S3 list read error: {}", e.without_url()))
-            })?;
+            })? {
+                if raw.len().saturating_add(chunk.len()) > S3_LIST_MAX_PAGE_BYTES {
+                    return Err(SyathirError::Internal(format!(
+                        "S3 list response page exceeded {S3_LIST_MAX_PAGE_BYTES} bytes"
+                    )));
+                }
+                raw.extend_from_slice(&chunk);
+            }
+            let body = String::from_utf8_lossy(&raw).into_owned();
             let (page_keys, next_token) = parse_list_objects_v2_xml(&body);
             if keys.len().saturating_add(page_keys.len()) > max_keys {
                 return Err(SyathirError::Internal(format!(

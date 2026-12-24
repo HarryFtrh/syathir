@@ -188,7 +188,7 @@ impl RedisScheduleLockDriver {
     }
 
     async fn acquire_with_owner(&self, key: &str, owner: &str, ttl: Duration) -> Result<bool> {
-        let mut conn = self.conn.get().await.map_err(|e| {
+        let (mut conn, epoch) = self.conn.get_with_epoch().await.map_err(|e| {
             SyathirError::Internal(format!("Redis schedule lock connection error: {e}"))
         })?;
 
@@ -206,7 +206,7 @@ impl RedisScheduleLockDriver {
         {
             Ok(v) => v,
             Err(e) => {
-                self.conn.invalidate().await;
+                self.conn.invalidate_if_epoch(epoch).await;
                 return Err(SyathirError::Internal(format!(
                     "Redis schedule lock acquire error: {e}"
                 )));
@@ -217,7 +217,7 @@ impl RedisScheduleLockDriver {
     }
 
     async fn extend_with_owner(&self, key: &str, owner: &str, ttl: Duration) -> Result<bool> {
-        let mut conn = self.conn.get().await.map_err(|e| {
+        let (mut conn, epoch) = self.conn.get_with_epoch().await.map_err(|e| {
             SyathirError::Internal(format!("Redis schedule lock connection error: {e}"))
         })?;
 
@@ -241,7 +241,7 @@ impl RedisScheduleLockDriver {
         {
             Ok(v) => v,
             Err(e) => {
-                self.conn.invalidate().await;
+                self.conn.invalidate_if_epoch(epoch).await;
                 return Err(SyathirError::Internal(format!(
                     "Redis schedule lock extend error: {e}"
                 )));
@@ -252,7 +252,7 @@ impl RedisScheduleLockDriver {
     }
 
     async fn release_with_owner(&self, key: &str, owner: &str) -> Result<()> {
-        let mut conn = self.conn.get().await.map_err(|e| {
+        let (mut conn, epoch) = self.conn.get_with_epoch().await.map_err(|e| {
             SyathirError::Internal(format!("Redis schedule lock connection error: {e}"))
         })?;
 
@@ -273,7 +273,7 @@ impl RedisScheduleLockDriver {
             .invoke_async::<i64>(&mut conn)
             .await
         {
-            self.conn.invalidate().await;
+            self.conn.invalidate_if_epoch(epoch).await;
             return Err(SyathirError::Internal(format!(
                 "Redis schedule lock release error: {e}"
             )));

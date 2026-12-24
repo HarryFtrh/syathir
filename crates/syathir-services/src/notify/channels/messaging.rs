@@ -14,9 +14,13 @@ pub struct TelegramChannel {
 impl TelegramChannel {
     pub fn new(bot_token: impl Into<String>) -> Result<Self> {
         let token = bot_token.into();
-        if token.trim().is_empty() {
+        if token.trim().is_empty()
+            || !token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-'))
+        {
             return Err(SyathirError::Config(
-                "TelegramChannel bot_token cannot be empty".into(),
+                "TelegramChannel bot_token must be non-empty ASCII [A-Za-z0-9:_-]".into(),
             ));
         }
         let client = HttpWebhookChannel::build_client(std::time::Duration::from_secs(10), false)
@@ -73,7 +77,7 @@ impl TelegramChannel {
     pub async fn send_message(&self, chat_id: &str, text: &str) -> Result<()> {
         let url = format!("{}/bot{}/sendMessage", self.api_base, self.bot_token);
         syathir_core::proxy::parse_and_validate_outbound_host(&url)?;
-        let resp = self
+        let mut resp = self
             .client
             .post(&url)
             .json(&self.build_payload(chat_id, text))
@@ -84,7 +88,7 @@ impl TelegramChannel {
             })?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_body = resp.text().await.unwrap_or_default();
+            let err_body = read_bounded_error_body(&mut resp).await;
             return Err(SyathirError::Internal(format!(
                 "Telegram API returned HTTP {status}: {err_body}"
             )));
@@ -130,9 +134,14 @@ impl WhatsAppChannel {
     ) -> Result<Self> {
         let pid = phone_number_id.into();
         let tok = access_token.into();
-        if pid.trim().is_empty() || tok.trim().is_empty() {
+        if pid.trim().is_empty()
+            || tok.trim().is_empty()
+            || !pid
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
             return Err(SyathirError::Config(
-                "WhatsAppChannel requires non-empty phone_number_id and access_token".into(),
+                "WhatsAppChannel requires valid ASCII [A-Za-z0-9_-] phone_number_id and non-empty access_token".into(),
             ));
         }
         let client = HttpWebhookChannel::build_client(std::time::Duration::from_secs(15), false)
@@ -214,7 +223,7 @@ impl WhatsAppChannel {
     async fn post_payload(&self, payload: Value) -> Result<()> {
         let url = format!("{}/{}/messages", self.api_base, self.phone_number_id);
         syathir_core::proxy::parse_and_validate_outbound_host(&url)?;
-        let resp = self
+        let mut resp = self
             .client
             .post(&url)
             .bearer_auth(&self.access_token)
@@ -226,7 +235,7 @@ impl WhatsAppChannel {
             })?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_body = resp.text().await.unwrap_or_default();
+            let err_body = read_bounded_error_body(&mut resp).await;
             return Err(SyathirError::Internal(format!(
                 "WhatsApp API returned HTTP {status}: {err_body}"
             )));
@@ -404,15 +413,31 @@ impl SlackChannel {
             .map_err(|e| {
                 SyathirError::Internal(format!("Slack webhook request failed: {}", e.without_url()))
             })?;
+        let mut resp = resp;
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_body = resp.text().await.unwrap_or_default();
+            let err_body = read_bounded_error_body(&mut resp).await;
             return Err(SyathirError::Internal(format!(
                 "Slack webhook returned HTTP {status}: {err_body}"
             )));
         }
         Ok(())
     }
+}
+
+#[cfg(feature = "http-client")]
+async fn read_bounded_error_body(resp: &mut reqwest::Response) -> String {
+    const MAX_ERR_BYTES: usize = 16 * 1024;
+    let mut buf = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        let remaining = MAX_ERR_BYTES.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        buf.extend_from_slice(&chunk[..take]);
+    }
+    String::from_utf8_lossy(&buf).into_owned()
 }
 
 #[cfg(feature = "http-client")]

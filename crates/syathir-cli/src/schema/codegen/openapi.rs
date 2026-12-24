@@ -2,7 +2,7 @@ use serde_json::{json, Map, Value};
 
 use super::super::ir::{Field, Model, ResolvedType, Schema};
 use super::sql::to_snake_plural;
-use super::{is_editable_field, is_sensitive_secret_field};
+use super::{is_editable_field_for_model, is_sensitive_secret_field};
 
 pub fn generate_openapi_spec(schema: &Schema, title: &str, version: &str) -> Value {
     let prefix = std::env::var("OPENAPI_API_PREFIX")
@@ -48,14 +48,12 @@ pub fn generate_openapi_spec_with_prefix(
         json!({
             "type": "object",
             "properties": {
-                "current_page": { "type": "integer" },
+                "page": { "type": "integer" },
                 "per_page": { "type": "integer" },
                 "total": { "type": "integer" },
-                "last_page": { "type": "integer" },
-                "from": { "type": ["integer", "null"] },
-                "to": { "type": ["integer", "null"] }
+                "last_page": { "type": "integer" }
             },
-            "required": ["current_page", "per_page", "total", "last_page"]
+            "required": ["page", "per_page", "total", "last_page"]
         }),
     );
 
@@ -79,6 +77,7 @@ pub fn generate_openapi_spec_with_prefix(
                 "get": {
                     "tags": [model_name],
                     "summary": format!("List all {plural}"),
+                    "security": [{ "bearerAuth": [] }],
                     "parameters": [
                         {
                             "name": "page",
@@ -112,16 +111,22 @@ pub fn generate_openapi_spec_with_prefix(
                                         "properties": {
                                             "success": { "type": "boolean" },
                                             "data": {
-                                                "type": "array",
-                                                "items": {
-                                                    "$ref": format!("#/components/schemas/{model_name}")
-                                                }
-                                            },
-                                            "meta": {
-                                                "$ref": "#/components/schemas/PaginationMeta"
+                                                "type": "object",
+                                                "properties": {
+                                                    "data": {
+                                                        "type": "array",
+                                                        "items": {
+                                                            "$ref": format!("#/components/schemas/{model_name}")
+                                                        }
+                                                    },
+                                                    "meta": {
+                                                        "$ref": "#/components/schemas/PaginationMeta"
+                                                    }
+                                                },
+                                                "required": ["data", "meta"]
                                             }
                                         },
-                                        "required": ["success", "data", "meta"]
+                                        "required": ["success", "data"]
                                     }
                                 }
                             }
@@ -131,6 +136,7 @@ pub fn generate_openapi_spec_with_prefix(
                 "post": {
                     "tags": [model_name],
                     "summary": format!("Create a new {model_name}"),
+                    "security": [{ "bearerAuth": [] }],
                     "requestBody": {
                         "required": true,
                         "content": {
@@ -193,6 +199,7 @@ pub fn generate_openapi_spec_with_prefix(
                 "get": {
                     "tags": [model_name],
                     "summary": format!("Get {model_name} by ID"),
+                    "security": [{ "bearerAuth": [] }],
                     "responses": {
                         "200": {
                             "description": "Record found",
@@ -212,6 +219,7 @@ pub fn generate_openapi_spec_with_prefix(
                 "put": {
                     "tags": [model_name],
                     "summary": format!("Replace/Update {model_name} by ID"),
+                    "security": [{ "bearerAuth": [] }],
                     "requestBody": {
                         "required": true,
                         "content": {
@@ -251,6 +259,7 @@ pub fn generate_openapi_spec_with_prefix(
                 "patch": {
                     "tags": [model_name],
                     "summary": format!("Update {model_name} by ID"),
+                    "security": [{ "bearerAuth": [] }],
                     "requestBody": {
                         "required": true,
                         "content": {
@@ -290,6 +299,7 @@ pub fn generate_openapi_spec_with_prefix(
                 "delete": {
                     "tags": [model_name],
                     "summary": format!("Delete {model_name} by ID"),
+                    "security": [{ "bearerAuth": [] }],
                     "responses": {
                         "204": {
                             "description": format!("{model_name} deleted successfully")
@@ -331,6 +341,12 @@ pub fn generate_openapi_spec_with_prefix(
         },
         "paths": paths_map,
         "components": {
+            "securitySchemes": {
+                "bearerAuth": {
+                    "type": "http",
+                    "scheme": "bearer"
+                }
+            },
             "schemas": schemas_map
         }
     })
@@ -438,7 +454,7 @@ fn build_create_request_schema(model: &Model) -> Value {
     let mut required = Vec::new();
 
     for f in &model.fields {
-        if !is_editable_field(f) {
+        if !is_editable_field_for_model(model, f) {
             continue;
         }
         props.insert(f.name.clone(), field_to_json_schema(f));
@@ -459,7 +475,7 @@ fn build_update_request_schema(model: &Model) -> Value {
     let mut props = Map::new();
 
     for f in &model.fields {
-        if !is_editable_field(f) {
+        if !is_editable_field_for_model(model, f) {
             continue;
         }
         props.insert(f.name.clone(), field_to_json_schema(f));

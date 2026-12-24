@@ -14,7 +14,7 @@ const form = useForm({
 
 const submit = () => {
   if (props.isEdit && props.item?.{{ PkName }}) {
-    form.put(`/{{ Plural }}/${props.item.{{ PkName }}}`);
+    form.put(`/{{ Plural }}/${encodeURIComponent(String(props.item.{{ PkName }}))}`);
   } else {
     form.post('/{{ Plural }}');
   }

@@ -9,6 +9,35 @@ use async_trait::async_trait;
 use syathir_core::Result;
 use tokio::sync::RwLock;
 
+/// Open an attachment file refusing to follow a final-component symlink
+/// (`O_NOFOLLOW` on Unix) to close the `symlink_metadata` -> `open` TOCTOU window.
+fn open_attachment_nofollow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+        const O_NOFOLLOW: i32 = 0o100000;
+        #[cfg(all(
+            target_os = "linux",
+            not(any(target_arch = "aarch64", target_arch = "arm"))
+        ))]
+        const O_NOFOLLOW: i32 = 0o400000;
+        #[cfg(not(target_os = "linux"))]
+        const O_NOFOLLOW: i32 = 0x0100;
+        opts.custom_flags(O_NOFOLLOW);
+    }
+    let file = opts.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Attachment path is not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Attachment {
     pub filename: String,
@@ -200,13 +229,109 @@ impl Message {
     }
 
     pub fn attach_file(mut self, path: impl AsRef<std::path::Path>) -> std::io::Result<Self> {
+        let max_bytes: u64 = syathir_core::env_parse("MAIL_MAX_ATTACHMENT_BYTES", 10 * 1024 * 1024)
+            .unwrap_or(10 * 1024 * 1024);
         let p = path.as_ref();
+        let meta = std::fs::symlink_metadata(p)?;
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Refusing to attach symlink file",
+            ));
+        }
+        if meta.len() > max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "Attachment '{}' exceeds maximum size of {} bytes",
+                    p.display(),
+                    max_bytes
+                ),
+            ));
+        }
         let filename = p
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("attachment")
             .to_string();
-        let data = std::fs::read(p)?;
+        use std::io::Read;
+        let file = open_attachment_nofollow(p)?;
+        let mut data = Vec::new();
+        file.take(max_bytes.saturating_add(1))
+            .read_to_end(&mut data)?;
+        if data.len() as u64 > max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "Attachment '{}' exceeds maximum size of {} bytes",
+                    p.display(),
+                    max_bytes
+                ),
+            ));
+        }
+        let content_type = guess_mime_type(&filename);
+        self.attachments
+            .push(Attachment::new(filename, content_type, data));
+        Ok(self)
+    }
+
+    /// Attach a file strictly contained within `base_dir`, enforcing canonical containment,
+    /// symlink rejection, and an explicit `max_bytes` ceiling.
+    pub fn attach_file_in(
+        mut self,
+        base_dir: impl AsRef<std::path::Path>,
+        rel_path: impl AsRef<std::path::Path>,
+        max_bytes: u64,
+    ) -> std::io::Result<Self> {
+        let rel = rel_path.as_ref();
+        if rel.is_absolute()
+            || rel
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Attachment path must be relative without '..'",
+            ));
+        }
+        let canonical_base = std::fs::canonicalize(base_dir.as_ref())?;
+        let candidate = canonical_base.join(rel);
+        let meta = std::fs::symlink_metadata(&candidate)?;
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Refusing to attach symlink file",
+            ));
+        }
+        let canonical_file = std::fs::canonicalize(&candidate)?;
+        if !canonical_file.starts_with(&canonical_base) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Attachment path escapes base directory",
+            ));
+        }
+        if meta.len() > max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Attachment exceeds maximum size of {} bytes", max_bytes),
+            ));
+        }
+        use std::io::Read;
+        let file = open_attachment_nofollow(&canonical_file)?;
+        let mut data = Vec::new();
+        file.take(max_bytes.saturating_add(1))
+            .read_to_end(&mut data)?;
+        if data.len() as u64 > max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Attachment exceeds maximum size of {} bytes", max_bytes),
+            ));
+        }
+        let filename = canonical_file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("attachment")
+            .to_string();
         let content_type = guess_mime_type(&filename);
         self.attachments
             .push(Attachment::new(filename, content_type, data));

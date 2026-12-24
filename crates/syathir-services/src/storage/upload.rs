@@ -145,6 +145,9 @@ impl UploadedFile {
                 ext.as_str(),
                 "html"
                     | "htm"
+                    | "shtml"
+                    | "mhtml"
+                    | "mht"
                     | "xhtml"
                     | "svg"
                     | "svgz"
@@ -153,12 +156,33 @@ impl UploadedFile {
                     | "cjs"
                     | "php"
                     | "phtml"
+                    | "phar"
+                    | "pht"
                     | "asp"
                     | "aspx"
                     | "jsp"
+                    | "jspx"
+                    | "cgi"
                     | "xml"
                     | "xsl"
+                    | "xslt"
                     | "swf"
+                    | "wasm"
+                    | "exe"
+                    | "sh"
+                    | "bat"
+                    | "cmd"
+                    | "ps1"
+                    | "msi"
+                    | "dll"
+                    | "com"
+                    | "vbs"
+                    | "hta"
+                    | "jar"
+                    | "scr"
+                    | "py"
+                    | "rb"
+                    | "pl"
             );
             if safe_chars && !active_web_ext {
                 return format!("{id}.{ext}");
@@ -204,14 +228,46 @@ impl UploadedFile {
     }
 
     pub fn validate_mime_types(&self, allowed: &[&str]) -> Result<()> {
-        let mime = self
+        let raw_mime = self
             .content_type
             .as_deref()
             .unwrap_or("application/octet-stream");
-        if !allowed.iter().any(|&a| a.eq_ignore_ascii_case(mime)) {
+        let claimed_mime = normalize_mime(raw_mime);
+        let allowed_norm: Vec<String> = allowed.iter().map(|a| normalize_mime(a)).collect();
+        if !allowed_norm.iter().any(|a| a == &claimed_mime) {
             return Err(SyathirError::Validation(format!(
                 "MIME type '{}' is not allowed. Permitted: {:?}",
-                mime, allowed
+                raw_mime, allowed
+            )));
+        }
+        // Inspect leading magic bytes to defeat Content-Type spoofing (e.g., HTML/SVG uploaded as image/png).
+        let sample: Vec<u8> = match &self.storage {
+            FileStorage::Memory(b) => b.iter().copied().take(512).collect(),
+            FileStorage::Spooled(path) => {
+                use std::io::Read;
+                let mut f = std::fs::File::open(path)?;
+                let mut buf = vec![0u8; 512];
+                let n = f.read(&mut buf)?;
+                buf.truncate(n);
+                buf
+            }
+        };
+        if let Some(detected) = sniff_magic_mime(&sample) {
+            let matches_directly = allowed_norm.iter().any(|a| a == detected);
+            let matches_zip_container =
+                detected == "application/zip" && is_zip_container_mime(&claimed_mime);
+            if !matches_directly && !matches_zip_container {
+                return Err(SyathirError::Validation(format!(
+                    "Detected file content type '{}' does not match allowed MIME types: {:?}",
+                    detected, allowed
+                )));
+            }
+        } else if !allowed_norm.is_empty()
+            && allowed_norm.iter().all(|a| is_magic_verifiable_mime(a))
+        {
+            return Err(SyathirError::Validation(format!(
+                "File content magic bytes did not match any allowed binary MIME type: {:?}",
+                allowed
             )));
         }
         Ok(())
@@ -256,13 +312,40 @@ impl UploadedFile {
         if let Some(parent) = dest.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
+        if let Ok(meta) = tokio::fs::symlink_metadata(dest).await {
+            if meta.file_type().is_symlink() {
+                return Err(SyathirError::Validation(
+                    "Refusing to write upload through a symlink destination".to_string(),
+                ));
+            }
+        }
 
+        let mut std_opts = std::fs::OpenOptions::new();
+        std_opts.write(true).create(true).truncate(true);
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std_opts.custom_flags(crate::storage::O_NOFOLLOW);
+        }
+        let mut out = tokio::fs::OpenOptions::from(std_opts).open(dest).await?;
         match &self.storage {
             FileStorage::Memory(b) => {
-                tokio::fs::write(dest, b).await?;
+                use tokio::io::AsyncWriteExt;
+                out.write_all(b).await?;
+                out.flush().await?;
             }
             FileStorage::Spooled(src_path) => {
-                tokio::fs::copy(src_path, dest).await?;
+                let mut src = tokio::fs::File::open(src_path).await?;
+                tokio::io::copy(&mut src, &mut out).await?;
+                use tokio::io::AsyncWriteExt;
+                out.flush().await?;
             }
         }
         Ok(())
@@ -340,5 +423,165 @@ impl UploadedFile {
         }
 
         Ok(target_path)
+    }
+}
+
+fn normalize_mime(raw: &str) -> String {
+    let base = raw
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if base == "image/jpg" {
+        "image/jpeg".to_string()
+    } else {
+        base
+    }
+}
+
+fn is_zip_container_mime(norm_mime: &str) -> bool {
+    matches!(
+        norm_mime,
+        "application/zip" | "application/x-zip-compressed" | "application/epub+zip"
+    ) || norm_mime.starts_with("application/vnd.openxmlformats-officedocument.")
+        || norm_mime.starts_with("application/vnd.oasis.opendocument.")
+}
+
+fn sniff_magic_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.starts_with(b"%PDF-") {
+        return Some("application/pdf");
+    }
+    if bytes.starts_with(&[0x50, 0x4B, 0x03, 0x04]) {
+        return Some("application/zip");
+    }
+    // Validate BMP file header + DIB header size (BITMAPCOREHEADER=12, BITMAPINFOHEADER=40,
+    // BITMAPV2INFOHEADER=52, BITMAPV3INFOHEADER=56, BITMAPV4HEADER=108, BITMAPV5HEADER=124)
+    // so ASCII text/CSV files beginning with "BM" are not misclassified as BMP images.
+    if bytes.len() >= 18 && bytes.starts_with(b"BM") {
+        let dib_size = u32::from_le_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]);
+        if matches!(dib_size, 12 | 40 | 52 | 56 | 108 | 124) {
+            return Some("image/bmp");
+        }
+    }
+    // Strip optional UTF-8 BOM before checking markup signatures.
+    let without_bom = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let trimmed = without_bom
+        .iter()
+        .copied()
+        .skip_while(|b| b.is_ascii_whitespace())
+        .take(512)
+        .collect::<Vec<u8>>();
+    // Only apply HTML/SVG sniffing to markup-like payloads starting with '<' so valid
+    // JSON (`{`/`[`), CSV, or plain text containing literal `<script` text is not rejected.
+    if trimmed.first() == Some(&b'<') {
+        let lower = String::from_utf8_lossy(&trimmed).to_ascii_lowercase();
+        if lower.starts_with("<svg") || (lower.starts_with("<?xml") && lower.contains("<svg")) {
+            return Some("image/svg+xml");
+        }
+        if lower.starts_with("<!doctype html")
+            || lower.starts_with("<html")
+            || lower.starts_with("<script")
+            || lower.starts_with("<iframe")
+            || lower.contains("<script")
+            || lower.contains("<html")
+            || lower.contains("<!doctype html")
+            || lower.contains("<iframe")
+            || lower.contains("onerror=")
+            || lower.contains("onload=")
+        {
+            return Some("text/html");
+        }
+    }
+    None
+}
+
+fn is_magic_verifiable_mime(mime: &str) -> bool {
+    let norm = normalize_mime(mime);
+    matches!(
+        norm.as_str(),
+        "image/png"
+            | "image/jpeg"
+            | "image/gif"
+            | "image/webp"
+            | "image/bmp"
+            | "application/pdf"
+            | "application/zip"
+    ) || is_zip_container_mime(&norm)
+}
+
+#[cfg(test)]
+mod mime_regression_tests {
+    use super::*;
+
+    fn mem_upload(filename: &str, content_type: &str, data: &[u8]) -> UploadedFile {
+        UploadedFile::new(
+            "file",
+            filename,
+            Some(content_type.to_string()),
+            data.to_vec(),
+        )
+    }
+
+    #[test]
+    fn accepts_ooxml_docx_with_zip_magic() {
+        let docx_bytes = b"PK\x03\x04\x14\x00\x00\x00\x08\x00dummy_docx_payload";
+        let file = mem_upload(
+            "report.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            docx_bytes,
+        );
+        assert!(file
+            .validate_mime_types(&[
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            ])
+            .is_ok());
+    }
+
+    #[test]
+    fn accepts_csv_starting_with_bm_and_charset_param() {
+        let csv_bytes = b"BM_CODE,NAME,DESC\nBM01,Widget,\"contains <script> literally\"\n";
+        let file = mem_upload("export.csv", "text/csv; charset=utf-8", csv_bytes);
+        assert!(file.validate_mime_types(&["text/csv"]).is_ok());
+    }
+
+    #[test]
+    fn accepts_json_containing_html_like_strings() {
+        let json_bytes = br#"{"note":"<script>alert(1)</script>","handler":"onerror=foo"}"#;
+        let file = mem_upload("data.json", "application/json; charset=utf-8", json_bytes);
+        assert!(file.validate_mime_types(&["application/json"]).is_ok());
+    }
+
+    #[test]
+    fn accepts_image_jpg_alias_for_jpeg_magic() {
+        let jpeg_bytes = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
+        let file = mem_upload("photo.jpg", "image/jpg", &jpeg_bytes);
+        assert!(file.validate_mime_types(&["image/jpg"]).is_ok());
+        assert!(file.validate_mime_types(&["image/jpeg"]).is_ok());
+    }
+
+    #[test]
+    fn still_rejects_html_and_svg_spoofed_as_png() {
+        let html = mem_upload(
+            "evil.png",
+            "image/png",
+            b"<html><script>alert(1)</script></html>",
+        );
+        assert!(html.validate_mime_types(&["image/png"]).is_err());
+
+        let svg = mem_upload("evil.png", "image/png", b"<svg onload=\"alert(1)\"></svg>");
+        assert!(svg.validate_mime_types(&["image/png"]).is_err());
     }
 }

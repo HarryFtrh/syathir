@@ -68,7 +68,7 @@ pub trait Driver: Send + Sync {
         let clean = validate_relative_path(path)?;
         let expires = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() + expires_in.as_secs())
+            .map(|d| d.as_secs().saturating_add(expires_in.as_secs()))
             .unwrap_or(0);
         let secret = resolve_storage_secret()?;
         let signature = compute_hmac_signature(clean, expires, &secret);
@@ -85,7 +85,7 @@ pub trait Driver: Send + Sync {
         let clean = validate_relative_path(path)?;
         let expires = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() + expires_in.as_secs())
+            .map(|d| d.as_secs().saturating_add(expires_in.as_secs()))
             .unwrap_or(0);
         let secret = resolve_storage_secret()?;
         let signature = compute_hmac_upload_signature(clean, expires, &secret);
@@ -238,10 +238,18 @@ fn validate_relative_path(path: &str) -> Result<&str> {
 
 #[cfg(target_os = "linux")]
 #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
-const O_NOFOLLOW: i32 = 0o100000;
+pub(crate) const O_NOFOLLOW: i32 = 0o100000;
 #[cfg(target_os = "linux")]
 #[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
-const O_NOFOLLOW: i32 = 0o400000;
+pub(crate) const O_NOFOLLOW: i32 = 0o400000;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+pub(crate) const O_NOFOLLOW: i32 = 0x0100;
 
 fn map_open_error(e: std::io::Error, path: &str) -> SyathirError {
     if e.kind() == std::io::ErrorKind::NotFound {
@@ -249,6 +257,16 @@ fn map_open_error(e: std::io::Error, path: &str) -> SyathirError {
     }
     #[cfg(target_os = "linux")]
     if e.raw_os_error() == Some(40) {
+        return SyathirError::Validation("Symlink escape detected in storage path".into());
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    if e.raw_os_error() == Some(62) {
         return SyathirError::Validation("Symlink escape detected in storage path".into());
     }
     SyathirError::Io(e)
@@ -345,7 +363,14 @@ impl LocalDisk {
     async fn open_for_read(&self, full: &Path, path: &str) -> Result<fs::File> {
         let mut std_opts = std::fs::OpenOptions::new();
         std_opts.read(true);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
         {
             use std::os::unix::fs::OpenOptionsExt;
             std_opts.custom_flags(O_NOFOLLOW);
@@ -359,7 +384,14 @@ impl LocalDisk {
     async fn open_for_write(&self, full: &Path) -> Result<fs::File> {
         let mut std_opts = std::fs::OpenOptions::new();
         std_opts.write(true).create(true).truncate(true);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
         {
             use std::os::unix::fs::OpenOptionsExt;
             std_opts.custom_flags(O_NOFOLLOW);
@@ -367,15 +399,7 @@ impl LocalDisk {
         fs::OpenOptions::from(std_opts)
             .open(full)
             .await
-            .map_err(|e| {
-                #[cfg(target_os = "linux")]
-                if e.raw_os_error() == Some(40) {
-                    return SyathirError::Validation(
-                        "Symlink escape detected in storage path".into(),
-                    );
-                }
-                SyathirError::Io(e)
-            })
+            .map_err(|e| map_open_error(e, ""))
     }
     pub(crate) async fn put_stream_with_limit(
         &self,

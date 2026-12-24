@@ -100,7 +100,7 @@ impl QueryProfiler {
         }
         let n = self.sample_counter.fetch_add(1, Ordering::Relaxed);
         let period = (1.0 / self.sample_rate).round().max(1.0) as u64;
-        n % period == 0
+        n.is_multiple_of(period)
     }
 
     pub fn record(&self, sql: &str, duration: Duration) -> bool {

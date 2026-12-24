@@ -68,7 +68,7 @@ impl SubdomainTenancyConfig {
     }
 
     pub fn extract_subdomain(&self, host: &str) -> Option<String> {
-        let host_trimmed = host.trim();
+        let host_trimmed = host.split(',').next()?.trim();
         let host_no_port = if let Some(rest) = host_trimmed.strip_prefix('[') {
             let _ = rest.split(']').next()?;
             return None;
@@ -89,7 +89,7 @@ impl SubdomainTenancyConfig {
 
         for label in prefix.split('.') {
             let label = label.trim();
-            if label.is_empty() {
+            if !is_valid_rfc1123_label(label) {
                 return None;
             }
             if self
@@ -102,12 +102,22 @@ impl SubdomainTenancyConfig {
         }
 
         let subdomain = prefix.split('.').next()?.trim();
-        if subdomain.is_empty() {
+        if !is_valid_rfc1123_label(subdomain) {
             return None;
         }
 
         Some(subdomain.to_string())
     }
+}
+
+fn is_valid_rfc1123_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 pub async fn subdomain_scope_middleware(
@@ -128,8 +138,15 @@ pub async fn subdomain_scope_middleware_for<M: ScopeMarker>(
     let host = if is_peer_trusted {
         req.headers()
             .get("x-forwarded-host")
-            .or_else(|| req.headers().get(header::HOST))
             .and_then(|h| h.to_str().ok())
+            .and_then(|raw| raw.split(',').next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                req.headers()
+                    .get(header::HOST)
+                    .and_then(|h| h.to_str().ok())
+            })
     } else {
         req.headers()
             .get(header::HOST)
@@ -193,5 +210,45 @@ mod tests {
         assert_eq!(cfg.extract_subdomain("..example.com"), None);
         assert_eq!(cfg.extract_subdomain("[::1]:8080"), None);
         assert_eq!(cfg.extract_subdomain("example.com"), None);
+    }
+
+    #[test]
+    fn test_extract_subdomain_rfc1123_and_comma_separated_forwarded_host() {
+        let cfg = SubdomainTenancyConfig::new("example.com");
+
+        // Valid RFC 1123 labels (including 63-char max and internal hyphen)
+        let max_label = "a".repeat(63);
+        assert_eq!(
+            cfg.extract_subdomain(&format!("{max_label}.example.com"))
+                .as_deref(),
+            Some(max_label.as_str())
+        );
+        assert_eq!(
+            cfg.extract_subdomain("acme-1.example.com").as_deref(),
+            Some("acme-1")
+        );
+
+        // Invalid RFC 1123 labels
+        let too_long = "a".repeat(64);
+        assert_eq!(
+            cfg.extract_subdomain(&format!("{too_long}.example.com")),
+            None
+        );
+        assert_eq!(cfg.extract_subdomain("-acme.example.com"), None);
+        assert_eq!(cfg.extract_subdomain("acme-.example.com"), None);
+        assert_eq!(cfg.extract_subdomain("acme_corp.example.com"), None);
+        assert_eq!(cfg.extract_subdomain("acme/evil.example.com"), None);
+        assert_eq!(cfg.extract_subdomain("acme space.example.com"), None);
+
+        // Comma-separated X-Forwarded-Host takes the first entry
+        assert_eq!(
+            cfg.extract_subdomain("tenant-a.example.com:443, proxy.internal:8080")
+                .as_deref(),
+            Some("tenant-a")
+        );
+        assert_eq!(
+            cfg.extract_subdomain("invalid_first.example.com, tenant-b.example.com"),
+            None
+        );
     }
 }

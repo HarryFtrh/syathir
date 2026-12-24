@@ -85,10 +85,11 @@ impl Lock {
             armed: true,
         };
         let res = callback().await;
-        guard.armed = false;
         if let Err(e) = self.release().await {
             tracing::warn!(lock = %self.name, error = %e, "Failed to release cache lock");
         }
+        // Disarm only after release completes (cancel-safe: Drop still cleans up).
+        guard.armed = false;
         res.map(Some)
     }
 
@@ -102,10 +103,10 @@ impl Lock {
             if let Some(res) = self.get_once_if_acquired().await? {
                 let mut guard = res;
                 let out = callback().await;
-                guard.disarm();
                 if let Err(e) = self.release().await {
                     tracing::warn!(lock = %self.name, error = %e, "Failed to release cache lock");
                 }
+                guard.disarm();
                 return out;
             }
             if start.elapsed() >= wait_timeout {

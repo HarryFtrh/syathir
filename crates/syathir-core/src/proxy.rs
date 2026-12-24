@@ -177,6 +177,7 @@ pub fn extract_client_ip_from_headers(
                 return parsed.to_string();
             }
         }
+        return peer.to_string();
     }
 
     if let Some(fwd) = forwarded {
@@ -269,12 +270,19 @@ pub fn is_private_or_reserved_ip(ip: &IpAddr) -> bool {
                     return true;
                 }
             }
+            // RFC 2765 / RFC 6052 SIIT IPv4-translated prefix (::ffff:0:0/96),
             // RFC 8215 local-use NAT64 (64:ff9b:1::/48), Teredo (2001::/32),
             // and RFC 5180 benchmarking (2001:2::/48)
+            let is_siit = segs[0] == 0
+                && segs[1] == 0
+                && segs[2] == 0
+                && segs[3] == 0
+                && segs[4] == 0xffff
+                && segs[5] == 0;
             let is_local_nat64 = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001;
             let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000;
             let is_benchmarking = segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0x0000;
-            if is_local_nat64 || is_teredo || is_benchmarking {
+            if is_siit || is_local_nat64 || is_teredo || is_benchmarking {
                 return true;
             }
             v6.is_loopback()
@@ -339,6 +347,12 @@ pub fn parse_and_validate_outbound_host(raw_url: &str) -> crate::Result<(String,
     } else {
         (authority, default_port)
     };
+
+    if !host.is_ascii() {
+        return Err(crate::SyathirError::Validation(
+            "SSRF protection: non-ASCII / IDNA hostnames must be punycode-encoded ASCII".into(),
+        ));
+    }
 
     let lower = host.trim_end_matches('.').to_ascii_lowercase();
     if lower.is_empty()
@@ -620,5 +634,49 @@ mod tests {
             &mapped_private,
             &["127.0.0.1".to_string()]
         ));
+    }
+
+    #[test]
+    fn test_siit_ipv6_prefix_blocked_as_reserved() {
+        let siit_loopback: IpAddr = "::ffff:0:127.0.0.1".parse().unwrap();
+        let siit_public: IpAddr = "::ffff:0:8.8.8.8".parse().unwrap();
+        assert!(is_private_or_reserved_ip(&siit_loopback));
+        assert!(is_private_or_reserved_ip(&siit_public));
+    }
+
+    #[test]
+    fn test_empty_or_invalid_xff_does_not_fallback_to_x_real_ip() {
+        let peer: IpAddr = "127.0.0.1".parse().unwrap();
+        let trusted: Vec<String> = vec!["127.0.0.1".into()];
+
+        let empty_xff = extract_client_ip_from_headers(
+            Some(peer),
+            None,
+            Some(""),
+            Some("198.51.100.99"),
+            &trusted,
+            "fallback",
+        );
+        assert_eq!(empty_xff, "127.0.0.1");
+
+        let blank_xff = extract_client_ip_from_headers(
+            Some(peer),
+            None,
+            Some(" ,  "),
+            Some("198.51.100.99"),
+            &trusted,
+            "fallback",
+        );
+        assert_eq!(blank_xff, "127.0.0.1");
+
+        let invalid_xff = extract_client_ip_from_headers(
+            Some(peer),
+            None,
+            Some("not-an-ip"),
+            Some("198.51.100.99"),
+            &trusted,
+            "fallback",
+        );
+        assert_eq!(invalid_xff, "127.0.0.1");
     }
 }

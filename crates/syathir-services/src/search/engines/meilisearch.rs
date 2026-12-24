@@ -8,7 +8,9 @@ use syathir_core::{Result, SyathirError};
 #[cfg(feature = "meilisearch")]
 use crate::search::document::SearchDocument;
 #[cfg(feature = "meilisearch")]
-use crate::search::engine::SearchEngine;
+use crate::search::engine::{
+    composite_storage_id, extract_tenant_scope, SearchEngine, INTERNAL_DOC_ID_FIELD,
+};
 #[cfg(feature = "meilisearch")]
 use crate::search::query::{RawSearchResult, SearchQuery};
 
@@ -129,7 +131,8 @@ impl MeilisearchEngine {
         Ok(body.get("taskUid").and_then(|v| v.as_u64()).unwrap_or(0))
     }
 
-    /// Convenience helper to configure `filterableAttributes` (automatically including `_scopes.tenant`)
+    /// Convenience helper to configure `filterableAttributes` (automatically including `id`,
+    /// `_syathir_doc_id`, `_scopes.tenant`, `_scopes.tenant_id`, and all configured `scope_fields`)
     /// and `sortableAttributes` on an index, waiting until the Meilisearch task finishes.
     pub async fn configure_filterable_and_sortable(
         &self,
@@ -138,8 +141,17 @@ impl MeilisearchEngine {
         sortable: &[&str],
     ) -> Result<()> {
         let mut filter_list: Vec<String> = filterable.iter().map(|s| s.to_string()).collect();
-        if !filter_list.iter().any(|f| f == "_scopes.tenant") {
-            filter_list.push("_scopes.tenant".to_string());
+        let mut push_unique = |attr: String| {
+            if !filter_list.iter().any(|f| f == &attr) {
+                filter_list.push(attr);
+            }
+        };
+        push_unique("id".to_string());
+        push_unique(INTERNAL_DOC_ID_FIELD.to_string());
+        push_unique("_scopes.tenant".to_string());
+        push_unique("_scopes.tenant_id".to_string());
+        for sf in &self.scope_fields {
+            push_unique(format!("_scopes.{sf}"));
         }
         let uid = self
             .update_settings(
@@ -325,16 +337,23 @@ impl SearchEngine for MeilisearchEngine {
         let mut documents = Vec::new();
         for hit in hits_arr {
             if let Some(obj) = hit.as_object() {
-                let id = obj
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
                 let scopes_val = obj.get("_scopes").cloned().unwrap_or(json!({}));
                 let scopes = serde_json::from_value(scopes_val).unwrap_or_default();
 
                 let mut fields = obj.clone();
                 fields.remove("_scopes");
+                let restored_id = fields
+                    .remove(INTERNAL_DOC_ID_FIELD)
+                    .and_then(|v| v.as_str().map(str::to_string));
+                let id = restored_id.clone().unwrap_or_else(|| {
+                    obj.get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string()
+                });
+                if restored_id.is_some() {
+                    fields.insert("id".to_string(), json!(id));
+                }
 
                 documents.push(SearchDocument { id, scopes, fields });
             }
@@ -354,8 +373,13 @@ impl SearchEngine for MeilisearchEngine {
 
         let mut payload = Vec::new();
         for doc in docs {
+            let tenant = extract_tenant_scope(&doc.scopes, &self.scope_fields);
+            let storage_id = composite_storage_id(&doc.id, tenant);
             let mut item = doc.fields.clone();
-            item.insert("id".to_string(), json!(doc.id));
+            item.insert("id".to_string(), json!(storage_id));
+            if storage_id != doc.id {
+                item.insert(INTERNAL_DOC_ID_FIELD.to_string(), json!(doc.id));
+            }
             item.insert("_scopes".to_string(), json!(doc.scopes));
             payload.push(item);
         }
@@ -384,6 +408,9 @@ impl SearchEngine for MeilisearchEngine {
     }
 
     async fn delete_documents(&self, index: &str, ids: &[String]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
         let index = validate_index_name(index)?;
         let path = format!("/indexes/{index}/documents/delete-batch");
 
@@ -407,6 +434,41 @@ impl SearchEngine for MeilisearchEngine {
             )));
         }
 
+        // Also delete any tenant-scoped documents indexed under composite storage IDs
+        // whose original logical ID is stored in `_syathir_doc_id`.
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let id_list = ids
+            .iter()
+            .map(|id| format!("\"{}\"", esc(id)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let filter_path = format!("/indexes/{index}/documents/delete");
+        let filter_body = json!({
+            "filter": format!("{INTERNAL_DOC_ID_FIELD} IN [{id_list}]")
+        });
+        let filter_resp = self
+            .request_builder(reqwest::Method::POST, &filter_path)?
+            .json(&filter_body)
+            .send()
+            .await
+            .map_err(|e| {
+                SyathirError::Internal(format!(
+                    "Meilisearch composite delete failed: {}",
+                    e.without_url()
+                ))
+            })?;
+        if !filter_resp.status().is_success() {
+            let status = filter_resp.status();
+            let err_text = filter_resp.text().await.unwrap_or_default();
+            // Indexes without `_syathir_doc_id` in `filterableAttributes` return 400
+            // `invalid_search_filter`; tolerate that only for non-tenant indexes.
+            if !(status.as_u16() == 400 && err_text.contains("invalid_search_filter")) {
+                return Err(SyathirError::Internal(format!(
+                    "Meilisearch composite delete error ({status}): {err_text}"
+                )));
+            }
+        }
+
         Ok(())
     }
 
@@ -416,20 +478,28 @@ impl SearchEngine for MeilisearchEngine {
         ids: &[String],
         tenant_id: Option<&str>,
     ) -> Result<()> {
-        let Some(tid) = tenant_id else {
+        let Some(raw_tid) = tenant_id else {
             return self.delete_documents(index, ids).await;
         };
+        let tid = raw_tid.trim();
+        if tid.is_empty() {
+            return Err(SyathirError::Validation(
+                "tenant_id must not be empty when performing a scoped delete".into(),
+            ));
+        }
         if ids.is_empty() {
             return Ok(());
         }
         let index = validate_index_name(index)?;
         let path = format!("/indexes/{index}/documents/delete");
         let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-        let id_list = ids
-            .iter()
-            .map(|id| format!("\"{}\"", esc(id)))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let mut target_ids = Vec::with_capacity(ids.len() * 2);
+        for id in ids {
+            let comp = composite_storage_id(id, Some(tid));
+            target_ids.push(format!("\"{}\"", esc(&comp)));
+            target_ids.push(format!("\"{}\"", esc(id)));
+        }
+        let id_list = target_ids.join(", ");
         let scope_clauses = self
             .scope_fields
             .iter()

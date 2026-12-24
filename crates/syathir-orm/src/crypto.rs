@@ -197,9 +197,21 @@ pub fn decrypt_field_with_aad_strict(encoded: &str, aad: &str, secret: &str) -> 
 }
 
 fn strip_versioned_prefix(encoded: &str) -> Option<(u32, &str)> {
+    if let Some(after_v2k) = encoded.strip_prefix("enc:v2:k") {
+        let (ver_str, b64) = after_v2k.split_once(':')?;
+        if ver_str.is_empty() || !ver_str.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let ver: u32 = ver_str.parse().ok()?;
+        return Some((ver, b64));
+    }
     let rest = encoded.strip_prefix("enc:v")?;
     let (ver_str, b64) = rest.split_once(':')?;
     let ver: u32 = ver_str.parse().ok()?;
+    // `enc:v3:` is strictly reserved for AAD-bound ciphertexts (`strip_aad_prefix`).
+    if ver == 3 {
+        return None;
+    }
     Some((ver, b64))
 }
 
@@ -285,7 +297,7 @@ impl EncryptionKeyring {
         let prefix = if self.current_version == 2 {
             FIELD_ENC_V2_PREFIX.to_string()
         } else {
-            format!("enc:v{}:", self.current_version)
+            format!("enc:v2:k{}:", self.current_version)
         };
         encrypt_with_prefix(plaintext, &self.current_secret, &prefix)
     }
@@ -412,10 +424,10 @@ impl EncryptionKeyring {
 }
 
 pub fn is_encrypted_field(val: &str) -> bool {
-    if let Some((Some(_), b64)) = strip_aad_prefix(val) {
+    if let Some((_, b64)) = strip_aad_prefix(val) {
         return !b64.is_empty();
     }
-    strip_versioned_prefix(val).is_some()
+    strip_versioned_prefix(val).is_some_and(|(_, b64)| !b64.is_empty())
 }
 
 pub fn blind_index(column_context: &str, plaintext: &str, secret: &str) -> Result<String> {
@@ -665,5 +677,50 @@ mod tests {
         mac.update(b"alice@example.com");
         let with_orm_key = hex::encode(mac.finalize().into_bytes());
         assert_ne!(idx, with_orm_key);
+    }
+
+    #[test]
+    fn keyring_v3_non_aad_does_not_collide_with_v3_aad_prefix() {
+        let k2 = "non-aad-key-v2-32-bytes-long!!!!";
+        let k3 = "non-aad-key-v3-32-bytes-long!!!!";
+        let aad = "users.national_id";
+
+        let ring_v3 = EncryptionKeyring::new(k3)
+            .unwrap()
+            .with_version(3)
+            .with_versioned_previous_key(2, k2);
+
+        let ct = ring_v3.encrypt("SECRET-V3-NON-AAD").unwrap();
+        assert!(
+            ct.starts_with("enc:v2:k3:"),
+            "non-AAD v3 ciphertext must use enc:v2:k3: prefix, got: {ct}"
+        );
+        assert!(!ct.starts_with("enc:v3:"));
+        assert!(is_encrypted_field(&ct));
+        assert!(!ring_v3.needs_reencryption(&ct));
+        assert_eq!(ring_v3.decrypt(&ct).unwrap(), "SECRET-V3-NON-AAD");
+
+        // Strict AAD decryption rejects non-AAD enc:v2:k3: ciphertext.
+        assert!(ring_v3.decrypt_with_aad_strict(&ct, aad).is_err());
+
+        // Legacy migration helper decrypts enc:v2:k3: cleanly without AAD collision.
+        assert_eq!(
+            ring_v3.decrypt_with_aad_or_legacy(&ct, aad).unwrap(),
+            "SECRET-V3-NON-AAD"
+        );
+        assert!(ring_v3.needs_reencryption_with_aad(&ct, aad));
+
+        // rotate_with_aad upgrades enc:v2:k3: -> enc:v3:k3: AAD-bound ciphertext.
+        let upgraded = ring_v3.rotate_with_aad(&ct, aad).unwrap();
+        assert!(upgraded.starts_with("enc:v3:k3:"));
+        assert!(!ring_v3.needs_reencryption_with_aad(&upgraded, aad));
+        assert_eq!(
+            ring_v3.decrypt_with_aad_strict(&upgraded, aad).unwrap(),
+            "SECRET-V3-NON-AAD"
+        );
+        assert!(ring_v3
+            .decrypt_with_aad_strict(&upgraded, "other.col")
+            .is_err());
+        assert!(ring_v3.decrypt(&upgraded).is_err());
     }
 }

@@ -138,6 +138,8 @@ impl SseEvent {
                 wire.push_str(line);
                 wire.push('\n');
             }
+        } else if self.comment.is_none() {
+            wire.push_str("data: \n");
         }
 
         wire.push('\n');
@@ -218,16 +220,36 @@ where
     SseStream::new(fallible).into_response()
 }
 
-type ReplayChannels = HashMap<String, VecDeque<(u64, SseEvent)>>;
+struct ReplayEntry {
+    seq: u64,
+    event: SseEvent,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct ReplayState {
+    channels: HashMap<String, VecDeque<ReplayEntry>>,
+    total_bytes: usize,
+}
 
 pub const DEFAULT_SSE_MAX_CHANNELS: usize = 4096;
+pub const DEFAULT_SSE_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+fn approx_event_bytes(event: &SseEvent) -> usize {
+    event.data.len()
+        + event.event.as_deref().map_or(0, str::len)
+        + event.id.as_deref().map_or(0, str::len)
+        + event.comment.as_deref().map_or(0, str::len)
+        + std::mem::size_of::<SseEvent>()
+}
 
 #[derive(Clone)]
 pub struct SseReplayBuffer {
-    channels: Arc<tokio::sync::RwLock<ReplayChannels>>,
+    state: Arc<tokio::sync::RwLock<ReplayState>>,
     seq: Arc<AtomicU64>,
     max_per_channel: usize,
     max_channels: usize,
+    max_bytes: usize,
 }
 
 impl Default for SseReplayBuffer {
@@ -235,17 +257,22 @@ impl Default for SseReplayBuffer {
         let cap = syathir_core::env_parse("SSE_REPLAY_CAPACITY", 256usize).unwrap_or(256);
         let max_ch = syathir_core::env_parse("SSE_MAX_CHANNELS", DEFAULT_SSE_MAX_CHANNELS)
             .unwrap_or(DEFAULT_SSE_MAX_CHANNELS);
-        Self::new(cap).with_max_channels(max_ch)
+        let max_b = syathir_core::env_parse("SSE_REPLAY_MAX_BYTES", DEFAULT_SSE_MAX_BYTES)
+            .unwrap_or(DEFAULT_SSE_MAX_BYTES);
+        Self::new(cap)
+            .with_max_channels(max_ch)
+            .with_max_bytes(max_b)
     }
 }
 
 impl SseReplayBuffer {
     pub fn new(max_per_channel: usize) -> Self {
         Self {
-            channels: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            state: Arc::new(tokio::sync::RwLock::new(ReplayState::default())),
             seq: Arc::new(AtomicU64::new(1)),
             max_per_channel: max_per_channel.max(16),
             max_channels: DEFAULT_SSE_MAX_CHANNELS,
+            max_bytes: DEFAULT_SSE_MAX_BYTES,
         }
     }
 
@@ -254,22 +281,76 @@ impl SseReplayBuffer {
         self
     }
 
+    pub fn with_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_bytes = max_bytes.max(128);
+        self
+    }
+
+    pub async fn total_bytes(&self) -> usize {
+        self.state.read().await.total_bytes
+    }
+
     pub async fn push(&self, channel: &str, mut event: SseEvent) -> SseEvent {
-        let mut map = self.channels.write().await;
+        let mut state = self.state.write().await;
         let id_num = self.seq.fetch_add(1, Ordering::Relaxed);
         if event.id.is_none() {
             event.id = Some(id_num.to_string());
         }
-        if map.len() >= self.max_channels && !map.contains_key(channel) {
-            if let Some(evict_key) = map.keys().next().cloned() {
-                map.remove(&evict_key);
+        let entry_bytes = approx_event_bytes(&event);
+        if entry_bytes > self.max_bytes {
+            return event;
+        }
+        if state.channels.len() >= self.max_channels && !state.channels.contains_key(channel) {
+            if let Some(evict_key) = state.channels.keys().next().cloned() {
+                if let Some(evicted_queue) = state.channels.remove(&evict_key) {
+                    let removed_bytes: usize = evicted_queue.iter().map(|e| e.bytes).sum();
+                    state.total_bytes = state.total_bytes.saturating_sub(removed_bytes);
+                }
             }
         }
-        let buf = map.entry(channel.to_string()).or_default();
-        if buf.len() >= self.max_per_channel {
-            buf.pop_front();
+        while state.total_bytes.saturating_add(entry_bytes) > self.max_bytes {
+            let oldest_ch = state
+                .channels
+                .iter()
+                .filter_map(|(ch, q)| q.front().map(|e| (ch.clone(), e.seq)))
+                .min_by_key(|(_, seq)| *seq)
+                .map(|(ch, _)| ch);
+            let Some(ch_key) = oldest_ch else {
+                break;
+            };
+            let mut evicted_bytes = 0usize;
+            let mut remove_channel = false;
+            if let Some(q) = state.channels.get_mut(&ch_key) {
+                if let Some(evicted) = q.pop_front() {
+                    evicted_bytes = evicted.bytes;
+                }
+                remove_channel = q.is_empty();
+            }
+            if evicted_bytes > 0 {
+                state.total_bytes = state.total_bytes.saturating_sub(evicted_bytes);
+            }
+            if remove_channel {
+                state.channels.remove(&ch_key);
+            }
         }
-        buf.push_back((id_num, event.clone()));
+        let mut evicted_channel_bytes = 0usize;
+        {
+            let buf = state.channels.entry(channel.to_string()).or_default();
+            if buf.len() >= self.max_per_channel {
+                if let Some(evicted) = buf.pop_front() {
+                    evicted_channel_bytes = evicted.bytes;
+                }
+            }
+            buf.push_back(ReplayEntry {
+                seq: id_num,
+                event: event.clone(),
+                bytes: entry_bytes,
+            });
+        }
+        state.total_bytes = state
+            .total_bytes
+            .saturating_sub(evicted_channel_bytes)
+            .saturating_add(entry_bytes);
         event
     }
 
@@ -280,13 +361,13 @@ impl SseReplayBuffer {
         let Ok(since_seq) = raw_id.trim().parse::<u64>() else {
             return Vec::new();
         };
-        let map = self.channels.read().await;
-        let Some(buf) = map.get(channel) else {
+        let state = self.state.read().await;
+        let Some(buf) = state.channels.get(channel) else {
             return Vec::new();
         };
         buf.iter()
-            .filter(|(seq, _)| *seq > since_seq)
-            .map(|(_, ev)| ev.clone())
+            .filter(|entry| entry.seq > since_seq)
+            .map(|entry| entry.event.clone())
             .collect()
     }
 }
@@ -379,6 +460,12 @@ mod tests {
         let ev = SseEvent::comment("keepalive ping");
         let wire = ev.to_wire_format();
         assert_eq!(wire, ": keepalive ping\n\n");
+    }
+
+    #[test]
+    fn test_sse_empty_data_event_emits_data_line() {
+        let ev = SseEvent::new("").event("ping");
+        assert_eq!(ev.to_wire_format(), "event: ping\ndata: \n\n");
     }
 
     #[test]
@@ -502,5 +589,34 @@ mod tests {
         assert_eq!(replayed.len(), 2);
         assert_eq!(replayed[0].data, "two");
         assert_eq!(replayed[1].data, "three");
+    }
+
+    #[tokio::test]
+    async fn test_sse_replay_buffer_enforces_max_bytes_cap() {
+        let cap = 1024;
+        let buffer = SseReplayBuffer::new(64).with_max_bytes(cap);
+
+        // Push ten 300-byte events; oldest must be evicted so total_bytes never exceeds cap.
+        for i in 0..10 {
+            let payload = format!("{i:02}:{}", "x".repeat(300));
+            buffer.push("feed", SseEvent::new(payload)).await;
+            assert!(
+                buffer.total_bytes().await <= cap,
+                "replay buffer exceeded byte cap"
+            );
+        }
+
+        let replayed = buffer
+            .replay_since("feed", &LastEventId(Some("0".to_string())))
+            .await;
+        assert!(!replayed.is_empty());
+        assert!(replayed.len() < 10);
+        // Latest event is retained.
+        assert!(replayed.last().unwrap().data.starts_with("09:"));
+
+        // A single event larger than max_bytes is skipped from storage without exceeding cap.
+        let huge = buffer.push("feed", SseEvent::new("y".repeat(4096))).await;
+        assert!(huge.id.is_some());
+        assert!(buffer.total_bytes().await <= cap);
     }
 }

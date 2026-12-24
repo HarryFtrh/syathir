@@ -305,20 +305,13 @@ impl OpenSearchEngine {
     }
 
     /// Allow self-signed TLS certificates (useful for OpenSearch's default HTTPS dev containers).
-    /// Blocked in production/staging unless `OPENSEARCH_ALLOW_INSECURE_IN_PROD=true` is explicitly set.
+    /// Always refused when running in a production-like environment.
     pub fn with_insecure_tls(mut self, allow_insecure: bool) -> Self {
         let effective_insecure = if allow_insecure && syathir_core::is_production_like() {
-            if syathir_core::env_bool("OPENSEARCH_ALLOW_INSECURE_IN_PROD", false) {
-                tracing::warn!(
-                    "OpenSearch TLS certificate verification disabled in production/staging via OPENSEARCH_ALLOW_INSECURE_IN_PROD=true"
-                );
-                true
-            } else {
-                tracing::error!(
-                    "Refusing to disable OpenSearch TLS verification in production/staging. Set OPENSEARCH_ALLOW_INSECURE_IN_PROD=true to override explicitly."
-                );
-                false
-            }
+            tracing::error!(
+                "Refusing to disable OpenSearch TLS certificate verification in a production-like environment"
+            );
+            false
         } else {
             allow_insecure
         };
@@ -326,7 +319,8 @@ impl OpenSearchEngine {
         let pool_idle: usize = syathir_core::env_parse("SEARCH_HTTP_POOL_IDLE", 16).unwrap_or(16);
         let mut builder = reqwest::Client::builder()
             .timeout(self.timeout)
-            .pool_max_idle_per_host(pool_idle);
+            .pool_max_idle_per_host(pool_idle)
+            .redirect(reqwest::redirect::Policy::none());
         if effective_insecure {
             builder = builder.danger_accept_invalid_certs(true);
         }

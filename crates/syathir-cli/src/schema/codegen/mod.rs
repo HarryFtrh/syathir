@@ -49,6 +49,19 @@ pub(crate) fn is_sensitive_mass_assign_field(name: &str) -> bool {
     )
 }
 
+pub(crate) fn is_model_scope_field(model: &Model, f: &Field) -> bool {
+    if f.scope.is_some() {
+        return true;
+    }
+    if !model.is_tenant_scoped || model.fields.iter().any(|mf| mf.scope.is_some()) {
+        return false;
+    }
+    let auto_tenant_field = ["tenant_id", "org_id", "account_id"]
+        .into_iter()
+        .find(|&candidate| model.fields.iter().any(|mf| mf.name == candidate));
+    auto_tenant_field == Some(f.name.as_str())
+}
+
 pub(crate) fn is_editable_field(f: &Field) -> bool {
     !f.is_primary
         && f.name != "created_at"
@@ -56,6 +69,10 @@ pub(crate) fn is_editable_field(f: &Field) -> bool {
         && f.name != "deleted_at"
         && f.scope.is_none()
         && !is_sensitive_mass_assign_field(&f.name)
+}
+
+pub(crate) fn is_editable_field_for_model(model: &Model, f: &Field) -> bool {
+    is_editable_field(f) && !is_model_scope_field(model, f)
 }
 
 pub(crate) fn resolve_pk_name(model: &Model) -> String {

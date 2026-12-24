@@ -142,6 +142,10 @@ impl ProblemDetails {
     /// Map a raw PostgreSQL/MySQL/SQLite database error string into a clean RFC 9457 ProblemDetails
     /// (409 Conflict for unique violations, 400 for FK violations, 422 for CHECK / NOT NULL).
     pub fn from_db_error(context: &str, raw_error: &str) -> Self {
+        Self::from_db_error_inner(context, raw_error, syathir_core::is_production_like())
+    }
+
+    fn from_db_error_inner(context: &str, raw_error: &str, is_prod: bool) -> Self {
         let lower = raw_error.to_ascii_lowercase();
         let constraint = extract_quoted_constraint(raw_error);
 
@@ -178,15 +182,17 @@ impl ProblemDetails {
         {
             Self::unprocessable_entity(format!("{context}: required field must not be null"))
                 .r#type(syathir_core::problem_type_uri("db-not-null-violation"))
-        } else if syathir_core::is_production_like() {
+        } else if is_prod {
             tracing::error!(context, error = %raw_error, "Database error sanitized in response");
             Self::bad_request(format!("{context}: database operation failed"))
         } else {
             Self::bad_request(format!("{context}: {raw_error}"))
         };
 
-        if let Some(c) = constraint {
-            problem = problem.extension("constraint", c);
+        if !is_prod {
+            if let Some(c) = constraint {
+                problem = problem.extension("constraint", c);
+            }
         }
         problem
     }
@@ -281,5 +287,24 @@ mod tests {
         );
         assert_eq!(mysql_fk.status, 400);
         assert!(mysql_fk.r#type.contains("db-foreign-key-violation"));
+    }
+
+    #[test]
+    fn test_from_db_error_omits_constraint_in_production_like_mode() {
+        let raw = r#"duplicate key value violates unique constraint "users_email_key" (23505)"#;
+
+        let prod_problem = ProblemDetails::from_db_error_inner("create_user", raw, true);
+        assert_eq!(prod_problem.status, 409);
+        assert!(!prod_problem.extensions.contains_key("constraint"));
+
+        let dev_problem = ProblemDetails::from_db_error_inner("create_user", raw, false);
+        assert_eq!(dev_problem.status, 409);
+        assert_eq!(
+            dev_problem
+                .extensions
+                .get("constraint")
+                .and_then(|v| v.as_str()),
+            Some("users_email_key")
+        );
     }
 }

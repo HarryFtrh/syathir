@@ -6,6 +6,7 @@ pub struct ClickHouseConfig {
     pub url: String,
     pub database: String,
     pub user: Option<String>,
+    #[serde(default, skip_serializing)]
     pub password: Option<String>,
     pub batch_size: usize,
     pub flush_interval: Duration,
@@ -18,7 +19,7 @@ pub struct ClickHouseConfig {
 impl std::fmt::Debug for ClickHouseConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClickHouseConfig")
-            .field("url", &self.url)
+            .field("url", &crate::redact_database_url(&self.url))
             .field("database", &self.database)
             .field("user", &self.user)
             .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
@@ -150,5 +151,24 @@ impl ClickHouseConfig {
     pub fn flush_interval(mut self, interval: Duration) -> Self {
         self.flush_interval = interval;
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_redacts_url_and_password_and_serde_skips_password() {
+        let cfg = ClickHouseConfig::new("http://admin:super_secret_pw@ch.internal:8123", "logs")
+            .with_auth("admin", "another_secret_pw");
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("super_secret_pw"));
+        assert!(!dbg.contains("another_secret_pw"));
+        assert!(dbg.contains("[REDACTED]"));
+
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(!json.contains("another_secret_pw"));
+        assert!(!json.contains("\"password\""));
     }
 }

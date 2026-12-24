@@ -96,7 +96,8 @@ pub use health::{
 };
 #[cfg(feature = "rfc-extras")]
 pub use http_signatures::{
-    HttpMessageSigner, DEFAULT_SIGNATURE_TOLERANCE_SECS, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT,
+    HttpMessageSigner, SignatureReplayGuard, DEFAULT_SIGNATURE_TOLERANCE_SECS, HEADER_SIGNATURE,
+    HEADER_SIGNATURE_INPUT,
 };
 pub use limiter::{
     rate_limit_middleware, tiered_rate_limit_middleware, KeyExtractor, Limiter, LimiterDriver,

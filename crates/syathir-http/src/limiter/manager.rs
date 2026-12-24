@@ -2,8 +2,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::Request;
-use axum::http::header;
-use sha2::{Digest, Sha256};
 use syathir_core::{IsolationScopes, Result};
 
 use crate::limiter::driver::{LimiterDriver, RateLimitStatus};
@@ -80,41 +78,32 @@ impl Limiter {
         self
     }
 
-    /// Key by verified identity, or fall back to session cookie / `Authorization` when no auth middleware ran (no IP).
+    /// Key by verified identity, falling back to client IP for unauthenticated callers
+    /// so rotating arbitrary unverified session cookies or `Authorization` headers cannot bypass limits.
     pub fn by_session(mut self) -> Self {
-        self.key_extractor = Arc::new(|req: &Request| {
+        let ip_fallback = make_ip_extractor(self.trusted_proxies.clone());
+        self.key_extractor = Arc::new(move |req: &Request| {
             if let Some(verified) = req.extensions().get::<syathir_core::VerifiedIdentity>() {
                 if !verified.0.is_empty() {
                     return verified.0.clone();
                 }
             }
-            if req
-                .extensions()
-                .get::<syathir_core::AuthEvaluated>()
-                .is_some()
-            {
-                return DEFAULT_FALLBACK_HEADER_KEY.to_string();
-            }
-            extract_session_cookie_token(req)
-                .map(|t| format!("session:{}", hash_key_material(&t)))
-                .or_else(|| {
-                    extract_auth_token(req).map(|t| format!("auth:{}", hash_key_material(&t)))
-                })
-                .unwrap_or_else(|| DEFAULT_FALLBACK_HEADER_KEY.to_string())
+            format!("unauth:{}", (ip_fallback)(req))
         });
         self
     }
 
-    /// Key by `api-key` (fallback `x-api-key`) or `Authorization` token (no IP).
+    /// Key by verified identity, falling back to client IP for unauthenticated callers
+    /// so rotating arbitrary unverified API key or `Authorization` headers cannot bypass limits.
     pub fn by_api_key(mut self) -> Self {
-        self.key_extractor = Arc::new(|req: &Request| {
-            extract_header_token(req, "api-key")
-                .or_else(|| extract_header_token(req, "x-api-key"))
-                .map(|t| format!("apikey:{}", hash_key_material(&t)))
-                .or_else(|| {
-                    extract_auth_token(req).map(|t| format!("auth:{}", hash_key_material(&t)))
-                })
-                .unwrap_or_else(|| DEFAULT_FALLBACK_HEADER_KEY.to_string())
+        let ip_fallback = make_ip_extractor(self.trusted_proxies.clone());
+        self.key_extractor = Arc::new(move |req: &Request| {
+            if let Some(verified) = req.extensions().get::<syathir_core::VerifiedIdentity>() {
+                if !verified.0.is_empty() {
+                    return verified.0.clone();
+                }
+            }
+            format!("unauth:{}", (ip_fallback)(req))
         });
         self
     }
@@ -219,57 +208,6 @@ impl Limiter {
     pub async fn reset(&self, key: &str) -> Result<()> {
         self.driver.reset(key).await
     }
-}
-
-fn hash_key_material(raw: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(raw.as_bytes());
-    let hex_digest = hex::encode(hasher.finalize());
-    hex_digest[..16].to_string()
-}
-
-fn extract_header_token(req: &Request, name: &str) -> Option<String> {
-    req.headers()
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
-fn extract_auth_token(req: &Request) -> Option<String> {
-    let raw = req
-        .headers()
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?
-        .trim();
-    if raw.is_empty() {
-        return None;
-    }
-    if let Some(rest) = raw
-        .strip_prefix("Bearer ")
-        .or_else(|| raw.strip_prefix("bearer "))
-    {
-        let token = rest.trim();
-        return (!token.is_empty()).then(|| token.to_string());
-    }
-    Some(raw.to_string())
-}
-
-fn extract_session_cookie_token(req: &Request) -> Option<String> {
-    let cookie_name = req
-        .extensions()
-        .get::<syathir_core::config::AuthConfig>()
-        .map(|c| c.cookie_name.as_str())
-        .or_else(|| {
-            req.extensions()
-                .get::<std::sync::Arc<syathir_core::AppState>>()
-                .map(|s| s.app_config.auth.cookie_name.as_str())
-        })
-        .unwrap_or(syathir_core::config::DEFAULT_SESSION_COOKIE_NAME);
-
-    crate::security::extract_cookie_value(req.headers(), cookie_name)
 }
 
 fn extract_scope_key(req: &Request) -> Option<String> {
@@ -472,5 +410,87 @@ impl TieredLimiter {
 
     pub async fn reset(&self, key: &str) -> Result<()> {
         self.driver.reset(key).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    fn req_with_peer(ip: [u8; 4]) -> Request {
+        let mut req = axum::http::Request::builder()
+            .uri("/api/v1/resource")
+            .body(Body::empty())
+            .unwrap();
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::from(ip)), 40000);
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(addr));
+        req
+    }
+
+    #[test]
+    fn by_api_key_prefers_verified_identity_and_blocks_header_rotation_bypass() {
+        let limiter = Limiter::per_minute(10).by_api_key();
+
+        let mut authed = req_with_peer([203, 0, 113, 10]);
+        authed
+            .extensions_mut()
+            .insert(syathir_core::VerifiedIdentity("apikey:key_42".to_string()));
+        assert_eq!((limiter.key_extractor)(&authed), "apikey:key_42");
+
+        // Unauthenticated requests rotating arbitrary api-key / x-api-key / Authorization headers
+        // must collapse into the same per-IP bucket.
+        let mut r1 = req_with_peer([203, 0, 113, 10]);
+        r1.headers_mut()
+            .insert("api-key", axum::http::HeaderValue::from_static("fake-1"));
+        let mut r2 = req_with_peer([203, 0, 113, 10]);
+        r2.headers_mut()
+            .insert("x-api-key", axum::http::HeaderValue::from_static("fake-2"));
+        let mut r3 = req_with_peer([203, 0, 113, 10]);
+        r3.headers_mut().insert(
+            axum::http::header::AUTHORIZATION,
+            axum::http::HeaderValue::from_static("Bearer fake-3"),
+        );
+
+        let k1 = (limiter.key_extractor)(&r1);
+        let k2 = (limiter.key_extractor)(&r2);
+        let k3 = (limiter.key_extractor)(&r3);
+        assert_eq!(k1, "unauth:203.0.113.10");
+        assert_eq!(k1, k2);
+        assert_eq!(k2, k3);
+
+        let other_ip = req_with_peer([203, 0, 113, 11]);
+        assert_eq!((limiter.key_extractor)(&other_ip), "unauth:203.0.113.11");
+    }
+
+    #[test]
+    fn by_session_prefers_verified_identity_and_blocks_cookie_rotation_bypass() {
+        let limiter = Limiter::per_minute(10).by_session();
+
+        let mut authed = req_with_peer([198, 51, 100, 5]);
+        authed
+            .extensions_mut()
+            .insert(syathir_core::VerifiedIdentity("user:99".to_string()));
+        assert_eq!((limiter.key_extractor)(&authed), "user:99");
+
+        // Unauthenticated requests rotating arbitrary session cookies or Authorization headers
+        // must collapse into the same per-IP bucket.
+        let mut r1 = req_with_peer([198, 51, 100, 5]);
+        r1.headers_mut().insert(
+            axum::http::header::COOKIE,
+            axum::http::HeaderValue::from_static("syathir_session=rand-a"),
+        );
+        let mut r2 = req_with_peer([198, 51, 100, 5]);
+        r2.headers_mut().insert(
+            axum::http::header::COOKIE,
+            axum::http::HeaderValue::from_static("syathir_session=rand-b"),
+        );
+
+        let k1 = (limiter.key_extractor)(&r1);
+        let k2 = (limiter.key_extractor)(&r2);
+        assert_eq!(k1, "unauth:198.51.100.5");
+        assert_eq!(k1, k2);
     }
 }

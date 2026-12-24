@@ -21,6 +21,42 @@ fn validate_ddl_expr(expr: &str, kind: &str) -> Result<()> {
             "Invalid SQL {kind} expression"
         )));
     }
+    let mut in_single = false;
+    let mut depth: i32 = 0;
+    let bytes = trimmed.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_single {
+            if b == b'\'' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                    i += 2;
+                    continue;
+                }
+                in_single = false;
+            }
+        } else {
+            match b {
+                b'\'' => in_single = true,
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return Err(SyathirError::Validation(format!(
+                            "Unbalanced parentheses in SQL {kind} expression"
+                        )));
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    if in_single || depth != 0 {
+        return Err(SyathirError::Validation(format!(
+            "Unclosed string literal or unbalanced parentheses in SQL {kind} expression"
+        )));
+    }
     Ok(())
 }
 

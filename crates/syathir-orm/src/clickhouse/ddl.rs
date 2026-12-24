@@ -155,10 +155,121 @@ fn escape_sql_literal(s: &str) -> String {
         .replace('\r', "\\r")
 }
 
+fn is_valid_ttl_ident(tok: &str) -> bool {
+    !tok.is_empty()
+        && tok.len() <= 64
+        && !tok.starts_with(|c: char| c.is_ascii_digit())
+        && tok.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_valid_ttl_target_literal(tok: &str) -> bool {
+    if let Some(inner) = tok.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        !inner.is_empty()
+            && inner.len() <= 64
+            && inner
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    } else {
+        false
+    }
+}
+
+fn is_valid_ttl_base_expr(tok: &str) -> bool {
+    if is_valid_ttl_ident(tok) {
+        return true;
+    }
+    for prefix in ["toDateTime(", "toDate("] {
+        if let Some(inner) = tok.strip_prefix(prefix).and_then(|s| s.strip_suffix(')')) {
+            return is_valid_ttl_ident(inner.trim());
+        }
+    }
+    false
+}
+
+fn is_valid_clickhouse_ttl_clause(clause: &str) -> bool {
+    let tokens: Vec<&str> = clause.split(' ').filter(|t| !t.is_empty()).collect();
+    if tokens.len() < 5 {
+        return false;
+    }
+    if !is_valid_ttl_base_expr(tokens[0]) {
+        return false;
+    }
+    if tokens[1] != "+" {
+        return false;
+    }
+    if !tokens[2].eq_ignore_ascii_case("INTERVAL") {
+        return false;
+    }
+    if tokens[3].is_empty() || !tokens[3].chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    let unit = tokens[4].to_ascii_uppercase();
+    if !matches!(
+        unit.as_str(),
+        "SECOND"
+            | "SECONDS"
+            | "MINUTE"
+            | "MINUTES"
+            | "HOUR"
+            | "HOURS"
+            | "DAY"
+            | "DAYS"
+            | "WEEK"
+            | "WEEKS"
+            | "MONTH"
+            | "MONTHS"
+            | "QUARTER"
+            | "QUARTERS"
+            | "YEAR"
+            | "YEARS"
+    ) {
+        return false;
+    }
+    match &tokens[5..] {
+        [] => true,
+        [action] => action.eq_ignore_ascii_case("DELETE"),
+        [to, kind, target] => {
+            to.eq_ignore_ascii_case("TO")
+                && (kind.eq_ignore_ascii_case("DISK") || kind.eq_ignore_ascii_case("VOLUME"))
+                && is_valid_ttl_target_literal(target)
+        }
+        _ => false,
+    }
+}
+
+fn normalize_clickhouse_ttl(expr: &str) -> Option<String> {
+    let trimmed = expr.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return None;
+    }
+    if trimmed.chars().any(|c| {
+        (c.is_control() && !matches!(c, '\t' | '\r' | '\n')) || c == ';' || c == '"' || c == '`'
+    }) {
+        return None;
+    }
+    if trimmed.contains("--") || trimmed.contains("/*") || trimmed.contains("*/") {
+        return None;
+    }
+    let normalized = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clauses: Vec<&str> = normalized.split(',').map(str::trim).collect();
+    if clauses.is_empty() || clauses.len() > 8 {
+        return None;
+    }
+    if clauses.into_iter().all(is_valid_clickhouse_ttl_clause) {
+        Some(normalized)
+    } else {
+        None
+    }
+}
+
 fn validate_ch_expr(expr: &str) -> String {
     let mut cleaned: String = expr
         .chars()
-        .filter(|&c| c != ';' && c != '\0' && c != '\r' && c != '\n')
+        .filter_map(|c| match c {
+            ';' | '\0' => None,
+            '\r' | '\n' => Some(' '),
+            other => Some(other),
+        })
         .collect();
     // Loop to a fixed point so nested/interleaved comment sequences like `/--*`
     // or `*--/` cannot re-assemble into `/*` or `*/` after a single pass.
@@ -264,20 +375,29 @@ impl ClickHouseTableBuilder {
     }
 
     pub fn ttl(mut self, expr: impl Into<String>) -> Self {
-        let clean = validate_ch_expr(&expr.into());
-        let upper = clean.to_ascii_uppercase();
-        let has_forbidden = clean.contains('\'')
-            || clean.contains('"')
-            || clean.contains('`')
-            || upper.contains("SELECT ")
-            || upper.contains("UNION ")
-            || upper.contains("DROP ")
-            || upper.contains("ALTER ")
-            || upper.contains("INSERT ");
-        if !clean.is_empty() && !has_forbidden {
-            self.ttl = Some(clean);
+        let raw = expr.into();
+        if let Some(normalized) = normalize_clickhouse_ttl(&raw) {
+            self.ttl = Some(normalized);
+        } else {
+            tracing::warn!(
+                table = %self.table,
+                ttl = %raw,
+                "Ignoring invalid ClickHouse TTL expression"
+            );
         }
         self
+    }
+
+    pub fn try_ttl(&mut self, expr: impl Into<String>) -> syathir_core::Result<&mut Self> {
+        let raw = expr.into();
+        if let Some(normalized) = normalize_clickhouse_ttl(&raw) {
+            self.ttl = Some(normalized);
+            Ok(self)
+        } else {
+            Err(syathir_core::SyathirError::Validation(format!(
+                "Invalid ClickHouse TTL expression: '{raw}'"
+            )))
+        }
     }
 
     pub fn skip_index(
@@ -290,17 +410,7 @@ impl ClickHouseTableBuilder {
         let safe_name = sanitize_identifier(&name.into());
         let safe_expr = sanitize_partition_expr(&expr.into());
         let raw_type = validate_ch_expr(&index_type.into());
-        let valid_type_chars = !raw_type.is_empty()
-            && raw_type.chars().all(|c| {
-                c.is_ascii_alphanumeric() || matches!(c, '_' | '(' | ')' | ',' | '.' | ' ')
-            })
-            && raw_type.chars().filter(|&c| c == '(').count()
-                == raw_type.chars().filter(|&c| c == ')').count();
-        let allowed_type = valid_type_chars
-            && matches!(
-                raw_type.split('(').next().unwrap_or("").trim(),
-                "minmax" | "set" | "bloom_filter" | "ngrambf_v1" | "tokenbf_v1"
-            );
+        let allowed_type = is_valid_clickhouse_skip_index_type(&raw_type);
         if !safe_expr.is_empty() && allowed_type {
             self.indexes
                 .push((safe_name, safe_expr, raw_type, granularity.max(1)));
@@ -342,6 +452,45 @@ impl ClickHouseTableBuilder {
     }
 }
 
+/// Strictly validates a ClickHouse data-skipping index `TYPE` specification:
+/// either a bare allowlisted name (`minmax`, `bloom_filter`) or `<name>(<numeric_args>)`
+/// with no trailing tokens or nested/unbalanced parentheses.
+fn is_valid_clickhouse_skip_index_type(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return false;
+    }
+    if !trimmed.contains('(') {
+        return !trimmed.contains(')') && matches!(trimmed, "minmax" | "bloom_filter");
+    }
+    let Some((name, rest)) = trimmed.split_once('(') else {
+        return false;
+    };
+    let Some(args) = rest.strip_suffix(')') else {
+        return false;
+    };
+    if args.contains('(') || args.contains(')') {
+        return false;
+    }
+    if !matches!(
+        name.trim(),
+        "minmax" | "set" | "bloom_filter" | "ngrambf_v1" | "tokenbf_v1"
+    ) {
+        return false;
+    }
+    let args = args.trim();
+    if args.is_empty() {
+        return matches!(name.trim(), "minmax" | "bloom_filter");
+    }
+    args.split(',').all(|arg| {
+        let a = arg.trim();
+        !a.is_empty()
+            && a.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            && a.bytes().filter(|&b| b == b'.').count() <= 1
+            && a.bytes().any(|b| b.is_ascii_digit())
+    })
+}
+
 pub struct ClickHouseDdl;
 
 impl ClickHouseDdl {
@@ -362,6 +511,40 @@ impl ClickHouseDdl {
         )
     }
 
+    /// Creates a `MaterializedPostgreSQL` database using a ClickHouse Named Collection
+    /// so PostgreSQL credentials are never embedded in DDL or recorded in `system.query_log`.
+    pub fn create_materialized_postgres_db_named(
+        ch_db_name: &str,
+        named_collection: &str,
+    ) -> String {
+        let db_name = sanitize_identifier(ch_db_name);
+        let collection = sanitize_identifier(named_collection);
+        format!(
+            "CREATE DATABASE IF NOT EXISTS {db_name}\n\
+             ENGINE = MaterializedPostgreSQL({collection})\n\
+             SETTINGS materialized_postgresql_tables_list = '',\n\
+                      materialized_postgresql_max_block_size = 65536;"
+        )
+    }
+
+    /// Creates a federated `PostgreSQL` table using a ClickHouse Named Collection
+    /// so PostgreSQL credentials are never embedded in DDL or recorded in `system.query_log`.
+    pub fn create_federated_postgres_table_named(
+        ch_table_name: &str,
+        named_collection: &str,
+        pg_table: &str,
+    ) -> String {
+        let table_name = sanitize_identifier(ch_table_name);
+        let collection = sanitize_identifier(named_collection);
+        let table = escape_sql_literal(pg_table);
+        format!(
+            "CREATE TABLE IF NOT EXISTS {table_name}\n\
+             ENGINE = PostgreSQL({collection}, table = '{table}');"
+        )
+    }
+
+    /// Prefer [`Self::create_materialized_postgres_db_named`] in production so credentials
+    /// are not embedded in DDL / `system.query_log`.
     pub fn create_materialized_postgres_db(
         ch_db_name: &str,
         pg_host: &str,
@@ -529,5 +712,76 @@ mod tests {
         assert!(ddl.contains("PARTITION BY tenantidDROP"));
         assert!(ddl.contains("ORDER BY (tenantid, id);"));
         assert!(!ddl.contains("--"));
+    }
+
+    #[test]
+    fn test_clickhouse_ttl_strict_structural_validation() {
+        let ddl_basic = ClickHouseDdl::table("events")
+            .column("created_at", "DateTime")
+            .ttl("created_at + INTERVAL 30 DAY")
+            .build();
+        assert!(ddl_basic.contains("TTL created_at + INTERVAL 30 DAY;"));
+
+        let ddl_delete = ClickHouseDdl::table("events")
+            .column("created_at", "DateTime")
+            .ttl("created_at + INTERVAL 90 DAY DELETE")
+            .build();
+        assert!(ddl_delete.contains("TTL created_at + INTERVAL 90 DAY DELETE;"));
+
+        let ddl_tiered = ClickHouseDdl::table("events")
+            .column("ts", "DateTime")
+            .ttl("ts + INTERVAL 7 DAY TO DISK 'cold_ssd', ts + INTERVAL 30 DAY TO VOLUME 's3-archive', ts + INTERVAL 365 DAY DELETE")
+            .build();
+        assert!(ddl_tiered.contains("TTL ts + INTERVAL 7 DAY TO DISK 'cold_ssd'"));
+
+        let ddl_plural_and_fn = ClickHouseDdl::table("events")
+            .column("ts", "UInt32")
+            .ttl("toDateTime(ts) + INTERVAL 30 DAYS\nDELETE")
+            .build();
+        assert!(ddl_plural_and_fn.contains("TTL toDateTime(ts) + INTERVAL 30 DAYS DELETE;"));
+
+        let ddl_date_fn = ClickHouseDdl::table("events")
+            .column("day", "String")
+            .ttl("toDate(day) + INTERVAL 12 MONTHS\tTO VOLUME 'cold'")
+            .build();
+        assert!(ddl_date_fn.contains("TTL toDate(day) + INTERVAL 12 MONTHS TO VOLUME 'cold';"));
+
+        let mut try_builder = ClickHouseDdl::table("events").column("created_at", "DateTime");
+        assert!(try_builder
+            .try_ttl("created_at + INTERVAL 7 WEEKS DELETE")
+            .is_ok());
+        assert!(try_builder
+            .try_ttl("created_at + INTERVAL 30 DAY; DROP TABLE users")
+            .is_err());
+
+        for malicious in [
+            "created_at + INTERVAL 30 DAY; DROP TABLE users",
+            "created_at + INTERVAL 30 DAY\0DELETE",
+            "created_at + INTERVAL 30 DAY -- comment",
+            "created_at + INTERVAL 30 DAY /* comment */",
+            "created_at + INTERVAL 30 DAY WHERE id IN (SELECT 1)",
+            "created_at + INTERVAL 30 DAY TO DISK 'cold'; DROP TABLE x",
+            "created_at + INTERVAL 30 DAY TO DISK 'a/b'",
+            "1bad_col + INTERVAL 30 DAY",
+            "toDateTime(1bad) + INTERVAL 30 DAYS",
+            "evilFunc(created_at) + INTERVAL 30 DAYS",
+            "created_at + INTERVAL 30 MILLENNIUM",
+        ] {
+            let ddl = ClickHouseDdl::table("events")
+                .column("created_at", "DateTime")
+                .ttl(malicious)
+                .build();
+            assert!(
+                !ddl.contains("TTL "),
+                "expected malicious TTL '{malicious}' to be rejected, got: {ddl}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_validate_ch_expr_replaces_newlines_with_spaces() {
+        let cleaned = validate_ch_expr("SELECT a\nFROM t\r\nWHERE b = 1");
+        assert_eq!(cleaned, "SELECT a FROM t  WHERE b = 1");
+        assert!(!cleaned.contains("aFROM"));
     }
 }

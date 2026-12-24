@@ -80,13 +80,25 @@ impl OAuthStateStore {
     /// Create a multi-node database-backed OAuth state store (auto-ensures `auth_oauth_states`).
     #[cfg(feature = "database")]
     pub async fn database(db: std::sync::Arc<syathir_orm::DatabaseConnection>) -> Result<Self> {
+        Self::database_with_options(db, true).await
+    }
+
+    /// Create a multi-node database-backed OAuth state store, optionally running DDL to ensure
+    /// `auth_oauth_states`.
+    #[cfg(feature = "database")]
+    pub async fn database_with_options(
+        db: std::sync::Arc<syathir_orm::DatabaseConnection>,
+        ensure_table: bool,
+    ) -> Result<Self> {
         let store = Self {
             backend: OAuthStateBackend::Database {
                 db,
                 table_name: syathir_core::env_or("AUTH_OAUTH_STATES_TABLE", "auth_oauth_states"),
             },
         };
-        store.ensure_table().await?;
+        if ensure_table {
+            store.ensure_table().await?;
+        }
         Ok(store)
     }
 
@@ -154,13 +166,11 @@ impl OAuthStateStore {
                         map.remove(&k);
                     }
                 }
-                map.insert(
-                    state.to_string(),
-                    (
-                        code_verifier.to_string(),
-                        now + std::time::Duration::from_secs(ttl),
-                    ),
-                );
+                let expires_at = now
+                    .checked_add(std::time::Duration::from_secs(ttl))
+                    .or_else(|| now.checked_add(std::time::Duration::from_secs(86_400 * 365)))
+                    .unwrap_or(now);
+                map.insert(state.to_string(), (code_verifier.to_string(), expires_at));
             }
             #[cfg(feature = "database")]
             OAuthStateBackend::Database { db, table_name } => {
@@ -646,10 +656,7 @@ impl OAuth {
         redirect_uri: impl Into<String>,
     ) -> Result<Self> {
         let issuer = issuer_url.as_ref().trim().trim_end_matches('/');
-        let env = syathir_core::env_or("APP_ENV", "local").to_ascii_lowercase();
-        let is_prod_like =
-            syathir_core::is_production() || matches!(env.as_str(), "staging" | "stage");
-        if is_prod_like && !issuer.starts_with("https://") {
+        if syathir_core::is_production_like() && !issuer.starts_with("https://") {
             return Err(SyathirError::Config(
                 "OIDC issuer_url must use https:// in production/staging".into(),
             ));
@@ -1111,6 +1118,13 @@ async fn read_oauth_json_bounded<T: serde::de::DeserializeOwned>(
     mut resp: reqwest::Response,
     context: &str,
 ) -> Result<T> {
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(SyathirError::Internal(format!(
+            "{context}: upstream returned HTTP {}",
+            status.as_u16()
+        )));
+    }
     if let Some(len) = resp.content_length() {
         if len > MAX_OAUTH_RESPONSE_BYTES as u64 {
             return Err(SyathirError::Internal(format!(
@@ -1300,5 +1314,43 @@ mod tests {
         assert!(custom
             .redirect_url("st")
             .starts_with("https://idp.test/auth?"));
+    }
+
+    #[cfg(feature = "oauth")]
+    #[tokio::test]
+    async fn test_read_oauth_json_bounded_rejects_non_2xx_without_body_leak() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let body = r#"{"access_token":"should-never-parse","secret":"upstream-secret-leak"}"#;
+            let resp = format!(
+                "HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let resp = client
+            .get(format!("http://{addr}/token"))
+            .send()
+            .await
+            .unwrap();
+        let err = read_oauth_json_bounded::<Value>(resp, "OAuth token")
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("HTTP 502"), "unexpected error: {msg}");
+        assert!(
+            !msg.contains("upstream-secret-leak"),
+            "error must not leak upstream response body: {msg}"
+        );
+        server.await.unwrap();
     }
 }

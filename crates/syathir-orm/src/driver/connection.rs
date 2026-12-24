@@ -206,22 +206,27 @@ impl DatabaseConnection {
         #[cfg(feature = "mysql")]
         #[allow(irrefutable_let_patterns)]
         if let PoolInner::MySql(pool) = &self.inner {
-            let mut conn = pool.acquire().await.map_err(DbErr::from)?;
-            let got: Option<i32> = sqlx::query_scalar("SELECT GET_LOCK(?, ?)")
-                .bind(lock_name)
-                .bind(timeout_secs)
-                .fetch_one(&mut *conn)
-                .await
-                .map_err(DbErr::from)?;
+            let conn = pool.acquire().await.map_err(DbErr::from)?;
+            let mut guard = MySqlNamedLockGuard {
+                inner: Some((conn, lock_name.to_string())),
+            };
+            let got: Option<i32> = if let Some((ref mut conn, ref name)) = guard.inner {
+                sqlx::query_scalar("SELECT GET_LOCK(?, ?)")
+                    .bind(name)
+                    .bind(timeout_secs)
+                    .fetch_one(&mut **conn)
+                    .await
+                    .map_err(DbErr::from)?
+            } else {
+                None
+            };
             if got != Some(1) {
+                let _ = guard.inner.take();
                 return Err(DbErr::custom(format!(
                     "Failed to acquire MySQL named lock `{lock_name}` within {timeout_secs}s"
                 )));
             }
-            return Ok(MySqlNamedLockGuard {
-                #[cfg(feature = "mysql")]
-                inner: Some((conn, lock_name.to_string())),
-            });
+            return Ok(guard);
         }
         let _ = (lock_name, timeout_secs);
         Err(DbErr::custom(
@@ -241,17 +246,30 @@ impl MySqlNamedLockGuard {
     /// Explicitly release the MySQL named lock on the exact connection that acquired it.
     pub async fn release(mut self) {
         #[cfg(feature = "mysql")]
-        if let Some((mut conn, lock_name)) = self.inner.take() {
-            if let Err(err) = sqlx::query("SELECT RELEASE_LOCK(?)")
-                .bind(&lock_name)
-                .execute(&mut *conn)
-                .await
-            {
-                tracing::warn!(
-                    lock_name = %lock_name,
-                    error = %err,
-                    "Failed to release MySQL named lock"
-                );
+        {
+            let unlock_res = if let Some((ref mut conn, ref lock_name)) = self.inner {
+                Some((
+                    lock_name.clone(),
+                    sqlx::query("SELECT RELEASE_LOCK(?)")
+                        .bind(lock_name)
+                        .execute(&mut **conn)
+                        .await,
+                ))
+            } else {
+                None
+            };
+            if let Some((lock_name, res)) = unlock_res {
+                if let Some((conn, _)) = self.inner.take() {
+                    if let Err(err) = res {
+                        tracing::warn!(
+                            lock_name = %lock_name,
+                            error = %err,
+                            "Failed to release MySQL named lock; detaching and closing connection"
+                        );
+                        let raw = conn.detach();
+                        let _ = sqlx::Connection::close(raw).await;
+                    }
+                }
             }
         }
         #[cfg(not(feature = "mysql"))]
@@ -273,8 +291,10 @@ impl Drop for MySqlNamedLockGuard {
                         tracing::warn!(
                             lock_name = %lock_name,
                             error = %err,
-                            "Failed to release MySQL named lock during drop cleanup"
+                            "Failed to release MySQL named lock during drop cleanup; detaching and closing connection"
                         );
+                        let raw = conn.detach();
+                        let _ = sqlx::Connection::close(raw).await;
                     }
                 });
             } else {

@@ -30,6 +30,7 @@ pub enum IdempotencyRecord {
 pub struct StoredRecord {
     pub record: IdempotencyRecord,
     pub request_hash: Option<String>,
+    pub owner: Option<String>,
     pub created_at: std::time::Instant,
 }
 
@@ -139,6 +140,15 @@ pub trait IdempotencyBackend: Send + Sync {
         key: &str,
         request_hash: Option<&str>,
     ) -> IdempotencyLookup;
+    async fn get_or_acquire_with_hash_and_owner(
+        &self,
+        key: &str,
+        request_hash: Option<&str>,
+        owner: &str,
+    ) -> IdempotencyLookup {
+        let _ = owner;
+        self.get_or_acquire_with_hash(key, request_hash).await
+    }
     async fn complete_with_hash(
         &self,
         key: &str,
@@ -148,6 +158,10 @@ pub trait IdempotencyBackend: Send + Sync {
         body: Bytes,
     );
     async fn clear(&self, key: &str);
+    async fn clear_if_owner(&self, key: &str, owner: &str) {
+        let _ = owner;
+        self.clear(key).await;
+    }
 }
 
 #[cfg(feature = "redis")]
@@ -155,6 +169,8 @@ pub trait IdempotencyBackend: Send + Sync {
 struct RedisIdempotencyPayload {
     state: String,
     request_hash: Option<String>,
+    #[serde(default)]
+    owner: Option<String>,
     status_code: Option<u16>,
     headers: Option<Vec<(String, String)>>,
     body_b64: Option<String>,
@@ -236,6 +252,17 @@ impl IdempotencyBackend for RedisIdempotencyBackend {
         key: &str,
         request_hash: Option<&str>,
     ) -> IdempotencyLookup {
+        let owner = uuid::Uuid::new_v4().to_string();
+        self.get_or_acquire_with_hash_and_owner(key, request_hash, &owner)
+            .await
+    }
+
+    async fn get_or_acquire_with_hash_and_owner(
+        &self,
+        key: &str,
+        request_hash: Option<&str>,
+        owner: &str,
+    ) -> IdempotencyLookup {
         use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 
         let Ok(mut conn) = self.conn.get().await else {
@@ -245,6 +272,7 @@ impl IdempotencyBackend for RedisIdempotencyBackend {
         let payload = RedisIdempotencyPayload {
             state: "processing".to_string(),
             request_hash: request_hash.map(ToString::to_string),
+            owner: Some(owner.to_string()),
             status_code: None,
             headers: None,
             body_b64: None,
@@ -313,13 +341,18 @@ impl IdempotencyBackend for RedisIdempotencyBackend {
         let mut conn = match self.conn.get().await {
             Ok(c) => c,
             Err(err) => {
-                tracing::error!(error = %err, key = %key, "RedisIdempotencyBackend failed to connect during complete");
+                tracing::warn!(
+                    error = %err,
+                    key = %key,
+                    "RedisIdempotencyBackend failed to connect during complete; retaining processing lock until processing_ttl_ms expires"
+                );
                 return;
             }
         };
         let payload = RedisIdempotencyPayload {
             state: "completed".to_string(),
             request_hash,
+            owner: None,
             status_code: Some(status_code),
             headers: Some(headers),
             body_b64: Some(BASE64.encode(&body)),
@@ -327,8 +360,11 @@ impl IdempotencyBackend for RedisIdempotencyBackend {
         let encoded = match serde_json::to_string(&payload) {
             Ok(s) => s,
             Err(err) => {
-                tracing::error!(error = %err, key = %key, "RedisIdempotencyBackend failed to serialize completed payload");
-                self.clear(key).await;
+                tracing::warn!(
+                    error = %err,
+                    key = %key,
+                    "RedisIdempotencyBackend failed to serialize completed payload; retaining processing lock until processing_ttl_ms expires"
+                );
                 return;
             }
         };
@@ -340,8 +376,11 @@ impl IdempotencyBackend for RedisIdempotencyBackend {
             .query_async(&mut conn)
             .await;
         if let Err(err) = res {
-            tracing::error!(error = %err, key = %key, "RedisIdempotencyBackend failed to persist completed record; clearing processing lock");
-            self.clear(key).await;
+            tracing::warn!(
+                error = %err,
+                key = %key,
+                "RedisIdempotencyBackend failed to persist completed record; retaining processing lock until processing_ttl_ms expires to prevent duplicate execution"
+            );
         }
     }
 
@@ -349,6 +388,25 @@ impl IdempotencyBackend for RedisIdempotencyBackend {
         use redis::AsyncCommands;
         if let Ok(mut conn) = self.conn.get().await {
             let _: std::result::Result<i32, _> = conn.del(self.key(key)).await;
+        }
+    }
+
+    async fn clear_if_owner(&self, key: &str, owner: &str) {
+        if let Ok(mut conn) = self.conn.get().await {
+            let script = redis::Script::new(
+                "local raw = redis.call('GET', KEYS[1]); \
+                 if not raw then return 0; end \
+                 local ok, parsed = pcall(cjson.decode, raw); \
+                 if ok and type(parsed) == 'table' and parsed.state == 'processing' and parsed.owner == ARGV[1] then \
+                   return redis.call('DEL', KEYS[1]); \
+                 end \
+                 return 0;",
+            );
+            let _: std::result::Result<i32, _> = script
+                .key(self.key(key))
+                .arg(owner)
+                .invoke_async(&mut conn)
+                .await;
         }
     }
 }
@@ -457,8 +515,21 @@ impl IdempotencyStore {
         key: &str,
         request_hash: Option<&str>,
     ) -> IdempotencyLookup {
+        let owner = uuid::Uuid::new_v4().to_string();
+        self.get_or_acquire_with_hash_and_owner(key, request_hash, &owner)
+            .await
+    }
+
+    pub async fn get_or_acquire_with_hash_and_owner(
+        &self,
+        key: &str,
+        request_hash: Option<&str>,
+        owner: &str,
+    ) -> IdempotencyLookup {
         if let Some(ref backend) = self.backend {
-            return backend.get_or_acquire_with_hash(key, request_hash).await;
+            return backend
+                .get_or_acquire_with_hash_and_owner(key, request_hash, owner)
+                .await;
         }
         let mut state = self.inner.write().await;
         let now = std::time::Instant::now();
@@ -493,6 +564,7 @@ impl IdempotencyStore {
             StoredRecord {
                 record: IdempotencyRecord::Processing,
                 request_hash: request_hash.map(ToString::to_string),
+                owner: Some(owner.to_string()),
                 created_at: now,
             },
         );
@@ -565,6 +637,7 @@ impl IdempotencyStore {
                     body: stored_body,
                 },
                 request_hash: request_hash.or(prev_hash),
+                owner: None,
                 created_at: std::time::Instant::now(),
             },
         );
@@ -577,6 +650,21 @@ impl IdempotencyStore {
         }
         let mut state = self.inner.write().await;
         state.remove_key(key);
+    }
+
+    pub async fn clear_if_owner(&self, key: &str, owner: &str) {
+        if let Some(ref backend) = self.backend {
+            backend.clear_if_owner(key, owner).await;
+            return;
+        }
+        let mut state = self.inner.write().await;
+        let matches_owner = state.records.get(key).is_some_and(|rec| {
+            matches!(rec.record, IdempotencyRecord::Processing)
+                && rec.owner.as_deref() == Some(owner)
+        });
+        if matches_owner {
+            state.remove_key(key);
+        }
     }
 
     pub async fn prune_expired(&self) {
@@ -678,6 +766,15 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
                 })
         })
         .or_else(|| {
+            req.headers()
+                .get("x-api-key")
+                .or_else(|| req.headers().get("api-key"))
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|k| format!("apikey:{k}"))
+        })
+        .or_else(|| {
             crate::security::extract_cookie_value(req.headers(), &cookie_name)
                 .map(|val| format!("session:{val}"))
         })
@@ -730,8 +827,9 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
 
     let req = axum::extract::Request::from_parts(req_parts, axum::body::Body::from(req_body_bytes));
 
+    let owner_token = uuid::Uuid::new_v4().to_string();
     match store
-        .get_or_acquire_with_hash(&scoped_key, Some(&body_hash))
+        .get_or_acquire_with_hash_and_owner(&scoped_key, Some(&body_hash), &owner_token)
         .await
     {
         IdempotencyLookup::Acquired => {}
@@ -781,8 +879,14 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         }) => {
             let status =
                 StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            let mut resp = (status, body).into_response();
+            let mut resp = Response::builder()
+                .status(status)
+                .body(axum::body::Body::from(body))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
             for (name, val) in headers {
+                if name.eq_ignore_ascii_case("content-length") {
+                    continue;
+                }
                 if let (Ok(hname), Ok(hval)) = (
                     HeaderName::from_bytes(name.as_bytes()),
                     HeaderValue::from_str(&val),
@@ -808,6 +912,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
     let mut lock_guard = IdempotencyProcessingGuard {
         store: store.clone(),
         key: scoped_key.clone(),
+        owner: owner_token.clone(),
         completed: false,
     };
 
@@ -823,6 +928,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
             || name_lower == "x-request-id"
             || name_lower == "connection"
             || name_lower == "transfer-encoding"
+            || name_lower == "content-length"
         {
             continue;
         }
@@ -840,7 +946,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         Err(_) => {
             lock_guard.completed = true;
             if (500..=599).contains(&status_code) {
-                store.clear(&scoped_key).await;
+                store.clear_if_owner(&scoped_key, &owner_token).await;
             } else {
                 // Mutation already succeeded downstream: record completion with empty body
                 // so retries never double-execute the side effect.
@@ -866,7 +972,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
 
     if (500..=599).contains(&status_code) {
         lock_guard.completed = true;
-        store.clear(&scoped_key).await;
+        store.clear_if_owner(&scoped_key, &owner_token).await;
         let mut final_resp = Response::from_parts(parts, axum::body::Body::from(body_bytes));
         final_resp
             .headers_mut()
@@ -895,17 +1001,21 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
 struct IdempotencyProcessingGuard {
     store: IdempotencyStore,
     key: String,
+    owner: String,
     completed: bool,
 }
 
 impl Drop for IdempotencyProcessingGuard {
     fn drop(&mut self) {
         if !self.completed {
-            let store = self.store.clone();
-            let key = self.key.clone();
-            tokio::spawn(async move {
-                store.clear(&key).await;
-            });
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let store = self.store.clone();
+                let key = self.key.clone();
+                let owner = self.owner.clone();
+                handle.spawn(async move {
+                    store.clear_if_owner(&key, &owner).await;
+                });
+            }
         }
     }
 }
@@ -1215,5 +1325,124 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(within_limit.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_idempotency_replay_strips_content_length_and_avoids_duplicate_content_type() {
+        use axum::body::Body;
+        use axum::routing::post;
+        use axum::Router;
+        use tower::ServiceExt;
+
+        let store = IdempotencyStore::new();
+        let app = Router::new()
+            .route(
+                "/orders",
+                post(|| async {
+                    let mut resp = axum::Json(serde_json::json!({ "id": 42 })).into_response();
+                    resp.headers_mut()
+                        .insert("content-length", HeaderValue::from_static("9999"));
+                    resp
+                }),
+            )
+            .layer(axum::middleware::from_fn(idempotency_middleware))
+            .layer(axum::Extension(store));
+
+        let req1 = Request::builder()
+            .method("POST")
+            .uri("/orders")
+            .header("Idempotency-Key", "hdr-test-1")
+            .body(Body::empty())
+            .unwrap();
+        let resp1 = app.clone().oneshot(req1).await.unwrap();
+        assert_eq!(resp1.status(), StatusCode::OK);
+        assert_eq!(resp1.headers().get("idempotency-status").unwrap(), "saved");
+
+        let req2 = Request::builder()
+            .method("POST")
+            .uri("/orders")
+            .header("Idempotency-Key", "hdr-test-1")
+            .body(Body::empty())
+            .unwrap();
+        let resp2 = app.oneshot(req2).await.unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        assert_eq!(resp2.headers().get("idempotency-status").unwrap(), "cached");
+
+        let content_types: Vec<&str> = resp2
+            .headers()
+            .get_all("content-type")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        assert_eq!(
+            content_types,
+            vec!["application/json"],
+            "replay must not duplicate content-type header"
+        );
+        let replay_cl = resp2
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok());
+        assert!(
+            replay_cl.is_none() || replay_cl == Some("9"),
+            "stale content-length header (9999) must be stripped on replay, got {replay_cl:?}"
+        );
+        let body = axum::body::to_bytes(resp2.into_body(), 1024).await.unwrap();
+        assert_eq!(body.as_ref(), br#"{"id":42}"#);
+    }
+
+    #[tokio::test]
+    async fn test_idempotency_api_key_auth_scope_isolation() {
+        use axum::body::Body;
+        use axum::routing::post;
+        use axum::Router;
+        use tower::ServiceExt;
+
+        let store = IdempotencyStore::new();
+        let counter = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let c = counter.clone();
+        let app = Router::new()
+            .route(
+                "/charge",
+                post(move || {
+                    let c = c.clone();
+                    async move {
+                        let n = c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        axum::Json(serde_json::json!({ "n": n }))
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn(idempotency_middleware))
+            .layer(axum::Extension(store));
+
+        let r1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/charge")
+                    .header("Idempotency-Key", "same-key")
+                    .header("x-api-key", "key-alpha")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1.headers().get("idempotency-status").unwrap(), "saved");
+
+        let r2 = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/charge")
+                    .header("Idempotency-Key", "same-key")
+                    .header("x-api-key", "key-beta")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r2.headers().get("idempotency-status").unwrap(), "saved");
+        assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }

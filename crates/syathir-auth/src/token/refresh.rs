@@ -103,6 +103,16 @@ impl RefreshTokenStore {
     /// Create a multi-node database-backed refresh token store (auto-ensures `auth_refresh_tokens`).
     #[cfg(feature = "database")]
     pub async fn database(db: Arc<syathir_orm::DatabaseConnection>) -> Result<Self> {
+        Self::database_with_options(db, true).await
+    }
+
+    /// Create a multi-node database-backed refresh token store, optionally running DDL to ensure
+    /// `auth_refresh_tokens`.
+    #[cfg(feature = "database")]
+    pub async fn database_with_options(
+        db: Arc<syathir_orm::DatabaseConnection>,
+        ensure_table: bool,
+    ) -> Result<Self> {
         let base = Self::from_env();
         let store = Self {
             access_ttl: base.access_ttl,
@@ -115,7 +125,9 @@ impl RefreshTokenStore {
                 ),
             },
         };
-        store.ensure_table().await?;
+        if ensure_table {
+            store.ensure_table().await?;
+        }
         Ok(store)
     }
 

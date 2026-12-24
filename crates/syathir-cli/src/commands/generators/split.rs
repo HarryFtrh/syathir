@@ -1485,7 +1485,7 @@ fn render_dockerfile(crate_name: &str, slug: &str, grpc: bool) -> String {
     };
     format!(
         r#"# Multi-stage production Dockerfile for the `{slug}` microservice.
-FROM rust:1.85-slim-bookworm AS builder
+FROM rust:1.94-slim-bookworm AS builder
 WORKDIR /app
 {protoc_install}COPY Cargo.toml Cargo.lock* ./
 COPY src ./src

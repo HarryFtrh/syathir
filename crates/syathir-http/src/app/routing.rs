@@ -1,5 +1,89 @@
 use super::*;
 
+const REDACTED_READINESS_ERROR: &str = "Readiness check failed";
+const DEFAULT_HEALTH_CHECK_TIMEOUT_SECS: u64 = 5;
+
+async fn evaluate_readiness_probes(
+    list: Vec<(String, Arc<ReadinessFn>)>,
+    redact_errors: bool,
+) -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
+    if list.is_empty() {
+        return (
+            axum::http::StatusCode::OK,
+            axum::Json(serde_json::json!({
+                "status": "ready",
+                "ready": true
+            })),
+        );
+    }
+
+    let timeout_secs = syathir_core::env_parse(
+        "HEALTH_CHECK_TIMEOUT_SECS",
+        DEFAULT_HEALTH_CHECK_TIMEOUT_SECS,
+    )
+    .unwrap_or(DEFAULT_HEALTH_CHECK_TIMEOUT_SECS)
+    .max(1);
+    let per_probe_timeout = std::time::Duration::from_secs(timeout_secs);
+
+    let futures = list.into_iter().map(|(name, probe_fn)| async move {
+        let outcome = match tokio::time::timeout(per_probe_timeout, probe_fn()).await {
+            Ok(res) => res,
+            Err(_) => Err(format!("Readiness probe timed out after {timeout_secs}s")),
+        };
+        (name, outcome)
+    });
+    let results = futures_util::future::join_all(futures).await;
+
+    let mut checks = serde_json::Map::new();
+    let mut failed: Vec<String> = Vec::new();
+    for (name, outcome) in results {
+        match outcome {
+            Ok(()) => {
+                checks.insert(name, serde_json::json!({ "status": "up" }));
+            }
+            Err(err) => {
+                if redact_errors {
+                    tracing::warn!(probe = %name, error = %err, "Readiness probe failed");
+                    failed.push(format!("{name}: {REDACTED_READINESS_ERROR}"));
+                    checks.insert(
+                        name,
+                        serde_json::json!({ "status": "down", "error": REDACTED_READINESS_ERROR }),
+                    );
+                } else {
+                    failed.push(format!("{name}: {err}"));
+                    checks.insert(name, serde_json::json!({ "status": "down", "error": err }));
+                }
+            }
+        }
+    }
+
+    if failed.is_empty() {
+        (
+            axum::http::StatusCode::OK,
+            axum::Json(serde_json::json!({
+                "status": "ready",
+                "ready": true,
+                "checks": checks
+            })),
+        )
+    } else {
+        let top_error = if redact_errors {
+            REDACTED_READINESS_ERROR.to_string()
+        } else {
+            failed.join("; ")
+        };
+        (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({
+                "status": "unhealthy",
+                "ready": false,
+                "error": top_error,
+                "checks": checks
+            })),
+        )
+    }
+}
+
 async fn readyz_handler(
     drain: Option<axum::extract::Extension<crate::drain::ConnectionDrainState>>,
     probes: Option<axum::extract::Extension<ReadinessProbes>>,
@@ -26,50 +110,7 @@ async fn readyz_handler(
         );
     };
 
-    if list.is_empty() {
-        return (
-            axum::http::StatusCode::OK,
-            axum::Json(serde_json::json!({
-                "status": "ready",
-                "ready": true
-            })),
-        );
-    }
-
-    let mut checks = serde_json::Map::new();
-    let mut failed: Vec<String> = Vec::new();
-    for (name, probe_fn) in list {
-        match probe_fn().await {
-            Ok(()) => {
-                checks.insert(name, serde_json::json!({ "status": "up" }));
-            }
-            Err(err) => {
-                failed.push(format!("{name}: {err}"));
-                checks.insert(name, serde_json::json!({ "status": "down", "error": err }));
-            }
-        }
-    }
-
-    if failed.is_empty() {
-        (
-            axum::http::StatusCode::OK,
-            axum::Json(serde_json::json!({
-                "status": "ready",
-                "ready": true,
-                "checks": checks
-            })),
-        )
-    } else {
-        (
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            axum::Json(serde_json::json!({
-                "status": "unhealthy",
-                "ready": false,
-                "error": failed.join("; "),
-                "checks": checks
-            })),
-        )
-    }
+    evaluate_readiness_probes(list, syathir_core::is_production_like()).await
 }
 
 impl App {
@@ -678,5 +719,47 @@ impl App {
             hook().await;
         }
         res
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failing_probe(msg: &'static str) -> Arc<ReadinessFn> {
+        Arc::new(move || Box::pin(async move { Err(msg.to_string()) }))
+    }
+
+    #[tokio::test]
+    async fn readyz_redacts_probe_errors_in_production_like_mode() {
+        let probes = vec![(
+            "postgres".to_string(),
+            failing_probe("password authentication failed for user \"admin\" at 10.0.0.5:5432"),
+        )];
+
+        let (status, axum::Json(body)) = evaluate_readiness_probes(probes.clone(), true).await;
+        assert_eq!(status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["status"], "unhealthy");
+        assert_eq!(body["ready"], false);
+        assert_eq!(body["error"], REDACTED_READINESS_ERROR);
+        assert_eq!(body["checks"]["postgres"]["status"], "down");
+        assert_eq!(
+            body["checks"]["postgres"]["error"],
+            REDACTED_READINESS_ERROR
+        );
+        let serialized = body.to_string();
+        assert!(!serialized.contains("10.0.0.5"));
+        assert!(!serialized.contains("password"));
+
+        let (dev_status, axum::Json(dev_body)) = evaluate_readiness_probes(probes, false).await;
+        assert_eq!(dev_status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        assert!(dev_body["error"]
+            .as_str()
+            .unwrap()
+            .contains("10.0.0.5:5432"));
+        assert!(dev_body["checks"]["postgres"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("password authentication failed"));
     }
 }

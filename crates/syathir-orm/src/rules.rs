@@ -3,20 +3,65 @@ use syathir_core::{Result, SyathirError};
 use crate::query_builder::{DbExec, GlobalScope, QueryBuilder};
 use crate::sql::IntoParam;
 
+/// Database validation rules (`exists`, `unique`, `unique_except`) that automatically
+/// enforce active isolation scopes from [`DbExec`].
+///
+/// # PostgreSQL Row-Level Security (RLS)
+/// For PostgreSQL tables protected by RLS policies (`current_setting('app.current_<scope>_id')`),
+/// pass a [`crate::ScopedTx`] obtained from [`crate::ScopedDb::transaction`] so `SET LOCAL`
+/// session variables are active alongside the application-level `GlobalScope` predicates.
 pub struct DbRule;
+
+fn scope_key_to_column(key: &str) -> String {
+    if key.ends_with("_id") {
+        key.to_string()
+    } else {
+        format!("{key}_id")
+    }
+}
+
+fn apply_active_scopes<'a, E: DbExec>(db: &'a E, mut qb: QueryBuilder<'a>) -> QueryBuilder<'a> {
+    for (k, v) in db.active_scopes() {
+        let col = scope_key_to_column(k);
+        let val = if db.is_string_scope(k) {
+            crate::Value::from(v.trim().to_string())
+        } else {
+            crate::scoped::parse_scope_value(v)
+        };
+        qb = qb.with_global_scope(GlobalScope::eq_locked(col, val));
+    }
+    qb
+}
 
 fn apply_required_scopes<'a, E: DbExec>(
     db: &'a E,
     mut qb: QueryBuilder<'a>,
     scope_cols: &[&str],
 ) -> Result<QueryBuilder<'a>> {
+    if scope_cols.is_empty() {
+        return Err(SyathirError::Validation(
+            "DbRule scoped check requires at least one scope column".into(),
+        ));
+    }
     let active = db.active_scopes();
     for &col in scope_cols {
-        let (_, val) = active
+        let (matched_k, val) = active
             .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(col))
+            .find(|(k, _)| {
+                k.eq_ignore_ascii_case(col)
+                    || col
+                        .strip_suffix("_id")
+                        .is_some_and(|base| k.eq_ignore_ascii_case(base))
+                    || k.strip_suffix("_id")
+                        .is_some_and(|base| col.eq_ignore_ascii_case(base))
+            })
             .ok_or(SyathirError::Forbidden)?;
-        qb = qb.with_global_scope(GlobalScope::eq_locked(col, val.clone()));
+        let bound = if db.is_string_scope(matched_k) || db.is_string_scope(col) {
+            crate::Value::from(val.trim().to_string())
+        } else {
+            crate::scoped::parse_scope_value(val)
+        };
+        qb = qb.with_global_scope(GlobalScope::eq_locked(col, bound));
     }
     Ok(qb)
 }
@@ -28,10 +73,8 @@ impl DbRule {
         column: &str,
         value: impl IntoParam,
     ) -> Result<bool> {
-        QueryBuilder::new_conn(db.as_query_conn(), table)
-            .where_eq(column, value)
-            .exists()
-            .await
+        let qb = QueryBuilder::new_conn(db.as_query_conn(), table).where_eq(column, value);
+        apply_active_scopes(db, qb).exists().await
     }
 
     pub async fn exists_scoped<E: DbExec>(
@@ -72,11 +115,10 @@ impl DbRule {
         id_column: &str,
         ignore_id: impl IntoParam,
     ) -> Result<bool> {
-        let taken = QueryBuilder::new_conn(db.as_query_conn(), table)
+        let qb = QueryBuilder::new_conn(db.as_query_conn(), table)
             .where_eq(column, value)
-            .where_ne(id_column, ignore_id)
-            .exists()
-            .await?;
+            .where_ne(id_column, ignore_id);
+        let taken = apply_active_scopes(db, qb).exists().await?;
         Ok(!taken)
     }
 
@@ -259,5 +301,73 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn db_rule_propagates_scoped_db_tenant_and_fails_closed_on_empty_scope_cols() {
+        let db = Db::memory().await.unwrap();
+        db.exec(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, email TEXT NOT NULL)",
+            (),
+        )
+        .await
+        .unwrap();
+        db.exec(
+            "INSERT INTO users (id, tenant_id, email) VALUES (1, 1, 'alice@example.com'), (2, 2, 'bob@example.com')",
+            (),
+        )
+        .await
+        .unwrap();
+
+        let t1 = db.for_tenant("1").unwrap();
+        let t2 = db.for_tenant("2").unwrap();
+
+        assert!(DbRule::exists(&t1, "users", "email", "alice@example.com")
+            .await
+            .unwrap());
+        assert!(!DbRule::exists(&t2, "users", "email", "alice@example.com")
+            .await
+            .unwrap());
+
+        assert!(!DbRule::unique(&t1, "users", "email", "alice@example.com")
+            .await
+            .unwrap());
+        assert!(DbRule::unique(&t2, "users", "email", "alice@example.com")
+            .await
+            .unwrap());
+
+        assert!(
+            DbRule::unique_except(&t1, "users", "email", "alice@example.com", "id", 1i64)
+                .await
+                .unwrap()
+        );
+        assert!(
+            DbRule::unique_except(&t1, "users", "email", "bob@example.com", "id", 1i64)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !DbRule::unique_except(&t2, "users", "email", "bob@example.com", "id", 99i64)
+                .await
+                .unwrap()
+        );
+
+        // apply_required_scopes must match base scope name ("tenant" -> "tenant_id") and bind typed value
+        assert!(
+            DbRule::exists_scoped(&t1, "users", "email", "alice@example.com", &["tenant_id"])
+                .await
+                .unwrap()
+        );
+        assert!(
+            !DbRule::exists_scoped(&t2, "users", "email", "alice@example.com", &["tenant_id"])
+                .await
+                .unwrap()
+        );
+
+        // Empty scope_cols must fail closed with Validation error
+        let err = DbRule::exists_scoped(&t1, "users", "email", "alice@example.com", &[])
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SyathirError::Validation(_)));
     }
 }
