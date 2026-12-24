@@ -74,6 +74,15 @@ pub trait Module: Send + Sync {
         Router::new()
     }
 
+    /// Build the module's router with read access to the [`App`] service container.
+    ///
+    /// Override this instead of [`Self::routes`] to resolve services registered in
+    /// [`Self::register`] (via `app.require::<MyService>()`) without storing a
+    /// `OnceLock` on the module struct. Defaults to delegating to [`Self::routes`].
+    fn routes_with_app(&self, _app: &App) -> Router {
+        self.routes()
+    }
+
     fn register(&self, _app: &mut App) {}
 
     fn try_register(&self, app: &mut App) -> syathir_core::Result<()> {
@@ -178,7 +187,7 @@ pub fn order_modules_by_dependencies<'a>(
 fn mount_module_router(app: &mut App, module: &dyn Module) {
     let name = module.name();
     let raw_prefix = module.prefix().trim();
-    let routes = module.routes();
+    let routes = module.routes_with_app(app);
 
     if raw_prefix.is_empty() || raw_prefix == "/" {
         tracing::info!(module = name, prefix = "/", "mounting root module routes");
@@ -489,5 +498,63 @@ mod tests {
         assert!(err
             .to_string()
             .contains("requires missing dependency module 'dep_a'"));
+    }
+
+    #[derive(Clone)]
+    struct StatelessService {
+        label: &'static str,
+    }
+
+    struct StatelessRoutesModule;
+
+    impl Module for StatelessRoutesModule {
+        fn name(&self) -> &'static str {
+            "stateless"
+        }
+
+        fn prefix(&self) -> &'static str {
+            "/stateless"
+        }
+
+        fn register(&self, app: &mut App) {
+            app.provide(StatelessService {
+                label: "no-oncelock",
+            });
+        }
+
+        fn routes_with_app(&self, app: &App) -> Router {
+            let svc = app.require::<StatelessService>();
+            Router::new().route(
+                "/ping",
+                axum::routing::get({
+                    let label = svc.label;
+                    move || async move { label }
+                }),
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn test_routes_with_app_resolves_registered_services_without_oncelock() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let router = App::with_config(Default::default())
+            .module(&StatelessRoutesModule)
+            .into_router();
+
+        let resp = router
+            .oneshot(
+                Request::builder()
+                    .uri("/stateless/ping")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(body.as_ref(), b"no-oncelock");
     }
 }

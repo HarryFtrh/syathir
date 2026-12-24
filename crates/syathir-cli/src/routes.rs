@@ -563,20 +563,42 @@ mod tests {
     }
 
     #[test]
-    fn test_scan_sample_app_finds_lib_routes() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/sample_app");
-        if !root.exists() {
-            return;
-        }
-        let routes = scan_routes(&root).unwrap();
+    fn test_scan_project_finds_lib_and_module_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src/modules/catalog")).unwrap();
+        std::fs::write(
+            root.join("src/lib.rs"),
+            r#"
+            pub fn app() -> Router {
+                Router::new()
+                    .route("/", get(home))
+                    .route("/queue/dispatch", post(dispatch))
+                    .route("/storage/file", post(upload).get(download))
+            }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/modules/catalog/mod.rs"),
+            r#"
+            impl Module for CatalogModule {
+                fn name(&self) -> &'static str { "catalog" }
+                fn prefix(&self) -> &'static str { "/catalog" }
+                fn routes_with_app(&self, _app: &App) -> Router {
+                    Router::new().route("/products", get(list_products).post(create_product))
+                }
+            }
+            "#,
+        )
+        .unwrap();
+
+        let routes = scan_routes(root).unwrap();
         for (m, p) in [
             ("GET", "/"),
             ("POST", "/queue/dispatch"),
             ("POST", "/storage/file"),
             ("GET", "/storage/file"),
-            ("GET", "/limited/action"),
-            ("POST", "/payments/charge"),
-            ("GET", "/docs/openapi.json"),
             ("GET", "/catalog/products"),
             ("POST", "/catalog/products"),
         ] {

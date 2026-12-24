@@ -2226,25 +2226,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
-name = "sample_app"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "axum",
- "hex",
- "hmac",
- "serde",
- "serde_json",
- "sha2",
- "syathir",
- "tokio",
- "tokio-util",
- "tower",
- "tracing",
- "validator",
-]
-
-[[package]]
 name = "schannel"
 version = "0.1.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2993,7 +2974,6 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",
