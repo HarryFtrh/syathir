@@ -19,6 +19,84 @@ use crate::search::query::{RawSearchResult, SearchQuery};
 )]
 pub(crate) const INTERNAL_DOC_ID_FIELD: &str = "_syathir_doc_id";
 
+#[cfg(any(
+    feature = "elasticsearch",
+    feature = "opensearch",
+    feature = "meilisearch"
+))]
+const DEFAULT_SEARCH_MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+#[cfg(any(
+    feature = "elasticsearch",
+    feature = "opensearch",
+    feature = "meilisearch"
+))]
+const SEARCH_MAX_ERR_BYTES: usize = 64 * 1024;
+
+#[cfg(any(
+    feature = "elasticsearch",
+    feature = "opensearch",
+    feature = "meilisearch"
+))]
+pub(crate) fn search_max_response_bytes() -> usize {
+    syathir_core::env_parse(
+        "SEARCH_MAX_RESPONSE_BYTES",
+        DEFAULT_SEARCH_MAX_RESPONSE_BYTES,
+    )
+    .unwrap_or(DEFAULT_SEARCH_MAX_RESPONSE_BYTES)
+}
+
+/// Read an upstream search HTTP response body with a hard byte ceiling to prevent OOM.
+#[cfg(any(
+    feature = "elasticsearch",
+    feature = "opensearch",
+    feature = "meilisearch"
+))]
+pub(crate) async fn read_http_text_bounded(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    context: &str,
+) -> Result<String> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
+        syathir_core::SyathirError::Internal(format!("{context}: {}", e.without_url()))
+    })? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(syathir_core::SyathirError::Internal(format!(
+                "{context}: response exceeded maximum size of {max_bytes} bytes"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// Read a bounded error body (up to 64 KiB) from an upstream search engine.
+#[cfg(any(
+    feature = "elasticsearch",
+    feature = "opensearch",
+    feature = "meilisearch"
+))]
+pub(crate) async fn read_http_error_bounded(resp: reqwest::Response) -> String {
+    read_http_text_bounded(resp, SEARCH_MAX_ERR_BYTES, "search error body")
+        .await
+        .unwrap_or_default()
+}
+
+/// Read and parse a JSON body from an upstream search engine with a hard byte ceiling.
+#[cfg(any(
+    feature = "elasticsearch",
+    feature = "opensearch",
+    feature = "meilisearch"
+))]
+pub(crate) async fn read_http_json_bounded(
+    resp: reqwest::Response,
+    context: &str,
+) -> Result<serde_json::Value> {
+    let text = read_http_text_bounded(resp, search_max_response_bytes(), context).await?;
+    serde_json::from_str(&text)
+        .map_err(|e| syathir_core::SyathirError::Internal(format!("{context}: {e}")))
+}
+
 /// Extract the primary tenant scope value from a document's scopes map.
 pub(crate) fn extract_tenant_scope<'a>(
     scopes: &'a HashMap<String, String>,

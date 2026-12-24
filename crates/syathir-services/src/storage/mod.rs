@@ -236,20 +236,15 @@ fn validate_relative_path(path: &str) -> Result<&str> {
     Ok(path)
 }
 
-#[cfg(target_os = "linux")]
-#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
-pub(crate) const O_NOFOLLOW: i32 = 0o100000;
-#[cfg(target_os = "linux")]
-#[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
-pub(crate) const O_NOFOLLOW: i32 = 0o400000;
 #[cfg(any(
+    target_os = "linux",
     target_os = "macos",
     target_os = "freebsd",
     target_os = "openbsd",
     target_os = "netbsd",
     target_os = "dragonfly"
 ))]
-pub(crate) const O_NOFOLLOW: i32 = 0x0100;
+pub(crate) use syathir_core::O_NOFOLLOW;
 
 fn map_open_error(e: std::io::Error, path: &str) -> SyathirError {
     if e.kind() == std::io::ErrorKind::NotFound {

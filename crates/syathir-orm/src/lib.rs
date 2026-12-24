@@ -11,7 +11,6 @@ pub mod ddl_ext;
 pub mod decimal;
 pub mod driver;
 mod migrate;
-pub mod outbox;
 #[cfg(feature = "postgres")]
 pub mod pg_ext;
 pub mod profiler;
@@ -90,13 +89,11 @@ pub use migrate::{
     boot_database, boot_database_url, boot_sqlite, default_migrator, default_seeder, env_flag,
     resolve_database_url, MigrationFile, MigrationStatus, Migrator, SqlSeeder,
 };
-#[allow(deprecated)]
-pub use outbox::{Outbox, OutboxMessage, OutboxRelayReport};
 #[cfg(feature = "postgres")]
-#[allow(deprecated)]
 pub use pg_ext::{
-    build_copy_to_stdout_sql, pg_advisory_lock, pg_advisory_unlock, pg_advisory_xact_lock,
-    pg_copy_csv_out, pg_lock_key, pg_try_advisory_lock, pg_try_advisory_xact_lock,
+    acquire_pg_advisory_lock, build_copy_to_stdout_sql, pg_advisory_xact_lock, pg_copy_csv_out,
+    pg_lock_key, pg_try_advisory_xact_lock, try_acquire_pg_advisory_lock, with_pg_advisory_lock,
+    PgAdvisoryLockGuard,
 };
 pub use replicated::{classify_statement, QueryIntent, ReplicatedDb};
 pub use uuid::Uuid;
@@ -233,25 +230,12 @@ pub(crate) fn fnv1a_i64(input: &str) -> i64 {
 }
 
 pub(crate) fn redact_url_credentials_with(url: &str, replacement: &str) -> String {
-    let trimmed = url.trim();
-    if let Some(scheme_end) = trimmed.find("://") {
-        let after_scheme = &trimmed[scheme_end + 3..];
-        let authority_end = after_scheme
-            .find(['/', '?', '#'])
-            .unwrap_or(after_scheme.len());
-        let authority = &after_scheme[..authority_end];
-        if let Some(at_pos) = authority.rfind('@') {
-            let prefix = &trimmed[..scheme_end + 3];
-            let rest = &after_scheme[at_pos + 1..];
-            return format!("{prefix}{replacement}@{rest}");
-        }
-    }
-    trimmed.to_string()
+    syathir_core::proxy::redact_url_credentials_with(url, replacement)
 }
 
 /// Redact userinfo credentials (`user:pass@`) from a database connection URL while keeping query `@` parameters intact.
 pub fn redact_database_url(url: &str) -> String {
-    redact_url_credentials_with(url, "***")
+    syathir_core::proxy::redact_url_credentials(url)
 }
 
 pub async fn migrate(app_root: impl AsRef<std::path::Path>) -> Result<Vec<String>> {

@@ -57,14 +57,6 @@ impl AcmeConfig {
         })
     }
 
-    #[deprecated(
-        since = "3.1.0",
-        note = "Use `AcmeConfig::try_new()` instead to avoid panicking on invalid input."
-    )]
-    pub fn new(domain: impl Into<String>, contact_email: impl Into<String>) -> Self {
-        Self::try_new(domain, contact_email).unwrap_or_else(|e| panic!("Invalid AcmeConfig: {e}"))
-    }
-
     pub fn try_new(
         domain: impl Into<String>,
         contact_email: impl Into<String>,

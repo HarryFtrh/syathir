@@ -116,12 +116,11 @@ impl MeilisearchEngine {
                 ))
             })?;
         let status = resp.status();
-        let body: serde_json::Value = resp.json().await.map_err(|e| {
-            SyathirError::Internal(format!(
-                "Meilisearch update_settings decode: {}",
-                e.without_url()
-            ))
-        })?;
+        let body: serde_json::Value = crate::search::engine::read_http_json_bounded(
+            resp,
+            "Meilisearch update_settings decode",
+        )
+        .await?;
         if !status.is_success() {
             return Err(SyathirError::Internal(format!(
                 "Meilisearch update_settings HTTP {}: {body}",
@@ -169,9 +168,10 @@ impl MeilisearchEngine {
     /// Poll `/tasks/{task_uid}` until the task succeeds, fails, or times out.
     pub async fn wait_for_task(&self, task_uid: u64, timeout: std::time::Duration) -> Result<()> {
         let now = std::time::Instant::now();
-        let deadline = now
-            .checked_add(timeout)
-            .unwrap_or_else(|| now + std::time::Duration::from_secs(315_360_000));
+        let deadline = now.checked_add(timeout).unwrap_or_else(|| {
+            now.checked_add(std::time::Duration::from_secs(315_360_000))
+                .unwrap_or(now)
+        });
         loop {
             let resp = self
                 .request_builder(reqwest::Method::GET, &format!("/tasks/{task_uid}"))?
@@ -183,9 +183,9 @@ impl MeilisearchEngine {
                         e.without_url()
                     ))
                 })?;
-            let body: serde_json::Value = resp.json().await.map_err(|e| {
-                SyathirError::Internal(format!("Meilisearch task decode: {}", e.without_url()))
-            })?;
+            let body: serde_json::Value =
+                crate::search::engine::read_http_json_bounded(resp, "Meilisearch task decode")
+                    .await?;
             match body.get("status").and_then(|v| v.as_str()) {
                 Some("succeeded") => return Ok(()),
                 Some("failed") | Some("canceled") => {
@@ -323,9 +323,8 @@ impl SearchEngine for MeilisearchEngine {
             )));
         }
 
-        let resp_json: serde_json::Value = resp.json().await.map_err(|e| {
-            SyathirError::Internal(format!("Invalid Meilisearch JSON: {}", e.without_url()))
-        })?;
+        let resp_json: serde_json::Value =
+            crate::search::engine::read_http_json_bounded(resp, "Invalid Meilisearch JSON").await?;
 
         let empty_hits = Vec::new();
         let hits_arr = resp_json["hits"].as_array().unwrap_or(&empty_hits);
@@ -459,7 +458,7 @@ impl SearchEngine for MeilisearchEngine {
             })?;
         if !filter_resp.status().is_success() {
             let status = filter_resp.status();
-            let err_text = filter_resp.text().await.unwrap_or_default();
+            let err_text = crate::search::engine::read_http_error_bounded(filter_resp).await;
             // Indexes without `_syathir_doc_id` in `filterableAttributes` return 400
             // `invalid_search_filter`; tolerate that only for non-tenant indexes.
             if !(status.as_u16() == 400 && err_text.contains("invalid_search_filter")) {

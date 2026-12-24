@@ -51,22 +51,6 @@ impl WebhookChannel for LogWebhookChannel {
 }
 
 #[cfg(feature = "http-client")]
-struct SafeWebhookDnsResolver;
-
-#[cfg(feature = "http-client")]
-impl reqwest::dns::Resolve for SafeWebhookDnsResolver {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let host = name.as_str().to_string();
-        Box::pin(async move {
-            let addrs = syathir_core::proxy::resolve_safe_host(&host)
-                .await
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
-            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
-        })
-    }
-}
-
-#[cfg(feature = "http-client")]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WebhookDeliveryResult {
     pub webhook_id: String,
@@ -141,7 +125,7 @@ impl HttpWebhookChannel {
             .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none());
         if !allow_private_ips {
-            builder = builder.dns_resolver(std::sync::Arc::new(SafeWebhookDnsResolver));
+            builder = builder.dns_resolver(std::sync::Arc::new(crate::SafeOutboundDnsResolver));
         }
         builder
             .build()

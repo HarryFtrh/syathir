@@ -460,6 +460,29 @@ pub async fn resolve_safe_host(host: &str) -> std::io::Result<Vec<std::net::Sock
     Ok(safe)
 }
 
+/// Redact userinfo credentials (`user:pass@`) from a URL while keeping query `@` parameters intact.
+pub fn redact_url_credentials_with(url: &str, replacement: &str) -> String {
+    let trimmed = url.trim();
+    if let Some(scheme_end) = trimmed.find("://") {
+        let after_scheme = &trimmed[scheme_end + 3..];
+        let authority_end = after_scheme
+            .find(['/', '?', '#'])
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..authority_end];
+        if let Some(at_pos) = authority.rfind('@') {
+            let prefix = &trimmed[..scheme_end + 3];
+            let rest = &after_scheme[at_pos + 1..];
+            return format!("{prefix}{replacement}@{rest}");
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Redact userinfo credentials (`user:pass@`) from a URL with `"***"`.
+pub fn redact_url_credentials(url: &str) -> String {
+    redact_url_credentials_with(url, "***")
+}
+
 pub fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     use subtle::ConstantTimeEq;
     a.len() == b.len() && bool::from(a.ct_eq(b))

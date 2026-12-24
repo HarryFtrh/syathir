@@ -95,9 +95,6 @@ pub use syathir_orm::{
     QueryProfiler, QueryRecord, Record as RecordTrait, Row, RowExt, RustMigrator, Schema,
     SchemaStatement, ScopedDb, ScopedTx, SimplePage, SqlExt, Tx, WhereGroup, MAX_PER_PAGE,
 };
-#[cfg(feature = "orm")]
-#[allow(deprecated)]
-pub use syathir_orm::{Outbox, OutboxRelayReport};
 #[cfg(feature = "feature")]
 pub use syathir_services::feature;
 #[cfg(all(feature = "feature", feature = "database-feature"))]

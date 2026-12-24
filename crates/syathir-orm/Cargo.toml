@@ -20,7 +20,15 @@ postgres = ["sqlx/postgres"]
 mysql = ["sqlx/mysql"]
 http = ["dep:axum"]
 clickhouse = ["dep:reqwest"]
-column-encryption = ["dep:aes-gcm", "dep:zeroize"]
+column-encryption = [
+    "dep:aes-gcm",
+    "dep:base64",
+    "dep:getrandom",
+    "dep:hex",
+    "dep:hmac",
+    "dep:sha2",
+    "dep:zeroize",
+]
 # All SQL backends (heavier compile).
 full = ["sqlite", "postgres", "mysql", "http", "clickhouse", "column-encryption"]
 
@@ -28,17 +36,17 @@ full = ["sqlite", "postgres", "mysql", "http", "clickhouse", "column-encryption"
 aes-gcm = { workspace = true, optional = true }
 async-trait = { workspace = true }
 axum = { workspace = true, optional = true }
-base64 = { workspace = true }
+base64 = { workspace = true, optional = true }
 chrono = { workspace = true }
 dotenvy = { workspace = true }
 futures-util = { workspace = true }
-getrandom = { workspace = true }
-hex = { workspace = true }
-hmac = { workspace = true }
+getrandom = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
+hmac = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
-sha2 = { workspace = true }
+sha2 = { workspace = true, optional = true }
 sqlx = { workspace = true }
 syathir-core = { workspace = true }
 syathir-macros = { workspace = true }

@@ -161,12 +161,52 @@ impl AppState {
             services,
         }
     }
+}
 
-    #[deprecated(note = "logging is initialized by syathir-http App")]
-    pub fn boot_logging(&self) {
-        // Logging subscriber initialization lives in `syathir-http` (behind the `telemetry` feature)
-        // so `syathir-core` stays feature-free and never triggers workspace-wide feature rebuilds.
+/// Platform `O_NOFOLLOW` open flag for symlink-safe file access on Unix.
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+pub const O_NOFOLLOW: i32 = 0o100000;
+/// Platform `O_NOFOLLOW` open flag for symlink-safe file access on Unix.
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
+pub const O_NOFOLLOW: i32 = 0o400000;
+/// Platform `O_NOFOLLOW` open flag for symlink-safe file access on Unix.
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+pub const O_NOFOLLOW: i32 = 0x0100;
+
+/// Open a regular file for reading while refusing to follow a final-component symlink
+/// (`O_NOFOLLOW` on Unix), closing `symlink_metadata` → `open` TOCTOU races.
+pub fn open_file_nofollow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(O_NOFOLLOW);
     }
+    let file = opts.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Path is not a regular file",
+        ));
+    }
+    Ok(file)
 }
 
 #[cfg(test)]

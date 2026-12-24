@@ -89,9 +89,10 @@ impl InMemoryScheduleLockDriver {
                 return Ok(false);
             }
         }
-        let expires_at = now
-            .checked_add(ttl)
-            .unwrap_or_else(|| now + Duration::from_secs(315_360_000));
+        let expires_at = now.checked_add(ttl).unwrap_or_else(|| {
+            now.checked_add(Duration::from_secs(315_360_000))
+                .unwrap_or(now)
+        });
         map.insert(key.to_string(), (owner.to_string(), expires_at));
         Ok(true)
     }
@@ -101,9 +102,10 @@ impl InMemoryScheduleLockDriver {
         let now = Instant::now();
         if let Some((current_owner, exp)) = map.get_mut(key) {
             if *exp > now && current_owner == owner {
-                *exp = now
-                    .checked_add(ttl)
-                    .unwrap_or_else(|| now + Duration::from_secs(315_360_000));
+                *exp = now.checked_add(ttl).unwrap_or_else(|| {
+                    now.checked_add(Duration::from_secs(315_360_000))
+                        .unwrap_or(now)
+                });
                 return Ok(true);
             }
         }

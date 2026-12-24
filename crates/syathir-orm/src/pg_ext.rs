@@ -205,54 +205,6 @@ pub fn pg_lock_key(name: &str) -> i64 {
     crate::fnv1a_i64(name)
 }
 
-#[cfg(feature = "postgres")]
-#[deprecated(
-    note = "Session advisory locks on a pool can acquire/unlock on different connections; use `with_pg_advisory_lock` or `acquire_pg_advisory_lock` instead."
-)]
-pub async fn pg_advisory_lock(db: &Db, key: i64) -> Result<()> {
-    let pool = db.conn.as_pg_pool().ok_or_else(|| {
-        SyathirError::Config("pg_advisory_lock requires a PostgreSQL connection".into())
-    })?;
-    sqlx::query("SELECT pg_advisory_lock($1)")
-        .bind(key)
-        .execute(pool)
-        .await
-        .map_err(|e| SyathirError::Database(e.to_string()))?;
-    Ok(())
-}
-
-#[cfg(feature = "postgres")]
-#[deprecated(
-    note = "Session advisory locks on a pool can acquire/unlock on different connections; use `try_acquire_pg_advisory_lock` instead."
-)]
-pub async fn pg_try_advisory_lock(db: &Db, key: i64) -> Result<bool> {
-    let pool = db.conn.as_pg_pool().ok_or_else(|| {
-        SyathirError::Config("pg_try_advisory_lock requires a PostgreSQL connection".into())
-    })?;
-    let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-        .bind(key)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| SyathirError::Database(e.to_string()))?;
-    Ok(acquired)
-}
-
-#[cfg(feature = "postgres")]
-#[deprecated(
-    note = "Session advisory locks on a pool can acquire/unlock on different connections; use `with_pg_advisory_lock` or `PgAdvisoryLockGuard::unlock` instead."
-)]
-pub async fn pg_advisory_unlock(db: &Db, key: i64) -> Result<bool> {
-    let pool = db.conn.as_pg_pool().ok_or_else(|| {
-        SyathirError::Config("pg_advisory_unlock requires a PostgreSQL connection".into())
-    })?;
-    let released: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
-        .bind(key)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| SyathirError::Database(e.to_string()))?;
-    Ok(released)
-}
-
 /// Cancel-safe RAII guard for a PostgreSQL session-level advisory lock held on a
 /// dedicated pooled connection.
 ///

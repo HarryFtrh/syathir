@@ -194,7 +194,9 @@ pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
     // 2. .env & APP_KEY
     let env_path = root.join(".env");
     let dotenv = if env_path.exists() {
-        let content = std::fs::read_to_string(&env_path).unwrap_or_default();
+        let content = tokio::fs::read_to_string(&env_path)
+            .await
+            .unwrap_or_default();
         checks.push(DoctorCheck {
             name: "env_file".into(),
             status: CheckStatus::Ok,
@@ -429,7 +431,8 @@ pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
-    let gitignore_protects_env = std::fs::read_to_string(root.join(".gitignore"))
+    let gitignore_protects_env = tokio::fs::read_to_string(root.join(".gitignore"))
+        .await
         .map(|s| s.lines().any(|l| l.trim() == ".env"))
         .unwrap_or(false);
     checks.push(if !has_git {

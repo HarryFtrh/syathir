@@ -305,7 +305,7 @@ impl ElasticsearchEngine {
                 ))
             })?;
         if resp.status().is_success() || resp.status().as_u16() == 400 {
-            let text = resp.text().await.unwrap_or_default();
+            let text = crate::search::engine::read_http_error_bounded(resp).await;
             if text.contains("resource_already_exists_exception") || !text.contains("\"error\"") {
                 return Ok(());
             }
@@ -314,7 +314,7 @@ impl ElasticsearchEngine {
             )));
         }
         let status = resp.status().as_u16();
-        let text = resp.text().await.unwrap_or_default();
+        let text = crate::search::engine::read_http_error_bounded(resp).await;
         Err(SyathirError::Internal(format!(
             "Elasticsearch create_index HTTP {status}: {text}"
         )))
@@ -337,7 +337,7 @@ impl ElasticsearchEngine {
             Ok(())
         } else {
             let status = resp.status().as_u16();
-            let text = resp.text().await.unwrap_or_default();
+            let text = crate::search::engine::read_http_error_bounded(resp).await;
             Err(SyathirError::Internal(format!(
                 "Elasticsearch delete_index HTTP {status}: {text}"
             )))
@@ -359,12 +359,9 @@ impl ElasticsearchEngine {
                 ))
             })?;
         let status = resp.status();
-        let body: Value = resp.json().await.map_err(|e| {
-            SyathirError::Internal(format!(
-                "Elasticsearch JSON decode error: {}",
-                e.without_url()
-            ))
-        })?;
+        let body: Value =
+            crate::search::engine::read_http_json_bounded(resp, "Elasticsearch JSON decode error")
+                .await?;
         if !status.is_success() {
             return Err(SyathirError::Internal(format!(
                 "Elasticsearch search_raw HTTP {}: {}",
@@ -461,18 +458,17 @@ impl SearchEngine for ElasticsearchEngine {
         }
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
-            let text = resp.text().await.unwrap_or_default();
+            let text = crate::search::engine::read_http_error_bounded(resp).await;
             return Err(SyathirError::Internal(format!(
                 "Elasticsearch search HTTP {status}: {text}"
             )));
         }
 
-        let payload: Value = resp.json().await.map_err(|e| {
-            SyathirError::Internal(format!(
-                "Elasticsearch response parse error: {}",
-                e.without_url()
-            ))
-        })?;
+        let payload: Value = crate::search::engine::read_http_json_bounded(
+            resp,
+            "Elasticsearch response parse error",
+        )
+        .await?;
 
         let total = payload
             .pointer("/hits/total/value")
@@ -576,12 +572,9 @@ impl SearchEngine for ElasticsearchEngine {
             })?;
 
         let status = resp.status();
-        let body: Value = resp.json().await.map_err(|e| {
-            SyathirError::Internal(format!(
-                "Elasticsearch _bulk parse error: {}",
-                e.without_url()
-            ))
-        })?;
+        let body: Value =
+            crate::search::engine::read_http_json_bounded(resp, "Elasticsearch _bulk parse error")
+                .await?;
         if !status.is_success() {
             return Err(SyathirError::Internal(format!(
                 "Elasticsearch _bulk HTTP {}: {}",
@@ -641,7 +634,7 @@ impl SearchEngine for ElasticsearchEngine {
 
         if !resp.status().is_success() && resp.status().as_u16() != 404 {
             let status = resp.status().as_u16();
-            let text = resp.text().await.unwrap_or_default();
+            let text = crate::search::engine::read_http_error_bounded(resp).await;
             return Err(SyathirError::Internal(format!(
                 "Elasticsearch bulk delete HTTP {status}: {text}"
             )));
@@ -677,7 +670,7 @@ impl SearchEngine for ElasticsearchEngine {
             })?;
         if !dbq_resp.status().is_success() && dbq_resp.status().as_u16() != 404 {
             let status = dbq_resp.status().as_u16();
-            let text = dbq_resp.text().await.unwrap_or_default();
+            let text = crate::search::engine::read_http_error_bounded(dbq_resp).await;
             return Err(SyathirError::Internal(format!(
                 "Elasticsearch composite delete_by_query HTTP {status}: {text}"
             )));
@@ -750,7 +743,7 @@ impl SearchEngine for ElasticsearchEngine {
 
         if !resp.status().is_success() && resp.status().as_u16() != 404 {
             let status = resp.status().as_u16();
-            let text = resp.text().await.unwrap_or_default();
+            let text = crate::search::engine::read_http_error_bounded(resp).await;
             return Err(SyathirError::Internal(format!(
                 "Elasticsearch scoped delete HTTP {status}: {text}"
             )));
@@ -779,7 +772,7 @@ impl SearchEngine for ElasticsearchEngine {
             Ok(())
         } else {
             let status = resp.status().as_u16();
-            let text = resp.text().await.unwrap_or_default();
+            let text = crate::search::engine::read_http_error_bounded(resp).await;
             Err(SyathirError::Internal(format!(
                 "Elasticsearch flush_index HTTP {status}: {text}"
             )))

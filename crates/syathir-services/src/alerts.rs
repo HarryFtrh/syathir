@@ -201,40 +201,6 @@ impl ScheduleAlertSink for CallbackAlertSink {
 }
 
 #[cfg(feature = "http-client")]
-struct SafeAlertDnsResolver;
-
-#[cfg(feature = "http-client")]
-impl reqwest::dns::Resolve for SafeAlertDnsResolver {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let host = name.as_str().to_string();
-        Box::pin(async move {
-            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
-                .await
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
-                .collect();
-            let allow_private = syathir_core::env_bool("OUTBOUND_ALLOW_PRIVATE_NET", false)
-                || syathir_core::env_bool("SYATHIR_ALLOW_PRIVATE_WEBHOOKS", false);
-            let mut safe = Vec::with_capacity(addrs.len());
-            for addr in addrs {
-                if !allow_private && syathir_core::proxy::is_private_or_reserved_ip(&addr.ip()) {
-                    return Err(Box::new(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        format!(
-                            "Blocked webhook alert to private/reserved IP {} for host {host}",
-                            addr.ip()
-                        ),
-                    ))
-                        as Box<dyn std::error::Error + Send + Sync>);
-                }
-                safe.push(addr);
-            }
-            let iter: reqwest::dns::Addrs = Box::new(safe.into_iter());
-            Ok(iter)
-        })
-    }
-}
-
-#[cfg(feature = "http-client")]
 #[derive(Clone)]
 pub struct WebhookAlertSink {
     client: std::result::Result<reqwest::Client, String>,
@@ -251,7 +217,7 @@ impl WebhookAlertSink {
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(timeout_secs))
             .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(Arc::new(SafeAlertDnsResolver))
+            .dns_resolver(Arc::new(crate::SafeOutboundDnsResolver))
             .build()
             .map_err(|e| format!("Failed to build SSRF-hardened WebhookAlertSink client: {e}"));
         Self {
@@ -270,7 +236,7 @@ impl WebhookAlertSink {
         self.client = reqwest::Client::builder()
             .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(Arc::new(SafeAlertDnsResolver))
+            .dns_resolver(Arc::new(crate::SafeOutboundDnsResolver))
             .build()
             .map_err(|e| format!("Failed to build SSRF-hardened WebhookAlertSink client: {e}"));
         self

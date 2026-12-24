@@ -285,31 +285,39 @@ async fn live_postgres_orm_transactions_locking_outbox_queue_and_auth() {
     assert_eq!(t1_rows.len(), 2);
     assert!(t1_rows.iter().all(|r| r.tenant_id == 1));
 
-    // 8. Transactional Outbox on Postgres (rollback discards, commit persists & claim_batch with SKIP LOCKED)
-    #[allow(deprecated)]
+    // 8. Transactional Outbox on Postgres (rollback discards, commit persists & poll_and_dispatch)
     {
-        syathir::orm::Outbox::ensure_table(&db)
-            .await
-            .expect("outbox ensure_table");
+        let outbox = syathir::event::DatabaseOutbox::from_db(&db);
+        outbox.ensure_table().await.expect("outbox ensure_table");
         let tx_rb = db.begin().await.expect("begin rollback tx");
-        syathir::orm::Outbox::enqueue(&tx_rb, "pg.rolled.back", "agg-1", &json!({ "ok": false }))
+        outbox
+            .record_in_tx(&tx_rb, "pg.rolled.back", &json!({ "ok": false }))
             .await
             .expect("enqueue in tx");
         tx_rb.rollback().await.expect("rollback tx");
 
         let tx_ok = db.begin().await.expect("begin commit tx");
-        syathir::orm::Outbox::enqueue(&tx_ok, "pg.committed", "agg-2", &json!({ "ok": true }))
+        outbox
+            .record_in_tx(&tx_ok, "pg.committed", &json!({ "ok": true }))
             .await
             .expect("enqueue committed");
         tx_ok.commit().await.expect("commit tx");
 
-        let claim_tx = db.begin().await.expect("begin claim tx");
-        let claimed = syathir::orm::Outbox::claim_batch(&claim_tx, 50)
+        let seen = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+        let seen_c = seen.clone();
+        outbox
+            .poll_and_dispatch(50, move |msg| {
+                let seen_c = seen_c.clone();
+                async move {
+                    seen_c.lock().await.push(msg.topic);
+                    Ok(())
+                }
+            })
             .await
-            .expect("claim_batch FOR UPDATE SKIP LOCKED");
-        claim_tx.commit().await.expect("commit claim tx");
-        assert!(claimed.iter().any(|m| m.topic == "pg.committed"));
-        assert!(!claimed.iter().any(|m| m.topic == "pg.rolled.back"));
+            .expect("poll_and_dispatch");
+        let topics = seen.lock().await;
+        assert!(topics.iter().any(|t| t == "pg.committed"));
+        assert!(!topics.iter().any(|t| t == "pg.rolled.back"));
     }
 
     // 9. DatabaseTokenStore on Postgres

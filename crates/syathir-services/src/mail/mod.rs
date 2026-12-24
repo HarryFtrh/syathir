@@ -10,32 +10,9 @@ use syathir_core::Result;
 use tokio::sync::RwLock;
 
 /// Open an attachment file refusing to follow a final-component symlink
-/// (`O_NOFOLLOW` on Unix) to close the `symlink_metadata` -> `open` TOCTOU window.
+/// (`O_NOFOLLOW` on Unix) via `syathir_core::open_file_nofollow`.
 fn open_attachment_nofollow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-        const O_NOFOLLOW: i32 = 0o100000;
-        #[cfg(all(
-            target_os = "linux",
-            not(any(target_arch = "aarch64", target_arch = "arm"))
-        ))]
-        const O_NOFOLLOW: i32 = 0o400000;
-        #[cfg(not(target_os = "linux"))]
-        const O_NOFOLLOW: i32 = 0x0100;
-        opts.custom_flags(O_NOFOLLOW);
-    }
-    let file = opts.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "Attachment path is not a regular file",
-        ));
-    }
-    Ok(file)
+    syathir_core::open_file_nofollow(path)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

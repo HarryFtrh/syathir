@@ -176,9 +176,6 @@ pub use syathir_orm::{
     ClickHouseClient, ClickHouseConfig, ClickHouseDdl, ClickHouseEngine, ClickHouseMigration,
     ClickHouseMigrator, ClickHouseQuery, ClickHouseTableBuilder,
 };
-#[cfg(feature = "orm")]
-#[allow(deprecated)]
-pub use syathir_orm::{Outbox, OutboxRelayReport};
 #[cfg(all(feature = "event", feature = "database-queue"))]
 pub use syathir_services::event::{DatabaseOutbox, DEFAULT_OUTBOX_TABLE};
 #[cfg(feature = "event")]

@@ -170,9 +170,10 @@ impl CacheDriver for MemoryDriver {
 
     async fn set(&self, key: &str, value: &str, ttl: Duration) -> Result<()> {
         let now = Instant::now();
-        let expires_at = now
-            .checked_add(ttl)
-            .unwrap_or_else(|| now + Duration::from_secs(315_360_000));
+        let expires_at = now.checked_add(ttl).unwrap_or_else(|| {
+            now.checked_add(Duration::from_secs(315_360_000))
+                .unwrap_or(now)
+        });
         let incoming = MemoryCacheState::entry_bytes(key, value);
         let mut store = self.store.write().unwrap_or_else(|e| e.into_inner());
         store.enforce_bounds(now, self.max_entries, self.max_bytes, incoming);
@@ -190,9 +191,10 @@ impl CacheDriver for MemoryDriver {
         }
         let incoming = MemoryCacheState::entry_bytes(key, value);
         store.enforce_bounds(now, self.max_entries, self.max_bytes, incoming);
-        let expires_at = now
-            .checked_add(ttl)
-            .unwrap_or_else(|| now + Duration::from_secs(315_360_000));
+        let expires_at = now.checked_add(ttl).unwrap_or_else(|| {
+            now.checked_add(Duration::from_secs(315_360_000))
+                .unwrap_or(now)
+        });
         store.insert_entry(key.to_string(), value.to_string(), expires_at);
         Ok(true)
     }
@@ -230,9 +232,10 @@ impl CacheDriver for MemoryDriver {
         let mut store = self.store.write().unwrap_or_else(|e| e.into_inner());
         if let Some((current_owner, expires_at)) = store.entries.get_mut(key) {
             if now < *expires_at && current_owner == owner {
-                *expires_at = now
-                    .checked_add(ttl)
-                    .unwrap_or_else(|| now + Duration::from_secs(315_360_000));
+                *expires_at = now.checked_add(ttl).unwrap_or_else(|| {
+                    now.checked_add(Duration::from_secs(315_360_000))
+                        .unwrap_or(now)
+                });
                 return Ok(true);
             }
         }
@@ -276,9 +279,10 @@ impl CacheDriver for MemoryDriver {
         if !store.entries.contains_key(key) {
             store.enforce_bounds(now, self.max_entries, self.max_bytes, incoming);
         }
-        let expires_at = now
-            .checked_add(ttl)
-            .unwrap_or_else(|| now + Duration::from_secs(315_360_000));
+        let expires_at = now.checked_add(ttl).unwrap_or_else(|| {
+            now.checked_add(Duration::from_secs(315_360_000))
+                .unwrap_or(now)
+        });
         store.insert_entry(key.to_string(), new_str, expires_at);
         Ok(new_val)
     }

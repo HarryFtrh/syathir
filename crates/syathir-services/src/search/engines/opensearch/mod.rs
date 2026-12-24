@@ -429,7 +429,18 @@ impl OpenSearchEngine {
             match req.send().await {
                 Ok(resp) => {
                     let status = resp.status();
-                    let text = resp.text().await.unwrap_or_default();
+                    let max_bytes = if status.is_success() {
+                        crate::search::engine::search_max_response_bytes()
+                    } else {
+                        64 * 1024
+                    };
+                    let text = crate::search::engine::read_http_text_bounded(
+                        resp,
+                        max_bytes,
+                        &format!("OpenSearch {op}"),
+                    )
+                    .await
+                    .unwrap_or_default();
                     if !is_retryable_status(status) || attempt + 1 >= max_attempts {
                         return Ok((status, text));
                     }

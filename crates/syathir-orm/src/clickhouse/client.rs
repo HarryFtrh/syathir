@@ -50,6 +50,29 @@ fn redact_url_creds(msg: &str) -> String {
     crate::redact_url_credentials_with(msg, "[REDACTED]")
 }
 
+const DEFAULT_CLICKHOUSE_MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const CLICKHOUSE_MAX_ERR_BYTES: usize = 64 * 1024;
+
+async fn read_ch_response_bounded(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> std::result::Result<String, String> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| e.without_url().to_string())?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!(
+                "ClickHouse response exceeded maximum size of {max_bytes} bytes"
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
 fn is_retryable_status(status: reqwest::StatusCode) -> bool {
     status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS
 }
@@ -182,10 +205,20 @@ impl ClickHouseClient {
             match req.send().await {
                 Ok(resp) => {
                     let status = resp.status();
-                    let text = resp.text().await.unwrap_or_default();
                     if status.is_success() {
+                        let max_bytes = syathir_core::env_parse(
+                            "CLICKHOUSE_MAX_RESPONSE_BYTES",
+                            DEFAULT_CLICKHOUSE_MAX_RESPONSE_BYTES,
+                        )
+                        .unwrap_or(DEFAULT_CLICKHOUSE_MAX_RESPONSE_BYTES);
+                        let text = read_ch_response_bounded(resp, max_bytes)
+                            .await
+                            .map_err(syathir_core::SyathirError::Database)?;
                         return Ok(text);
                     }
+                    let text = read_ch_response_bounded(resp, CLICKHOUSE_MAX_ERR_BYTES)
+                        .await
+                        .unwrap_or_default();
                     last_err = format!("ClickHouse HTTP {}: {}", status.as_u16(), text.trim());
                     if !is_retryable_status(status) {
                         return Err(syathir_core::SyathirError::Database(last_err));
