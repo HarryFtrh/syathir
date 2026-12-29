@@ -190,18 +190,14 @@ impl SqlDatabaseChannel {
         } else {
             "read"
         };
-        let sql = match backend {
-            syathir_orm::DatabaseBackend::Postgres => format!(
-                "SELECT id, notifiable_id, data, {read_col}, created_at FROM {table} WHERE notifiable_id = $1 ORDER BY created_at DESC LIMIT $2"
-            ),
-            _ => format!(
-                "SELECT id, notifiable_id, data, {read_col}, created_at FROM {table} WHERE notifiable_id = ? ORDER BY created_at DESC LIMIT ?"
-            ),
-        };
+        let raw_sql = format!(
+            "SELECT id, notifiable_id, data, {read_col}, created_at FROM {table} WHERE notifiable_id = ? ORDER BY created_at DESC LIMIT ?"
+        );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
 
         let stmt = Statement::from_sql_and_values(
             backend,
-            sql,
+            sql.as_ref(),
             [
                 notifiable_id.to_string().into(),
                 i64::try_from(limit.max(1)).unwrap_or(i64::MAX).into(),
@@ -229,18 +225,14 @@ impl SqlDatabaseChannel {
         } else {
             "read"
         };
-        let sql = match backend {
-            syathir_orm::DatabaseBackend::Postgres => format!(
-                "SELECT id, notifiable_id, data, {read_col}, created_at FROM {table} WHERE notifiable_id = $1 AND {read_col} = 0 ORDER BY created_at DESC LIMIT $2"
-            ),
-            _ => format!(
-                "SELECT id, notifiable_id, data, {read_col}, created_at FROM {table} WHERE notifiable_id = ? AND {read_col} = 0 ORDER BY created_at DESC LIMIT ?"
-            ),
-        };
+        let raw_sql = format!(
+            "SELECT id, notifiable_id, data, {read_col}, created_at FROM {table} WHERE notifiable_id = ? AND {read_col} = 0 ORDER BY created_at DESC LIMIT ?"
+        );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
 
         let stmt = Statement::from_sql_and_values(
             backend,
-            sql,
+            sql.as_ref(),
             [
                 notifiable_id.to_string().into(),
                 i64::try_from(limit.max(1)).unwrap_or(i64::MAX).into(),
@@ -263,16 +255,16 @@ impl SqlDatabaseChannel {
         } else {
             "read"
         };
-        let sql = match backend {
-            syathir_orm::DatabaseBackend::Postgres => format!(
-                "SELECT COUNT(*) as count FROM {table} WHERE notifiable_id = $1 AND {read_col} = 0"
-            ),
-            _ => format!(
-                "SELECT COUNT(*) as count FROM {table} WHERE notifiable_id = ? AND {read_col} = 0"
-            ),
-        };
+        let raw_sql = format!(
+            "SELECT COUNT(*) as count FROM {table} WHERE notifiable_id = ? AND {read_col} = 0"
+        );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
 
-        let stmt = Statement::from_sql_and_values(backend, sql, [notifiable_id.to_string().into()]);
+        let stmt = Statement::from_sql_and_values(
+            backend,
+            sql.as_ref(),
+            [notifiable_id.to_string().into()],
+        );
 
         let row = self
             .db
@@ -300,14 +292,10 @@ impl SqlDatabaseChannel {
         } else {
             "read"
         };
-        let sql = match backend {
-            syathir_orm::DatabaseBackend::Postgres => {
-                format!("UPDATE {table} SET {read_col} = 1 WHERE id = $1")
-            }
-            _ => format!("UPDATE {table} SET {read_col} = 1 WHERE id = ?"),
-        };
+        let raw_sql = format!("UPDATE {table} SET {read_col} = 1 WHERE id = ?");
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
 
-        let stmt = Statement::from_sql_and_values(backend, sql, [id.to_string().into()]);
+        let stmt = Statement::from_sql_and_values(backend, sql.as_ref(), [id.to_string().into()]);
         self.db.execute(stmt).await.map_err(|e| {
             SyathirError::Database(format!("Failed to mark notification as read: {e}"))
         })?;
@@ -325,16 +313,13 @@ impl SqlDatabaseChannel {
         } else {
             "read"
         };
-        let sql = match backend {
-            syathir_orm::DatabaseBackend::Postgres => {
-                format!("UPDATE {table} SET {read_col} = 1 WHERE id = $1 AND notifiable_id = $2")
-            }
-            _ => format!("UPDATE {table} SET {read_col} = 1 WHERE id = ? AND notifiable_id = ?"),
-        };
+        let raw_sql =
+            format!("UPDATE {table} SET {read_col} = 1 WHERE id = ? AND notifiable_id = ?");
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
 
         let stmt = Statement::from_sql_and_values(
             backend,
-            sql,
+            sql.as_ref(),
             [id.to_string().into(), notifiable_id.to_string().into()],
         );
         let res = self.db.execute(stmt).await.map_err(|e| {
@@ -352,16 +337,15 @@ impl SqlDatabaseChannel {
         } else {
             "read"
         };
-        let sql = match backend {
-            syathir_orm::DatabaseBackend::Postgres => format!(
-                "UPDATE {table} SET {read_col} = 1 WHERE notifiable_id = $1 AND {read_col} = 0"
-            ),
-            _ => format!(
-                "UPDATE {table} SET {read_col} = 1 WHERE notifiable_id = ? AND {read_col} = 0"
-            ),
-        };
+        let raw_sql =
+            format!("UPDATE {table} SET {read_col} = 1 WHERE notifiable_id = ? AND {read_col} = 0");
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
 
-        let stmt = Statement::from_sql_and_values(backend, sql, [notifiable_id.to_string().into()]);
+        let stmt = Statement::from_sql_and_values(
+            backend,
+            sql.as_ref(),
+            [notifiable_id.to_string().into()],
+        );
         self.db.execute(stmt).await.map_err(|e| {
             SyathirError::Database(format!("Failed to mark all notifications as read: {e}"))
         })?;
@@ -381,14 +365,10 @@ impl DatabaseChannel for SqlDatabaseChannel {
         } else {
             "read"
         };
-        let sql = match backend {
-            syathir_orm::DatabaseBackend::Postgres => format!(
-                "INSERT INTO {table} (id, notifiable_id, data, {read_col}, created_at) VALUES ($1, $2, $3, $4, $5)"
-            ),
-            _ => format!(
-                "INSERT INTO {table} (id, notifiable_id, data, {read_col}, created_at) VALUES (?, ?, ?, ?, ?)"
-            ),
-        };
+        let raw_sql = format!(
+            "INSERT INTO {table} (id, notifiable_id, data, {read_col}, created_at) VALUES (?, ?, ?, ?, ?)"
+        );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
 
         let data_str = serde_json::to_string(&row.data).map_err(|e| {
             SyathirError::Internal(format!("Failed to serialize notification data: {e}"))
@@ -397,7 +377,7 @@ impl DatabaseChannel for SqlDatabaseChannel {
 
         let stmt = Statement::from_sql_and_values(
             backend,
-            sql,
+            sql.as_ref(),
             [
                 row.id.into(),
                 row.notifiable_id.into(),

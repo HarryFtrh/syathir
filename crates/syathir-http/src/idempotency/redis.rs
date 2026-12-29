@@ -59,10 +59,21 @@ impl RedisIdempotencyBackend {
 impl IdempotencyBackend for RedisIdempotencyBackend {
     async fn get(&self, key: &str) -> Option<IdempotencyRecord> {
         use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
-        use redis::AsyncCommands;
 
-        let mut conn = self.conn.get().await.ok()?;
-        let raw: Option<String> = conn.get(self.key(key)).await.ok()?;
+        let redis_key = self.key(key);
+        let raw: Option<String> = self
+            .conn
+            .exec_with_retry(|mut conn| {
+                let redis_key = redis_key.clone();
+                async move {
+                    redis::cmd("GET")
+                        .arg(&redis_key)
+                        .query_async(&mut conn)
+                        .await
+                }
+            })
+            .await
+            .ok()?;
         let parsed: RedisIdempotencyPayload = serde_json::from_str(&raw?).ok()?;
         if parsed.state == "processing" {
             Some(IdempotencyRecord::Processing)
@@ -99,10 +110,20 @@ impl IdempotencyBackend for RedisIdempotencyBackend {
     ) -> IdempotencyLookup {
         use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 
-        let Ok(mut conn) = self.conn.get().await else {
-            tracing::error!("RedisIdempotencyBackend failed to connect during acquire");
-            return IdempotencyLookup::Unavailable;
-        };
+        const ACQUIRE_LUA: &str = "\
+if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', tonumber(ARGV[2])) then \
+  return nil; \
+end \
+local existing = redis.call('GET', KEYS[1]); \
+if existing then \
+  local ok, parsed = pcall(cjson.decode, existing); \
+  if ok and type(parsed) == 'table' and parsed.state == 'processing' and parsed.owner == ARGV[3] then \
+    redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[2])); \
+    return nil; \
+  end \
+end \
+return existing;";
+
         let payload = RedisIdempotencyPayload {
             state: "processing".to_string(),
             request_hash: request_hash.map(ToString::to_string),
@@ -115,18 +136,27 @@ impl IdempotencyBackend for RedisIdempotencyBackend {
             tracing::error!("RedisIdempotencyBackend failed to serialize processing payload");
             return IdempotencyLookup::Unavailable;
         };
-        // Atomic SET NX PX or return existing JSON.
-        let script = redis::Script::new(
-            "if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', tonumber(ARGV[2])) then \
-               return nil; \
-             end \
-             return redis.call('GET', KEYS[1]);",
-        );
-        let existing: std::result::Result<Option<String>, _> = script
-            .key(self.key(key))
-            .arg(encoded)
-            .arg(self.processing_ttl_ms)
-            .invoke_async(&mut conn)
+        let redis_key = self.key(key);
+        let processing_ttl_ms = self.processing_ttl_ms;
+        let owner_owned = owner.to_string();
+        // Atomic SET NX PX or return existing JSON (treating matching processing owner as Acquired
+        // so exec_with_retry after a mid-flight disconnect is idempotent).
+        let existing: std::result::Result<Option<String>, _> = self
+            .conn
+            .exec_with_retry(|mut conn| {
+                let redis_key = redis_key.clone();
+                let encoded = encoded.clone();
+                let owner_owned = owner_owned.clone();
+                async move {
+                    redis::Script::new(ACQUIRE_LUA)
+                        .key(redis_key)
+                        .arg(encoded)
+                        .arg(processing_ttl_ms)
+                        .arg(owner_owned)
+                        .invoke_async(&mut conn)
+                        .await
+                }
+            })
             .await;
         match existing {
             Ok(None) => IdempotencyLookup::Acquired,
@@ -172,17 +202,6 @@ impl IdempotencyBackend for RedisIdempotencyBackend {
     ) {
         use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 
-        let mut conn = match self.conn.get().await {
-            Ok(c) => c,
-            Err(err) => {
-                tracing::warn!(
-                    error = %err,
-                    key = %key,
-                    "RedisIdempotencyBackend failed to connect during complete; retaining processing lock until processing_ttl_ms expires"
-                );
-                return;
-            }
-        };
         let payload = RedisIdempotencyPayload {
             state: "completed".to_string(),
             request_hash,
@@ -202,12 +221,23 @@ impl IdempotencyBackend for RedisIdempotencyBackend {
                 return;
             }
         };
-        let res: std::result::Result<(), _> = redis::cmd("SET")
-            .arg(self.key(key))
-            .arg(encoded)
-            .arg("PX")
-            .arg(self.ttl_ms)
-            .query_async(&mut conn)
+        let redis_key = self.key(key);
+        let ttl_ms = self.ttl_ms;
+        let res: std::result::Result<(), _> = self
+            .conn
+            .exec_with_retry(|mut conn| {
+                let redis_key = redis_key.clone();
+                let encoded = encoded.clone();
+                async move {
+                    redis::cmd("SET")
+                        .arg(&redis_key)
+                        .arg(&encoded)
+                        .arg("PX")
+                        .arg(ttl_ms)
+                        .query_async(&mut conn)
+                        .await
+                }
+            })
             .await;
         if let Err(err) = res {
             tracing::warn!(
@@ -219,28 +249,45 @@ impl IdempotencyBackend for RedisIdempotencyBackend {
     }
 
     async fn clear(&self, key: &str) {
-        use redis::AsyncCommands;
-        if let Ok(mut conn) = self.conn.get().await {
-            let _: std::result::Result<i32, _> = conn.del(self.key(key)).await;
-        }
+        let redis_key = self.key(key);
+        let _: std::result::Result<i32, _> = self
+            .conn
+            .exec_with_retry(|mut conn| {
+                let redis_key = redis_key.clone();
+                async move {
+                    redis::cmd("DEL")
+                        .arg(&redis_key)
+                        .query_async(&mut conn)
+                        .await
+                }
+            })
+            .await;
     }
 
     async fn clear_if_owner(&self, key: &str, owner: &str) {
-        if let Ok(mut conn) = self.conn.get().await {
-            let script = redis::Script::new(
-                "local raw = redis.call('GET', KEYS[1]); \
-                 if not raw then return 0; end \
-                 local ok, parsed = pcall(cjson.decode, raw); \
-                 if ok and type(parsed) == 'table' and parsed.state == 'processing' and parsed.owner == ARGV[1] then \
-                   return redis.call('DEL', KEYS[1]); \
-                 end \
-                 return 0;",
-            );
-            let _: std::result::Result<i32, _> = script
-                .key(self.key(key))
-                .arg(owner)
-                .invoke_async(&mut conn)
-                .await;
-        }
+        const CLEAR_IF_OWNER_LUA: &str = "\
+local raw = redis.call('GET', KEYS[1]); \
+if not raw then return 0; end \
+local ok, parsed = pcall(cjson.decode, raw); \
+if ok and type(parsed) == 'table' and parsed.state == 'processing' and parsed.owner == ARGV[1] then \
+  return redis.call('DEL', KEYS[1]); \
+end \
+return 0;";
+        let redis_key = self.key(key);
+        let owner_owned = owner.to_string();
+        let _: std::result::Result<i32, _> = self
+            .conn
+            .exec_with_retry(|mut conn| {
+                let redis_key = redis_key.clone();
+                let owner_owned = owner_owned.clone();
+                async move {
+                    redis::Script::new(CLEAR_IF_OWNER_LUA)
+                        .key(redis_key)
+                        .arg(owner_owned)
+                        .invoke_async(&mut conn)
+                        .await
+                }
+            })
+            .await;
     }
 }

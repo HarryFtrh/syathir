@@ -177,7 +177,7 @@ Every crate in the Syathir workspace enforces `#![forbid(unsafe_code)]` at the c
 - **`syathir-auth`**: Argon2id password hashing, bearer/cookie sessions, `User`, `Authorized<P>` + `define_policy!`, `Gate`, `Policy`, fail-closed `RbacPolicy`, typed `RbacSeeder`, TOTP 2FA, Passkey/WebAuthn, OAuth2 PKCE, and JWKS.
 - **`syathir-services`**: Feature-gated application services (`storage` Local/Memory/S3/Encrypted, `cache` Memory/DB/Redis + SWR/SingleFlight, `queue` Memory/DB/Redis + `JobChain`/Batches/DLQ, durable `workflow`, `schedule`, `mail` SMTP & HTTP drivers, `notify` Mail/DB/Webhook/Slack/Telegram/WhatsApp, `search` DB/Meilisearch/OpenSearch/Elasticsearch, `feature` Memory/DB/Redis, `limiter` Memory/DB/Redis, `event` CloudEvents + `DatabaseOutbox`).
 - **`syathir-cli`**: Single-library CLI (`syathir` & `cargo-syathir`) for scaffolding, `.syathir` Schema DSL compiler, `schema admin` Vue/RBAC codegen, `split module --grpc`, LSP, `dev` runner (`--with-worker` + Vite), `repl`, `doctor` (with `cargo-audit`), `auth create-admin`, and `db`/`queue`/`schedule`/`env`/`add`/`backup` commands.
-- **`syathir`**: Umbrella facade, `boot()`, `run()`, `prelude`, one-word feature presets (`minimal`, `api-slim`, `api-full`, `fullstack`, `full`), and HTTP `testing` harness.
+- **`syathir`**: Umbrella facade, `boot()`, `run()`, `prelude`, batteries-included default with clean driver opt-in flags (`redis`, `s3`, `smtp`, `inertia`, etc.), and HTTP `testing` harness.
 
 ---
 
@@ -344,5 +344,5 @@ Seluruh 9 crate di dalam workspace Syathir mengunci `#![forbid(unsafe_code)]` pa
 - **`syathir-auth`**: Hashing Argon2id, sesi bearer/cookie, `User`, `Authorized<P>` + `define_policy!`, `Gate`, `Policy`, `RbacPolicy` fail-closed, typed `RbacSeeder`, 2FA TOTP, Passkey/WebAuthn, OAuth2 PKCE, dan JWKS.
 - **`syathir-services`**: Layanan aplikasi di balik feature flag (`storage` Local/Memory/S3/Encrypted, `cache` Memory/DB/Redis + SWR/SingleFlight, `queue` Memory/DB/Redis + `JobChain`/Batch/DLQ, durable `workflow`, `schedule`, `mail` SMTP & HTTP driver, `notify` Mail/DB/Webhook/Slack/Telegram/WhatsApp, `search` DB/Meilisearch/OpenSearch/Elasticsearch, `feature` Memory/DB/Redis, `limiter` Memory/DB/Redis, `event` CloudEvents + `DatabaseOutbox`).
 - **`syathir-cli`**: CLI single-library (`syathir` & `cargo-syathir`) untuk scaffolding, kompilator `.syathir` Schema DSL, codegen `schema admin` Vue/RBAC, `split module --grpc`, LSP, runner `dev` (`--with-worker` + Vite), `repl`, `doctor` (termasuk `cargo-audit`), `auth create-admin`, serta subcommand `db`/`queue`/`schedule`/`env`/`add`/`backup`.
-- **`syathir`**: Facade utama, `boot()`, `run()`, `prelude`, preset feature 1 kata (`minimal`, `api-slim`, `api-full`, `fullstack`, `full`), dan harness `testing` HTTP.
+- **`syathir`**: Facade utama, `boot()`, `run()`, `prelude`, default siap pakai dengan flag driver eksternal yang bersih (`redis`, `s3`, `smtp`, `inertia`, dll.), dan harness `testing` HTTP.
 

@@ -198,38 +198,6 @@ impl RefreshTokenStore {
         Ok(())
     }
 
-    #[cfg(feature = "redis")]
-    async fn redis_with_retry<T, F, Fut>(
-        conn: &syathir_redis::SharedRedisConn,
-        retry_on_io: bool,
-        mut op: F,
-    ) -> Result<T>
-    where
-        F: FnMut(redis::aio::MultiplexedConnection) -> Fut,
-        Fut: std::future::Future<Output = std::result::Result<T, redis::RedisError>>,
-    {
-        let max_attempts = if retry_on_io { 2 } else { 1 };
-        for attempt in 0..max_attempts {
-            let (c, epoch) = conn.get_with_epoch().await.map_err(|e| {
-                syathir_core::SyathirError::Internal(format!(
-                    "Redis refresh store connection error: {e}"
-                ))
-            })?;
-            match op(c).await {
-                Ok(val) => return Ok(val),
-                Err(e) => {
-                    conn.invalidate_if_epoch(epoch).await;
-                    if attempt + 1 < max_attempts && (e.is_io_error() || e.is_connection_dropped())
-                    {
-                        continue;
-                    }
-                    return Err(syathir_core::SyathirError::Internal(e.to_string()));
-                }
-            }
-        }
-        unreachable!("retry loop always returns")
-    }
-
     async fn save_record(&self, hash: String, subject: String, family_id: String) -> Result<()> {
         match &self.backend {
             RefreshBackend::Memory(records) => {
@@ -271,15 +239,14 @@ impl RefreshTokenStore {
                 let now_ms = chrono::Utc::now().timestamp_millis();
                 let add_ms = i64::try_from(self.refresh_ttl.as_millis()).unwrap_or(i64::MAX);
                 let exp_ms = now_ms.saturating_add(add_ms);
-                let (p1, p2, p3, p4) = if backend == syathir_orm::DatabaseBackend::Postgres {
-                    ("$1", "$2", "$3", "$4")
-                } else {
-                    ("?", "?", "?", "?")
-                };
-                let sql = format!(
-                    "INSERT INTO {tbl} (token_hash, subject, family_id, expires_at_ms, used) \
-                     VALUES ({p1}, {p2}, {p3}, {p4}, 0)"
-                );
+                let sql = syathir_orm::rewrite_placeholders(
+                    backend,
+                    &format!(
+                        "INSERT INTO {tbl} (token_hash, subject, family_id, expires_at_ms, used) \
+                         VALUES (?, ?, ?, ?, 0)"
+                    ),
+                )
+                .into_owned();
                 db.execute(Statement::from_sql_and_values(
                     backend,
                     sql,
@@ -309,7 +276,7 @@ impl RefreshTokenStore {
                 let rk = format!("{prefix}:rt:{hash}");
                 let sk = format!("{prefix}:subj:{subject}");
                 let fk = format!("{prefix}:fam:{family_id}");
-                Self::redis_with_retry(conn, true, |mut c| {
+                conn.exec_with_retry(|mut c| {
                     let rk = rk.clone();
                     let sk = sk.clone();
                     let fk = fk.clone();
@@ -324,7 +291,8 @@ impl RefreshTokenStore {
                         Ok(())
                     }
                 })
-                .await?;
+                .await
+                .map_err(|e| syathir_core::SyathirError::Internal(e.to_string()))?;
                 Ok(())
             }
         }
@@ -371,12 +339,11 @@ impl RefreshTokenStore {
                     return 0;
                 };
                 let backend = db.get_database_backend();
-                let p1 = if backend == syathir_orm::DatabaseBackend::Postgres {
-                    "$1"
-                } else {
-                    "?"
-                };
-                let sql = format!("DELETE FROM {tbl} WHERE subject = {p1}");
+                let sql = syathir_orm::rewrite_placeholders(
+                    backend,
+                    &format!("DELETE FROM {tbl} WHERE subject = ?"),
+                )
+                .into_owned();
                 db.execute(Statement::from_sql_and_values(
                     backend,
                     sql,
@@ -390,7 +357,7 @@ impl RefreshTokenStore {
             RefreshBackend::Redis { conn, prefix } => {
                 use redis::AsyncCommands;
                 let sk = format!("{prefix}:subj:{subject}");
-                Self::redis_with_retry(conn, true, |mut c| {
+                conn.exec_with_retry(|mut c| {
                     let sk = sk.clone();
                     let prefix = prefix.clone();
                     async move {
@@ -424,20 +391,14 @@ impl RefreshTokenStore {
                 use syathir_orm::{ConnectionTrait, Statement};
                 let tbl = syathir_orm::validate_sql_ident(table_name).ok()?;
                 let backend = db.get_database_backend();
-                let p1 = if backend == syathir_orm::DatabaseBackend::Postgres {
-                    "$1"
-                } else {
-                    "?"
-                };
-                let p2 = if backend == syathir_orm::DatabaseBackend::Postgres {
-                    "$2"
-                } else {
-                    "?"
-                };
                 let now_ms = chrono::Utc::now().timestamp_millis();
-                let sql = format!(
-                    "SELECT family_id FROM {tbl} WHERE token_hash = {p1} AND used = 0 AND expires_at_ms > {p2}"
-                );
+                let sql = syathir_orm::rewrite_placeholders(
+                    backend,
+                    &format!(
+                        "SELECT family_id FROM {tbl} WHERE token_hash = ? AND used = 0 AND expires_at_ms > ?"
+                    ),
+                )
+                .into_owned();
                 let row = db
                     .query_one(Statement::from_sql_and_values(
                         backend,
@@ -452,12 +413,13 @@ impl RefreshTokenStore {
             RefreshBackend::Redis { conn, prefix } => {
                 use redis::AsyncCommands;
                 let rk = format!("{prefix}:rt:{hash}");
-                let raw: Option<String> = Self::redis_with_retry(conn, true, |mut c| {
-                    let rk = rk.clone();
-                    async move { c.get(&rk).await }
-                })
-                .await
-                .ok()?;
+                let raw: Option<String> = conn
+                    .exec_with_retry(|mut c| {
+                        let rk = rk.clone();
+                        async move { c.get(&rk).await }
+                    })
+                    .await
+                    .ok()?;
                 let rec: PersistedRefreshRecord = serde_json::from_str(&raw?).ok()?;
                 if rec.used || chrono::Utc::now().timestamp_millis() >= rec.expires_at_ms {
                     return None;
@@ -486,12 +448,11 @@ impl RefreshTokenStore {
                     return 0;
                 };
                 let backend = db.get_database_backend();
-                let p1 = if backend == syathir_orm::DatabaseBackend::Postgres {
-                    "$1"
-                } else {
-                    "?"
-                };
-                let sql = format!("DELETE FROM {tbl} WHERE family_id = {p1}");
+                let sql = syathir_orm::rewrite_placeholders(
+                    backend,
+                    &format!("DELETE FROM {tbl} WHERE family_id = ?"),
+                )
+                .into_owned();
                 db.execute(Statement::from_sql_and_values(
                     backend,
                     sql,
@@ -505,7 +466,7 @@ impl RefreshTokenStore {
             RefreshBackend::Redis { conn, prefix } => {
                 use redis::AsyncCommands;
                 let fk = format!("{prefix}:fam:{family_id}");
-                Self::redis_with_retry(conn, true, |mut c| {
+                conn.exec_with_retry(|mut c| {
                     let fk = fk.clone();
                     let prefix = prefix.clone();
                     async move {
@@ -539,20 +500,14 @@ impl RefreshTokenStore {
                 use syathir_orm::{ConnectionTrait, Statement};
                 let tbl = syathir_orm::validate_sql_ident(table_name).ok()?;
                 let backend = db.get_database_backend();
-                let p1 = if backend == syathir_orm::DatabaseBackend::Postgres {
-                    "$1"
-                } else {
-                    "?"
-                };
-                let p2 = if backend == syathir_orm::DatabaseBackend::Postgres {
-                    "$2"
-                } else {
-                    "?"
-                };
                 let now_ms = chrono::Utc::now().timestamp_millis();
-                let sql = format!(
-                    "SELECT subject FROM {tbl} WHERE token_hash = {p1} AND used = 0 AND expires_at_ms > {p2}"
-                );
+                let sql = syathir_orm::rewrite_placeholders(
+                    backend,
+                    &format!(
+                        "SELECT subject FROM {tbl} WHERE token_hash = ? AND used = 0 AND expires_at_ms > ?"
+                    ),
+                )
+                .into_owned();
                 let row = db
                     .query_one(Statement::from_sql_and_values(
                         backend,
@@ -567,12 +522,13 @@ impl RefreshTokenStore {
             RefreshBackend::Redis { conn, prefix } => {
                 use redis::AsyncCommands;
                 let rk = format!("{prefix}:rt:{hash}");
-                let raw: Option<String> = Self::redis_with_retry(conn, true, |mut c| {
-                    let rk = rk.clone();
-                    async move { c.get(&rk).await }
-                })
-                .await
-                .ok()?;
+                let raw: Option<String> = conn
+                    .exec_with_retry(|mut c| {
+                        let rk = rk.clone();
+                        async move { c.get(&rk).await }
+                    })
+                    .await
+                    .ok()?;
                 let rec: PersistedRefreshRecord = serde_json::from_str(&raw?).ok()?;
                 if rec.used || chrono::Utc::now().timestamp_millis() >= rec.expires_at_ms {
                     return None;
@@ -646,14 +602,13 @@ impl RefreshTokenStore {
                 use syathir_orm::{ConnectionTrait, Statement};
                 let tbl = syathir_orm::validate_sql_ident(table_name)?;
                 let backend = db.get_database_backend();
-                let p1 = if backend == syathir_orm::DatabaseBackend::Postgres {
-                    "$1"
-                } else {
-                    "?"
-                };
-                let sel_sql = format!(
-                    "SELECT subject, family_id, expires_at_ms, used FROM {tbl} WHERE token_hash = {p1}"
-                );
+                let sel_sql = syathir_orm::rewrite_placeholders(
+                    backend,
+                    &format!(
+                        "SELECT subject, family_id, expires_at_ms, used FROM {tbl} WHERE token_hash = ?"
+                    ),
+                )
+                .into_owned();
                 let Some(row) = db
                     .query_one(Statement::from_sql_and_values(
                         backend,
@@ -684,7 +639,11 @@ impl RefreshTokenStore {
                     .unwrap_or(0);
                 let now_ms = chrono::Utc::now().timestamp_millis();
                 if used_i != 0 {
-                    let del_fam = format!("DELETE FROM {tbl} WHERE family_id = {p1}");
+                    let del_fam = syathir_orm::rewrite_placeholders(
+                        backend,
+                        &format!("DELETE FROM {tbl} WHERE family_id = ?"),
+                    )
+                    .into_owned();
                     let _ = db
                         .execute(Statement::from_sql_and_values(
                             backend,
@@ -695,7 +654,11 @@ impl RefreshTokenStore {
                     reused_subject = Some(subj);
                     None
                 } else if now_ms >= exp_ms {
-                    let del_tok = format!("DELETE FROM {tbl} WHERE token_hash = {p1}");
+                    let del_tok = syathir_orm::rewrite_placeholders(
+                        backend,
+                        &format!("DELETE FROM {tbl} WHERE token_hash = ?"),
+                    )
+                    .into_owned();
                     let _ = db
                         .execute(Statement::from_sql_and_values(
                             backend,
@@ -705,8 +668,11 @@ impl RefreshTokenStore {
                         .await;
                     return Err(syathir_core::SyathirError::Unauthorized);
                 } else {
-                    let mark_sql =
-                        format!("UPDATE {tbl} SET used = 1 WHERE token_hash = {p1} AND used = 0");
+                    let mark_sql = syathir_orm::rewrite_placeholders(
+                        backend,
+                        &format!("UPDATE {tbl} SET used = 1 WHERE token_hash = ? AND used = 0"),
+                    )
+                    .into_owned();
                     let res = db
                         .execute(Statement::from_sql_and_values(
                             backend,
@@ -716,7 +682,11 @@ impl RefreshTokenStore {
                         .await
                         .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
                     if res.rows_affected() == 0 {
-                        let del_fam = format!("DELETE FROM {tbl} WHERE family_id = {p1}");
+                        let del_fam = syathir_orm::rewrite_placeholders(
+                            backend,
+                            &format!("DELETE FROM {tbl} WHERE family_id = ?"),
+                        )
+                        .into_owned();
                         let _ = db
                             .execute(Statement::from_sql_and_values(
                                 backend,
@@ -761,20 +731,22 @@ return {'OK', tostring(rec.subject or ''), tostring(rec.family_id or '')}
 "#;
                 let rk = format!("{prefix}:rt:{hash}");
                 let now_ms = chrono::Utc::now().timestamp_millis();
-                let reply: Vec<String> = Self::redis_with_retry(conn, false, |mut c| {
-                    let rk = rk.clone();
-                    let prefix = prefix.clone();
-                    async move {
-                        let script = redis::Script::new(ROTATE_LUA);
-                        script
-                            .key(&rk)
-                            .arg(now_ms)
-                            .arg(&prefix)
-                            .invoke_async(&mut c)
-                            .await
-                    }
-                })
-                .await?;
+                let reply: Vec<String> = conn
+                    .exec_no_retry(|mut c| {
+                        let rk = rk.clone();
+                        let prefix = prefix.clone();
+                        async move {
+                            let script = redis::Script::new(ROTATE_LUA);
+                            script
+                                .key(&rk)
+                                .arg(now_ms)
+                                .arg(&prefix)
+                                .invoke_async(&mut c)
+                                .await
+                        }
+                    })
+                    .await
+                    .map_err(|e| syathir_core::SyathirError::Internal(e.to_string()))?;
                 match reply.first().map(String::as_str) {
                     Some("OK") if reply.len() >= 3 => Some((reply[1].clone(), reply[2].clone())),
                     Some("REUSED") if reply.len() >= 2 => {

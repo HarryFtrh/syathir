@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-#![cfg(all(feature = "queue", feature = "macros"))]
+#![cfg(feature = "services")]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;

@@ -1,3 +1,4 @@
+#[cfg(feature = "orm")]
 use super::*;
 
 #[cfg(feature = "orm")]
@@ -22,7 +23,6 @@ fn build_cli_migrator(
 ) -> syathir_orm::Migrator {
     let mut migrator = syathir_orm::default_migrator(root);
     let _ = services;
-    #[cfg(feature = "module")]
     if let Some(mod_migrations) = services.get::<syathir_http::module::ModuleMigrations>() {
         for dir in &mod_migrations.0 {
             if !migrator.dirs().contains(dir) {
@@ -125,7 +125,7 @@ pub(super) fn register_database_commands(app: App) -> App {
     }
 }
 
-#[cfg(any(feature = "queue", feature = "schedule"))]
+#[cfg(feature = "services")]
 pub(super) async fn shutdown_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;

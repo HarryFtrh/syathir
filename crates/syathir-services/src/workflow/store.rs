@@ -157,13 +157,10 @@ impl DatabaseWorkflowStore {
 #[async_trait]
 impl WorkflowStore for DatabaseWorkflowStore {
     async fn load(&self, id: &str) -> Result<Option<WorkflowState>> {
-        use syathir_orm::{ConnectionTrait, DatabaseBackend, SqlExt};
-        let p1 = if self.db.conn.get_database_backend() == DatabaseBackend::Postgres {
-            "$1"
-        } else {
-            "?"
-        };
-        let sql = format!("SELECT state_json FROM {} WHERE id = {p1}", self.table);
+        use syathir_orm::{ConnectionTrait, SqlExt};
+        let backend = self.db.conn.get_database_backend();
+        let raw_sql = format!("SELECT state_json FROM {} WHERE id = ?", self.table);
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
         let raw = self
             .db
             .query_str(&sql, "state_json", syathir_orm::params![id.to_string()])
@@ -189,28 +186,20 @@ impl WorkflowStore for DatabaseWorkflowStore {
                 SyathirError::Database(format!("Workflow save tx begin failed: {e}"))
             })?;
 
-        let select_sql = match backend {
-            DatabaseBackend::Postgres => {
-                format!(
-                    "SELECT state_json FROM {} WHERE id = $1 FOR UPDATE",
-                    self.table
-                )
-            }
-            DatabaseBackend::MySql => {
-                format!(
-                    "SELECT state_json FROM {} WHERE id = ? FOR UPDATE",
-                    self.table
-                )
-            }
-            DatabaseBackend::Sqlite => {
-                format!("SELECT state_json FROM {} WHERE id = ?", self.table)
-            }
+        let lock_clause = match backend {
+            DatabaseBackend::Postgres | DatabaseBackend::MySql => " FOR UPDATE",
+            DatabaseBackend::Sqlite => "",
         };
+        let raw_select = format!(
+            "SELECT state_json FROM {} WHERE id = ?{lock_clause}",
+            self.table
+        );
+        let select_sql = syathir_orm::rewrite_placeholders(backend, &raw_select);
         let mut merged = state.clone();
         if let Some(row) = txn
             .query_one(Statement::from_sql_and_values(
                 backend,
-                &select_sql,
+                select_sql.as_ref(),
                 [state.id.clone().into()],
             ))
             .await
@@ -304,27 +293,19 @@ impl WorkflowStore for DatabaseWorkflowStore {
                 SyathirError::Database(format!("Workflow signal tx begin failed: {e}"))
             })?;
 
-        let select_sql = match backend {
-            DatabaseBackend::Postgres => {
-                format!(
-                    "SELECT state_json FROM {} WHERE id = $1 FOR UPDATE",
-                    self.table
-                )
-            }
-            DatabaseBackend::MySql => {
-                format!(
-                    "SELECT state_json FROM {} WHERE id = ? FOR UPDATE",
-                    self.table
-                )
-            }
-            DatabaseBackend::Sqlite => {
-                format!("SELECT state_json FROM {} WHERE id = ?", self.table)
-            }
+        let lock_clause = match backend {
+            DatabaseBackend::Postgres | DatabaseBackend::MySql => " FOR UPDATE",
+            DatabaseBackend::Sqlite => "",
         };
+        let raw_select = format!(
+            "SELECT state_json FROM {} WHERE id = ?{lock_clause}",
+            self.table
+        );
+        let select_sql = syathir_orm::rewrite_placeholders(backend, &raw_select);
         let row = txn
             .query_one(Statement::from_sql_and_values(
                 backend,
-                &select_sql,
+                select_sql.as_ref(),
                 [id.into()],
             ))
             .await
@@ -376,19 +357,14 @@ impl WorkflowStore for DatabaseWorkflowStore {
         let encoded = serde_json::to_string(&state)
             .map_err(|e| SyathirError::Internal(format!("Workflow state encode failed: {e}")))?;
         let now_ms = syathir_core::current_timestamp_ms();
-        let update_sql = match backend {
-            DatabaseBackend::Postgres => format!(
-                "UPDATE {} SET state_json = $1, updated_at = $2 WHERE id = $3",
-                self.table
-            ),
-            _ => format!(
-                "UPDATE {} SET state_json = ?, updated_at = ? WHERE id = ?",
-                self.table
-            ),
-        };
+        let raw_update = format!(
+            "UPDATE {} SET state_json = ?, updated_at = ? WHERE id = ?",
+            self.table
+        );
+        let update_sql = syathir_orm::rewrite_placeholders(backend, &raw_update);
         txn.execute(Statement::from_sql_and_values(
             backend,
-            &update_sql,
+            update_sql.as_ref(),
             [encoded.into(), now_ms.into(), id.into()],
         ))
         .await

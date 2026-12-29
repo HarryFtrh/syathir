@@ -115,7 +115,9 @@ impl<'a> QueryBuilder<'a> {
         let backend = self.conn.backend();
         let table = validate_ident_for_backend(&self.table, backend)?;
         let vcol = validate_ident_for_backend(version_col, backend)?;
-        self = self.where_eq(version_col, expected_version);
+        self = self
+            .group_existing_wheres()
+            .where_eq(version_col, expected_version);
 
         let mut sets = Vec::with_capacity(fields.len() + 1);
         let mut vals = Vec::with_capacity(fields.len());
@@ -374,5 +376,43 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].try_get::<i64>("", "id").unwrap(), 1);
         assert_eq!(rows[0].try_get::<String>("", "title").unwrap(), "updated");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn update_versioned_groups_or_wheres_against_precedence_bypass() {
+        let db = crate::Db::memory().await.unwrap();
+        crate::SqlExt::exec(
+            &db,
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, status TEXT NOT NULL, version INTEGER NOT NULL)",
+            (),
+        )
+        .await
+        .unwrap();
+        crate::SqlExt::exec(
+            &db,
+            "INSERT INTO items (id, status, version) VALUES (1, 'draft', 1), (2, 'review', 2)",
+            (),
+        )
+        .await
+        .unwrap();
+
+        let affected = db
+            .table("items")
+            .where_eq("status", "draft")
+            .or_where_eq("status", "review")
+            .update_versioned("version", 2, &[("status", "published".into_param())])
+            .await
+            .unwrap();
+        assert_eq!(affected, 1);
+
+        let rows = db.table("items").order_asc("id").rows().await.unwrap();
+        assert_eq!(rows[0].try_get::<String>("", "status").unwrap(), "draft");
+        assert_eq!(rows[0].try_get::<i64>("", "version").unwrap(), 1);
+        assert_eq!(
+            rows[1].try_get::<String>("", "status").unwrap(),
+            "published"
+        );
+        assert_eq!(rows[1].try_get::<i64>("", "version").unwrap(), 3);
     }
 }

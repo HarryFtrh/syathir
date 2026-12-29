@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(feature = "queue")]
+#[cfg(feature = "services")]
 use async_trait::async_trait;
 use syathir::prelude::*;
 
@@ -339,7 +339,7 @@ async fn live_postgres_orm_transactions_locking_outbox_queue_and_auth() {
     assert_eq!(tok_store.subject(&tok).await.expect("lookup revoked"), None);
 
     // 10. DatabaseQueue on Postgres
-    #[cfg(feature = "queue")]
+    #[cfg(feature = "services")]
     {
         let db_queue = syathir::queue::DatabaseQueue::new(db.conn.clone());
         db_queue.ensure_table().await.expect("queue ensure_table");
@@ -399,7 +399,7 @@ async fn live_postgres_orm_transactions_locking_outbox_queue_and_auth() {
     assert!(eff.permissions.iter().any(|p| p == "!posts.delete"));
 
     // 12. DatabaseDriver cache + DatabaseLimiter on live Postgres 18
-    #[cfg(feature = "database-cache")]
+    #[cfg(feature = "services")]
     {
         let db_cache = syathir::cache::DatabaseDriver::new(db.conn.clone());
         db_cache
@@ -419,7 +419,7 @@ async fn live_postgres_orm_transactions_locking_outbox_queue_and_auth() {
             Some("val-pg")
         );
     }
-    #[cfg(feature = "database-limiter")]
+    #[cfg(feature = "services")]
     {
         let pg_lim = DatabaseLimiter::new(db.conn.clone());
         pg_lim
@@ -438,7 +438,7 @@ async fn live_postgres_orm_transactions_locking_outbox_queue_and_auth() {
     }
 }
 
-#[cfg(all(feature = "redis", feature = "redis-queue"))]
+#[cfg(all(feature = "redis", feature = "services"))]
 #[tokio::test]
 async fn live_redis_cache_limiter_tokens_and_atomic_lua_queue() {
     use syathir::http::limiter::LimiterDriver;
@@ -646,7 +646,7 @@ async fn live_mysql_mariadb_orm_cache_limiter_queue_and_notifications() {
     assert_eq!(qty, Some(55));
 
     // DatabaseLimiter on MySQL (verifies `key` backtick quoting!)
-    #[cfg(feature = "database-limiter")]
+    #[cfg(feature = "services")]
     {
         let lim = DatabaseLimiter::new(db.conn.clone());
         lim.ensure_table()
@@ -669,7 +669,7 @@ async fn live_mysql_mariadb_orm_cache_limiter_queue_and_notifications() {
     }
 
     // DatabaseDriver cache on MySQL
-    #[cfg(feature = "database-cache")]
+    #[cfg(feature = "services")]
     {
         let c = syathir::cache::DatabaseDriver::new(db.conn.clone());
         c.ensure_table().await.expect("mysql cache ensure_table");
@@ -683,7 +683,7 @@ async fn live_mysql_mariadb_orm_cache_limiter_queue_and_notifications() {
     }
 
     // SqlDatabaseChannel on MySQL (verifies `read` backtick quoting!)
-    #[cfg(feature = "notify")]
+    #[cfg(feature = "services")]
     {
         let ch = syathir::notify::SqlDatabaseChannel::new(db.conn.clone());
         ch.ensure_table().await.expect("mysql notify ensure_table");
@@ -705,7 +705,7 @@ async fn live_mysql_mariadb_orm_cache_limiter_queue_and_notifications() {
     }
 }
 
-#[cfg(all(feature = "smtp", feature = "search", feature = "clickhouse"))]
+#[cfg(all(feature = "smtp", feature = "services", feature = "clickhouse"))]
 #[tokio::test]
 async fn live_smtp_meilisearch_and_clickhouse() {
     // 1. Live SMTP delivery to Mailpit

@@ -358,23 +358,46 @@ impl<'a> ClickHouseQuery<'a> {
         Ok(rows.into_iter().next())
     }
 
+    fn to_count_sql_and_params(&self) -> (String, Vec<(String, String)>) {
+        if self.invalid {
+            return ("SELECT 1 WHERE 1 = 0".to_string(), Vec::new());
+        }
+        let q = Self {
+            client: self.client,
+            table: self.table.clone(),
+            select_cols: if self.group_by.is_empty() {
+                vec!["count() AS cnt".to_string()]
+            } else {
+                vec!["1".to_string()]
+            },
+            wheres: self.wheres.clone(),
+            group_by: self.group_by.clone(),
+            order_by: Vec::new(),
+            limit: None,
+            offset: None,
+            params: self.params.clone(),
+            invalid: false,
+        };
+        let (sql, params) = q.to_sql_and_params();
+        if !q.group_by.is_empty() {
+            (format!("SELECT count() AS cnt FROM ({sql})"), params)
+        } else {
+            (sql, params)
+        }
+    }
+
     pub async fn count(self) -> syathir_core::Result<u64> {
         if self.invalid {
             return Err(syathir_core::SyathirError::Validation(
                 "Invalid ClickHouse identifier in query".into(),
             ));
         }
-        let mut q = self;
-        q.select_cols = vec!["count() AS cnt".to_string()];
-        q.order_by.clear();
-        q.limit = None;
-        q.offset = None;
-        let (sql, owned_params) = q.to_sql_and_params();
+        let (sql, owned_params) = self.to_count_sql_and_params();
         let refs: Vec<(&str, &str)> = owned_params
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        let val: Option<serde_json::Value> = q.client.query_scalar(&sql, &refs).await?;
+        let val: Option<serde_json::Value> = self.client.query_scalar(&sql, &refs).await?;
         Ok(match val {
             Some(serde_json::Value::Number(n)) => n.as_u64().unwrap_or(0),
             Some(serde_json::Value::String(s)) => s.parse().unwrap_or(0),
@@ -430,5 +453,35 @@ mod tests {
         assert_eq!(typed_params[0], ("p0".into(), "42".into()));
         assert_eq!(typed_params[1], ("p1".into(), "98.5".into()));
         assert_eq!(typed_params[2], ("p2".into(), "true".into()));
+    }
+
+    #[test]
+    fn test_clickhouse_count_wraps_grouped_queries() {
+        let client = ClickHouseClient::new(ClickHouseConfig::default());
+        let (plain_sql, plain_params) = client
+            .table("events")
+            .where_eq("tenant", "acme")
+            .order_by_desc("id")
+            .limit(10)
+            .offset(5)
+            .to_count_sql_and_params();
+        assert_eq!(
+            plain_sql,
+            "SELECT count() AS cnt FROM events WHERE tenant = {p0:String}"
+        );
+        assert_eq!(plain_params.len(), 1);
+
+        let (grouped_sql, grouped_params) = client
+            .table("events")
+            .where_eq("tenant", "acme")
+            .group_by(&["user_id"])
+            .order_by_desc("user_id")
+            .limit(10)
+            .to_count_sql_and_params();
+        assert_eq!(
+            grouped_sql,
+            "SELECT count() AS cnt FROM (SELECT 1 FROM events WHERE tenant = {p0:String} GROUP BY user_id)"
+        );
+        assert_eq!(grouped_params.len(), 1);
     }
 }

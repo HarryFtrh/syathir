@@ -1,4 +1,4 @@
-#[cfg(all(feature = "search", feature = "opensearch"))]
+#[cfg(feature = "opensearch")]
 #[tokio::test]
 async fn live_opensearch_full_lifecycle_knn_alias_reindex_and_scope_isolation() {
     let Ok(url) = std::env::var("TEST_OPENSEARCH_URL") else {

@@ -79,6 +79,8 @@ pub struct AbacRule {
     pub allowed_values: std::collections::BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub require_owner_match: bool,
+    #[serde(default)]
+    pub forbid_owner_match: bool,
 }
 
 impl AbacRule {
@@ -88,6 +90,7 @@ impl AbacRule {
             max_numeric: std::collections::BTreeMap::new(),
             allowed_values: std::collections::BTreeMap::new(),
             require_owner_match: false,
+            forbid_owner_match: false,
         }
     }
 
@@ -108,6 +111,13 @@ impl AbacRule {
 
     pub fn require_owner(mut self) -> Self {
         self.require_owner_match = true;
+        self
+    }
+
+    /// Enforce maker-checker / Segregation of Duties: fail closed unless both `user_id` and
+    /// `resource_owner_id` are present and `user_id != resource_owner_id`.
+    pub fn forbid_owner(mut self) -> Self {
+        self.forbid_owner_match = true;
         self
     }
 
@@ -132,6 +142,12 @@ impl AbacRule {
         if self.require_owner_match {
             match (ctx.user_id, ctx.resource_owner_id) {
                 (Some(u), Some(owner)) if u == owner => {}
+                _ => return false,
+            }
+        }
+        if self.forbid_owner_match {
+            match (ctx.user_id, ctx.resource_owner_id) {
+                (Some(u), Some(owner)) if u != owner => {}
                 _ => return false,
             }
         }

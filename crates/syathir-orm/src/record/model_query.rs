@@ -632,7 +632,7 @@ impl<'a, M: Record> ModelQuery<'a, M> {
     {
         let safe_per_page = per_page.clamp(1, crate::max_per_page_limit());
         if let Some(cur) = after {
-            self.inner = self.inner.where_lt(cursor_col, cur);
+            self.inner = self.inner.group_existing_wheres().where_lt(cursor_col, cur);
         }
         self.inner = self.inner.order_desc(cursor_col).limit(safe_per_page + 1);
         let mut items = self.get().await?;
@@ -666,7 +666,7 @@ impl<'a, M: Record> ModelQuery<'a, M> {
     {
         let safe_per_page = per_page.clamp(1, crate::max_per_page_limit());
         if let Some(cur) = after {
-            self.inner = self.inner.where_gt(cursor_col, cur);
+            self.inner = self.inner.group_existing_wheres().where_gt(cursor_col, cur);
         }
         self.inner = self.inner.order_asc(cursor_col).limit(safe_per_page + 1);
         let mut items = self.get().await?;
@@ -969,7 +969,7 @@ impl<'a, M: Record> ModelQuery<'a, M> {
         loop {
             let mut q = self.inner.clone();
             if let Some(ref lid) = last_id {
-                q = q.where_gt(pk_col, lid.clone());
+                q = q.group_existing_wheres().where_gt(pk_col, lid.clone());
             }
             let batch_rows = q
                 .reorder()
@@ -1076,5 +1076,51 @@ mod chunk_tests {
             .await
             .unwrap();
         assert_eq!(stopped, 3);
+
+        // Top-level OR predicates must be parenthesized before cursor bounds are appended.
+        let mut or_chunk_ids = Vec::new();
+        let or_total = ChunkItem::query(&db)
+            .where_eq("name", "item-1")
+            .or_where_eq("name", "item-4")
+            .or_where_eq("name", "item-7")
+            .chunk_by_id(
+                "id",
+                2,
+                |item| item.id,
+                |items| {
+                    or_chunk_ids.extend(items.iter().map(|i| i.id));
+                    async { Ok(true) }
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(or_total, 3);
+        assert_eq!(or_chunk_ids, vec![1, 4, 7]);
+
+        let asc_page = ChunkItem::query(&db)
+            .where_eq("name", "item-1")
+            .or_where_eq("name", "item-4")
+            .or_where_eq("name", "item-7")
+            .cursor_paginate_asc("id", Some(1i64), 2, |item| item.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            asc_page.items.iter().map(|i| i.id).collect::<Vec<_>>(),
+            vec![4, 7]
+        );
+        assert!(!asc_page.has_more);
+
+        let desc_page = ChunkItem::query(&db)
+            .where_eq("name", "item-1")
+            .or_where_eq("name", "item-4")
+            .or_where_eq("name", "item-7")
+            .cursor_paginate("id", Some(7i64), 2, |item| item.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            desc_page.items.iter().map(|i| i.id).collect::<Vec<_>>(),
+            vec![4, 1]
+        );
+        assert!(!desc_page.has_more);
     }
 }

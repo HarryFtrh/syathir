@@ -183,7 +183,7 @@ impl<'a> QueryBuilder<'a> {
             batch_qb.limit_val = Some(batch_size);
             batch_qb.offset_val = None;
             if let Some(cursor) = last_id {
-                batch_qb = batch_qb.where_gt(id_col, cursor);
+                batch_qb = batch_qb.group_existing_wheres().where_gt(id_col, cursor);
             }
             let rows = batch_qb.rows_ref().await?;
             let count = rows.len() as u64;
@@ -288,7 +288,7 @@ impl<'a> QueryBuilder<'a> {
     {
         let safe_per_page = per_page.clamp(1, super::types::max_per_page_limit());
         if let Some(cur) = after {
-            self = self.where_lt(cursor_col, cur);
+            self = self.group_existing_wheres().where_lt(cursor_col, cur);
         }
         self = self.order_desc(cursor_col).limit(safe_per_page + 1);
         let mut items = self.get::<T>().await?;
@@ -323,7 +323,7 @@ impl<'a> QueryBuilder<'a> {
     {
         let safe_per_page = per_page.clamp(1, super::types::max_per_page_limit());
         if let Some(cur) = after {
-            self = self.where_gt(cursor_col, cur);
+            self = self.group_existing_wheres().where_gt(cursor_col, cur);
         }
         self = self.order_asc(cursor_col).limit(safe_per_page + 1);
         let mut items = self.get::<T>().await?;

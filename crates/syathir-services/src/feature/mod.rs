@@ -119,19 +119,23 @@ impl FeatureDriver for RedisFeatureDriver {
     }
 
     async fn try_get(&self, feature: &str, scope: Option<&str>) -> Result<Option<Value>, String> {
-        let mut conn = self.conn.get().await.map_err(|e| e.to_string())?;
-        let raw: Option<String> = match redis::cmd("HGET")
-            .arg(self.hash_key(feature))
-            .arg(Self::scope_field(scope))
-            .query_async(&mut conn)
+        let hash_key = self.hash_key(feature);
+        let field = Self::scope_field(scope);
+        let raw: Option<String> = self
+            .conn
+            .exec_with_retry(|mut conn| {
+                let hash_key = hash_key.clone();
+                let field = field.clone();
+                async move {
+                    redis::cmd("HGET")
+                        .arg(&hash_key)
+                        .arg(&field)
+                        .query_async(&mut conn)
+                        .await
+                }
+            })
             .await
-        {
-            Ok(v) => v,
-            Err(e) => {
-                self.conn.invalidate().await;
-                return Err(e.to_string());
-            }
-        };
+            .map_err(|e| e.to_string())?;
         match raw {
             Some(s) => serde_json::from_str(&s)
                 .map(Some)
@@ -141,32 +145,41 @@ impl FeatureDriver for RedisFeatureDriver {
     }
 
     async fn set(&self, feature: &str, scope: Option<&str>, value: Value) -> Result<(), String> {
-        let mut conn = self.conn.get().await.map_err(|e| e.to_string())?;
+        let hash_key = self.hash_key(feature);
+        let field = Self::scope_field(scope);
         let serialized = serde_json::to_string(&value).map_err(|e| e.to_string())?;
-        if let Err(e) = redis::cmd("HSET")
-            .arg(self.hash_key(feature))
-            .arg(Self::scope_field(scope))
-            .arg(serialized)
-            .query_async::<()>(&mut conn)
+        self.conn
+            .exec_with_retry(|mut conn| {
+                let hash_key = hash_key.clone();
+                let field = field.clone();
+                let serialized = serialized.clone();
+                async move {
+                    redis::cmd("HSET")
+                        .arg(&hash_key)
+                        .arg(&field)
+                        .arg(&serialized)
+                        .query_async::<()>(&mut conn)
+                        .await
+                }
+            })
             .await
-        {
-            self.conn.invalidate().await;
-            return Err(e.to_string());
-        }
-        Ok(())
+            .map_err(|e| e.to_string())
     }
 
     async fn purge(&self, feature: &str) -> Result<(), String> {
-        let mut conn = self.conn.get().await.map_err(|e| e.to_string())?;
-        if let Err(e) = redis::cmd("DEL")
-            .arg(self.hash_key(feature))
-            .query_async::<()>(&mut conn)
+        let hash_key = self.hash_key(feature);
+        self.conn
+            .exec_with_retry(|mut conn| {
+                let hash_key = hash_key.clone();
+                async move {
+                    redis::cmd("DEL")
+                        .arg(&hash_key)
+                        .query_async::<()>(&mut conn)
+                        .await
+                }
+            })
             .await
-        {
-            self.conn.invalidate().await;
-            return Err(e.to_string());
-        }
-        Ok(())
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -233,19 +246,14 @@ impl FeatureDriver for DatabaseFeatureDriver {
             None => "global".to_string(),
             Some(s) => format!("scope:{s}"),
         };
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
-
-        let sql = if pg {
-            format!("SELECT value FROM {table} WHERE name = $1 AND scope = $2 LIMIT 1")
-        } else {
-            format!("SELECT value FROM {table} WHERE name = ? AND scope = ? LIMIT 1")
-        };
+        let raw_sql = format!("SELECT value FROM {table} WHERE name = ? AND scope = ? LIMIT 1");
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
 
         let opt_row = self
             .db
             .query_one(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [feature.to_string().into(), scope_str.into()],
             ))
             .await
@@ -272,25 +280,22 @@ impl FeatureDriver for DatabaseFeatureDriver {
         };
         let val_str = serde_json::to_string(&value).map_err(|e| e.to_string())?;
 
-        let sql = match backend {
-            syathir_orm::DatabaseBackend::Postgres => format!(
-                "INSERT INTO {table} (name, scope, value) VALUES ($1, $2, $3) \
-                 ON CONFLICT (name, scope) DO UPDATE SET value = EXCLUDED.value"
-            ),
-            syathir_orm::DatabaseBackend::Sqlite => format!(
-                "INSERT INTO {table} (name, scope, value) VALUES (?, ?, ?) \
-                 ON CONFLICT (name, scope) DO UPDATE SET value = EXCLUDED.value"
-            ),
+        let raw_sql = match backend {
             syathir_orm::DatabaseBackend::MySql => format!(
                 "INSERT INTO {table} (name, scope, value) VALUES (?, ?, ?) \
                  ON DUPLICATE KEY UPDATE value = VALUES(value)"
             ),
+            _ => format!(
+                "INSERT INTO {table} (name, scope, value) VALUES (?, ?, ?) \
+                 ON CONFLICT (name, scope) DO UPDATE SET value = EXCLUDED.value"
+            ),
         };
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
 
         self.db
             .execute(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [
                     feature.to_string().into(),
                     scope_str.to_string().into(),
@@ -307,18 +312,13 @@ impl FeatureDriver for DatabaseFeatureDriver {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name).map_err(|e| e.to_string())?;
         let backend = self.db.get_database_backend();
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
-
-        let sql = if pg {
-            format!("DELETE FROM {table} WHERE name = $1")
-        } else {
-            format!("DELETE FROM {table} WHERE name = ?")
-        };
+        let raw_sql = format!("DELETE FROM {table} WHERE name = ?");
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
 
         self.db
             .execute(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [feature.to_string().into()],
             ))
             .await

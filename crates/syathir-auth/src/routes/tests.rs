@@ -844,4 +844,254 @@ mod route_lifecycle_tests {
             "caller's active refresh token must still rotate cleanly"
         );
     }
+
+    #[tokio::test]
+    async fn test_register_and_change_password_reject_whitespace_only_passwords() {
+        let user = crate::User {
+            id: 77,
+            email: "ws@example.com".into(),
+            is_active: true,
+            ..Default::default()
+        };
+        let users = Arc::new(MemoryUserProvider::from_users([(
+            user.clone(),
+            "StrongPassword123!",
+        )]));
+        let auth = Auth::with_all(
+            users,
+            Arc::new(crate::MemoryTokenStore::new()),
+            Arc::new(crate::LoginThrottler::default()),
+            "0123456789abcdef0123456789abcdef",
+        );
+
+        let reg_resp = register(
+            Extension(auth.clone()),
+            None,
+            None,
+            HeaderMap::new(),
+            Json(RegisterRequest {
+                name: "Test User".to_string(),
+                email: "newuser@example.com".to_string(),
+                password: "            ".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(reg_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let cp_resp = change_password(
+            AuthUser(user),
+            Extension(auth),
+            None,
+            Json(ChangePasswordRequest {
+                current_password: "StrongPassword123!".to_string(),
+                new_password: "            ".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(cp_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[cfg(feature = "database")]
+    #[tokio::test]
+    async fn test_introspect_db_rbac_ignores_stale_caller_claims() {
+        use crate::token::TokenStore;
+        let target_user = crate::User {
+            id: 301,
+            email: "target301@example.com".into(),
+            ..Default::default()
+        };
+        let users = Arc::new(MemoryUserProvider::from_users([(
+            target_user,
+            "StrongPassword123!",
+        )]));
+        let tokens = Arc::new(crate::MemoryTokenStore::new());
+        let auth = Auth::with_all(
+            users,
+            tokens.clone(),
+            Arc::new(crate::LoginThrottler::default()),
+            "0123456789abcdef0123456789abcdef",
+        );
+        let target_token = tokens.issue("301").await.unwrap();
+
+        let db = syathir_orm::Db::memory().await.unwrap();
+        let rbac = crate::rbac::DatabaseRbacStore::from_db(&db);
+        rbac.ensure_tables().await.unwrap();
+
+        // Caller carries stale admin role + introspect permission in JWT/session claims,
+        // but has NO roles or permissions in the authoritative DB RBAC store.
+        let stale_admin = crate::User {
+            id: 302,
+            role: "admin".to_string(),
+            roles: vec!["admin".to_string()],
+            permissions: auth.config().introspect_permissions.clone(),
+            ..Default::default()
+        };
+        let resp = introspect(
+            AuthUser(stale_admin),
+            Extension(auth),
+            Some(Extension(rbac)),
+            None,
+            Json(IntrospectRequest {
+                token: target_token,
+                token_type_hint: None,
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), 65_536)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            body["active"],
+            serde_json::json!(false),
+            "stale caller role/permissions must not grant privileged introspect when DB RBAC store is active"
+        );
+    }
+
+    #[cfg(feature = "database")]
+    #[tokio::test]
+    async fn test_oauth_state_try_store_returns_err_on_db_failure() {
+        let db = syathir_orm::Db::memory().await.unwrap();
+        // Do NOT ensure table so INSERT fails with a DB error.
+        let store =
+            crate::OAuthStateStore::database_with_options(Arc::new(db.conn), false)
+                .await
+                .unwrap();
+        let res = store.try_store("st-fail", "verifier-fail", 300).await;
+        assert!(
+            matches!(res, Err(syathir_core::SyathirError::Database(_))),
+            "try_store must surface database persistence failures"
+        );
+    }
+
+    #[cfg(feature = "database")]
+    #[tokio::test]
+    async fn test_oauth_authorize_returns_503_on_state_store_persistence_error() {
+        let db = syathir_orm::Db::memory().await.unwrap();
+        // Table intentionally not created -> try_store fails with Database error.
+        let store = crate::OAuthStateStore::database_with_options(Arc::new(db.conn), false)
+            .await
+            .unwrap();
+        let oauth = crate::OAuth::new(
+            crate::SocialProvider::GitHub,
+            "client-id",
+            "client-secret",
+            "https://app.example.com/auth/callback",
+            vec!["read:user".to_string()],
+        );
+        let resp = oauth_authorize(Some(Extension(oauth)), Some(Extension(store))).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "oauth_authorize must return 503 when OAuthStateStore persistence fails"
+        );
+        assert!(
+            resp.headers().get(axum::http::header::SET_COOKIE).is_none(),
+            "oauth_authorize must not set state cookie when state persistence failed"
+        );
+    }
+
+    #[cfg(feature = "passkey")]
+    #[tokio::test]
+    async fn test_passkey_login_finish_returns_503_on_store_errors_and_401_on_missing() {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine;
+        use sha2::{Digest, Sha256};
+
+        #[derive(Clone, Copy)]
+        enum FailMode {
+            ConsumeErr,
+            ConsumeMissing,
+            FindErr,
+            FindMissing,
+        }
+
+        struct MockPasskeyStore(FailMode);
+
+        #[async_trait::async_trait]
+        impl crate::passkey::PasskeyStore for MockPasskeyStore {
+            async fn store_challenge(
+                &self,
+                _challenge: &str,
+                _rp_id: &str,
+                _ttl_secs: u64,
+            ) -> syathir_core::Result<()> {
+                Ok(())
+            }
+            async fn consume_challenge(
+                &self,
+                _challenge: &str,
+            ) -> syathir_core::Result<Option<String>> {
+                match self.0 {
+                    FailMode::ConsumeErr => {
+                        Err(syathir_core::SyathirError::Database("redis down".into()))
+                    }
+                    FailMode::ConsumeMissing => Ok(None),
+                    FailMode::FindErr | FailMode::FindMissing => {
+                        Ok(Some("login:app.example.com".to_string()))
+                    }
+                }
+            }
+            async fn save_credential(
+                &self,
+                _record: crate::passkey::PasskeyRecord,
+            ) -> syathir_core::Result<()> {
+                Ok(())
+            }
+            async fn find_credential(
+                &self,
+                _credential_id: &str,
+            ) -> syathir_core::Result<Option<crate::passkey::PasskeyRecord>> {
+                match self.0 {
+                    FailMode::FindErr => {
+                        Err(syathir_core::SyathirError::Database("db timeout".into()))
+                    }
+                    FailMode::FindMissing => Ok(None),
+                    FailMode::ConsumeErr | FailMode::ConsumeMissing => Ok(None),
+                }
+            }
+            async fn update_counter(
+                &self,
+                _credential_id: &str,
+                _new_counter: u32,
+            ) -> syathir_core::Result<()> {
+                Ok(())
+            }
+        }
+
+        let make_req = || {
+            let mut auth_data = vec![0u8; 37];
+            let rp_hash = Sha256::digest(b"app.example.com");
+            auth_data[..32].copy_from_slice(&rp_hash);
+            auth_data[32] = 0x01; // UP flag set
+            let client_json = serde_json::json!({
+                "type": "webauthn.get",
+                "challenge": "test-challenge-123",
+                "origin": "https://app.example.com"
+            })
+            .to_string();
+            PasskeyLoginFinishRequest {
+                credential_id: Some("cred-abc".to_string()),
+                authenticator_data_b64: URL_SAFE_NO_PAD.encode(&auth_data),
+                client_data_json_b64: URL_SAFE_NO_PAD.encode(client_json.as_bytes()),
+                signature_b64: URL_SAFE_NO_PAD.encode(b"sig-placeholder"),
+            }
+        };
+
+        let cases = [
+            (FailMode::ConsumeErr, StatusCode::SERVICE_UNAVAILABLE, "consume_challenge error -> 503"),
+            (FailMode::ConsumeMissing, StatusCode::UNAUTHORIZED, "consume_challenge None -> 401"),
+            (FailMode::FindErr, StatusCode::SERVICE_UNAVAILABLE, "find_credential error -> 503"),
+            (FailMode::FindMissing, StatusCode::UNAUTHORIZED, "find_credential None -> 401"),
+        ];
+
+        for (mode, expected, msg) in cases {
+            let store: Arc<dyn crate::passkey::PasskeyStore> = Arc::new(MockPasskeyStore(mode));
+            let resp = passkey_login_finish(Some(Extension(store)), None, Json(make_req())).await;
+            assert_eq!(resp.status(), expected, "{msg}");
+        }
+    }
 }

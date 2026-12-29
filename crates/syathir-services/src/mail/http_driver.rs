@@ -40,10 +40,27 @@ pub struct HttpMailer {
     default_from: String,
     endpoint_override: Option<String>,
     client: reqwest::Client,
+    timeout: std::time::Duration,
+    allow_private_ips: bool,
     max_retries: usize,
 }
 
 impl HttpMailer {
+    fn build_client(
+        timeout: std::time::Duration,
+        allow_private_ips: bool,
+    ) -> Result<reqwest::Client> {
+        let mut builder = reqwest::Client::builder()
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none());
+        if !allow_private_ips {
+            builder = builder.dns_resolver(std::sync::Arc::new(crate::SafeOutboundDnsResolver));
+        }
+        builder
+            .build()
+            .map_err(|e| SyathirError::Internal(format!("HttpMailer client init failed: {e}")))
+    }
+
     fn build(
         provider: HttpMailProvider,
         api_key: impl Into<String>,
@@ -64,11 +81,8 @@ impl HttpMailer {
         let timeout_secs = syathir_core::env_parse("MAIL_HTTP_TIMEOUT_SECS", 15u64)
             .unwrap_or(15)
             .max(1);
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(timeout_secs))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| SyathirError::Internal(format!("HttpMailer client init failed: {e}")))?;
+        let timeout = std::time::Duration::from_secs(timeout_secs);
+        let client = Self::build_client(timeout, false)?;
 
         Ok(Self {
             provider,
@@ -76,8 +90,18 @@ impl HttpMailer {
             default_from: from,
             endpoint_override: None,
             client,
+            timeout,
+            allow_private_ips: false,
             max_retries: 3,
         })
+    }
+
+    pub fn allow_private_ips(mut self, allow: bool) -> Self {
+        self.allow_private_ips = allow;
+        if let Ok(client) = Self::build_client(self.timeout, allow) {
+            self.client = client;
+        }
+        self
     }
 
     pub fn with_max_retries(mut self, max_retries: usize) -> Self {
@@ -86,11 +110,8 @@ impl HttpMailer {
     }
 
     pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
-        if let Ok(client) = reqwest::Client::builder()
-            .timeout(timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-        {
+        self.timeout = timeout;
+        if let Ok(client) = Self::build_client(timeout, self.allow_private_ips) {
             self.client = client;
         }
         self
@@ -280,6 +301,9 @@ impl Mailer for HttpMailer {
             ));
         }
         let url = self.endpoint();
+        if !self.allow_private_ips {
+            syathir_core::proxy::validate_outbound_url(&url)?;
+        }
         let idempotency_key = uuid::Uuid::new_v4().to_string();
         let max_attempts = self.max_retries.max(1);
         let mut last_err = String::new();
@@ -466,6 +490,7 @@ mod tests {
 
         let mut mailer = HttpMailer::resend("re_live_secret", "noreply@example.com")
             .unwrap()
+            .allow_private_ips(true)
             .with_endpoint(format!("http://{addr}/emails"));
         mailer.client = reqwest::Client::builder().no_proxy().build().unwrap();
 
@@ -524,5 +549,32 @@ mod tests {
         assert!(!pp["Cc"].as_str().unwrap().contains(','));
         assert!(!pp["From"].as_str().unwrap().contains(','));
         assert!(!pp["Subject"].as_str().unwrap().contains('\r'));
+    }
+
+    #[tokio::test]
+    async fn http_mailer_blocks_private_and_loopback_endpoints_by_default() {
+        let mailer = HttpMailer::custom(
+            "http://127.0.0.1:8080/emails",
+            "tok_secret",
+            "noreply@example.com",
+        )
+        .unwrap();
+        let err = mailer
+            .send(Message::to("alice@example.com").subject("Hi").body("Body"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SyathirError::Validation(_)));
+
+        let metadata_mailer = HttpMailer::custom(
+            "http://169.254.169.254/latest/meta-data/",
+            "tok_secret",
+            "noreply@example.com",
+        )
+        .unwrap();
+        let err2 = metadata_mailer
+            .send(Message::to("alice@example.com").subject("Hi").body("Body"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err2, SyathirError::Validation(_)));
     }
 }

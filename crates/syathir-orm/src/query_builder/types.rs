@@ -132,7 +132,7 @@ pub(super) fn validate_col_op(op: &str) -> Result<&'static str> {
     }
 }
 
-pub(super) fn rewrite_raw_placeholders(
+pub(crate) fn rewrite_raw_placeholders(
     raw: &str,
     backend: DatabaseBackend,
     idx: &mut usize,
@@ -142,8 +142,9 @@ pub(super) fn rewrite_raw_placeholders(
     let len = bytes.len();
     let mut i = 0;
     let mut in_single_quote = false;
+    let mut in_double_quote = false;
     let mut in_line_comment = false;
-    let mut in_block_comment = false;
+    let mut block_comment_depth = 0usize;
     let mut dollar_tag: Option<&str> = None;
 
     while i < len {
@@ -159,11 +160,15 @@ pub(super) fn rewrite_raw_placeholders(
             continue;
         }
 
-        if in_block_comment {
-            if b == b'*' && i + 1 < len && bytes[i + 1] == b'/' {
+        if block_comment_depth > 0 {
+            if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+                out.push_str("/*");
+                i += 2;
+                block_comment_depth += 1;
+            } else if b == b'*' && i + 1 < len && bytes[i + 1] == b'/' {
                 out.push_str("*/");
                 i += 2;
-                in_block_comment = false;
+                block_comment_depth -= 1;
             } else {
                 let ch = raw[i..].chars().next().unwrap_or('\0');
                 out.push(ch);
@@ -203,11 +208,37 @@ pub(super) fn rewrite_raw_placeholders(
             continue;
         }
 
+        if in_double_quote {
+            if b == b'"' {
+                out.push('"');
+                if i + 1 < len && bytes[i + 1] == b'"' {
+                    out.push('"');
+                    i += 2;
+                } else {
+                    i += 1;
+                    in_double_quote = false;
+                }
+            } else {
+                let ch = raw[i..].chars().next().unwrap_or('\0');
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+
         // Start of single-quoted string
         if b == b'\'' {
             out.push('\'');
             i += 1;
             in_single_quote = true;
+            continue;
+        }
+
+        // Start of double-quoted identifier
+        if b == b'"' {
+            out.push('"');
+            i += 1;
+            in_double_quote = true;
             continue;
         }
 
@@ -219,11 +250,11 @@ pub(super) fn rewrite_raw_placeholders(
             continue;
         }
 
-        // Start of `/*` block comment
+        // Start of `/*` block comment (nested-aware)
         if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
             out.push_str("/*");
             i += 2;
-            in_block_comment = true;
+            block_comment_depth = 1;
             continue;
         }
 

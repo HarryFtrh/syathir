@@ -1,7 +1,6 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use redis::aio::MultiplexedConnection;
 use syathir_core::{Result, SyathirError};
 
 use crate::limiter::driver::{LimiterDriver, RateLimitStatus};
@@ -40,23 +39,11 @@ impl RedisLimiter {
         self.prefix = prefix.into();
         self
     }
-
-    async fn get_conn(&self) -> Result<MultiplexedConnection> {
-        self.conn
-            .get()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis connection failed: {e}")))
-    }
-
-    async fn reset_conn(&self) {
-        self.conn.invalidate().await;
-    }
 }
 
 #[async_trait]
 impl LimiterDriver for RedisLimiter {
     async fn hit(&self, key: &str, limit: u64, window: Duration) -> Result<RateLimitStatus> {
-        let mut conn = self.get_conn().await?;
         let redis_key = format!("{}{}", self.prefix, key);
         let now = now_millis();
         let window_ms = window.as_millis() as u64;
@@ -101,17 +88,14 @@ impl LimiterDriver for RedisLimiter {
             .arg(limit)
             .arg(expire_secs)
             .arg(&member);
-        let result: Vec<i64> = match cmd.query_async(&mut conn).await {
-            Ok(v) => v,
-            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
-                self.reset_conn().await;
-                let mut fresh = self.get_conn().await?;
-                cmd.query_async(&mut fresh)
-                    .await
-                    .map_err(|err| SyathirError::Internal(format!("Redis script failed: {err}")))?
-            }
-            Err(e) => return Err(SyathirError::Internal(format!("Redis script failed: {e}"))),
-        };
+        let result: Vec<i64> = self
+            .conn
+            .exec_with_retry(|mut conn| {
+                let cmd = cmd.clone();
+                async move { cmd.query_async(&mut conn).await }
+            })
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis script failed: {e}")))?;
 
         if result.len() < 3 {
             tracing::warn!(
@@ -149,11 +133,18 @@ impl LimiterDriver for RedisLimiter {
     }
 
     async fn reset(&self, key: &str) -> Result<()> {
-        let mut conn = self.get_conn().await?;
         let redis_key = format!("{}{}", self.prefix, key);
-        let () = redis::cmd("DEL")
-            .arg(redis_key)
-            .query_async(&mut conn)
+        let () = self
+            .conn
+            .exec_with_retry(|mut conn| {
+                let redis_key = redis_key.clone();
+                async move {
+                    redis::cmd("DEL")
+                        .arg(&redis_key)
+                        .query_async(&mut conn)
+                        .await
+                }
+            })
             .await
             .map_err(|e| SyathirError::Internal(format!("Redis reset error: {e}")))?;
         Ok(())

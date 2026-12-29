@@ -528,11 +528,18 @@ pub async fn passkey_login_finish(
                 )
             }
         },
-        _ => {
+        Ok(None) => {
             return json_err(
                 StatusCode::UNAUTHORIZED,
                 "Invalid or expired passkey login challenge",
             )
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "Passkey store failed to consume login challenge");
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Passkey store is temporarily unavailable",
+            );
         }
     };
     if let Err(msg) = validate_passkey_origin(&client_json, &expected_rp_id) {
@@ -548,8 +555,16 @@ pub async fn passkey_login_finish(
     if let Err(resp) = verify_attested_credential_binding(&auth_data, cred_id, None) {
         return resp;
     }
-    let Ok(Some(mut record)) = store.find_credential(cred_id).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "Unknown passkey credential");
+    let mut record = match store.find_credential(cred_id).await {
+        Ok(Some(record)) => record,
+        Ok(None) => return json_err(StatusCode::UNAUTHORIZED, "Unknown passkey credential"),
+        Err(e) => {
+            tracing::error!(error = %e, "Passkey store failed to look up credential");
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Passkey store is temporarily unavailable",
+            );
+        }
     };
     let Ok(pk) = URL_SAFE_NO_PAD.decode(record.credential.public_key_spki.trim()) else {
         return json_err(

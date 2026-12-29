@@ -296,14 +296,6 @@ impl DatabaseScheduleStore {
         }
         Ok(())
     }
-
-    fn ph(backend: syathir_orm::DatabaseBackend, idx: usize) -> String {
-        if backend == syathir_orm::DatabaseBackend::Postgres {
-            format!("${idx}")
-        } else {
-            "?".to_string()
-        }
-    }
 }
 
 #[cfg(feature = "database-schedule")]
@@ -315,32 +307,29 @@ impl ScheduleStore for DatabaseScheduleStore {
         let backend = self.db.get_database_backend();
         let row_id = format!("{}:{}", record.run_id, record.attempt);
 
-        let sql = match backend {
+        let raw_sql = match backend {
             syathir_orm::DatabaseBackend::MySql => format!(
                 "REPLACE INTO {runs} (id, run_id, task_name, attempt, max_attempts, status, started_at_ms, finished_at_ms, duration_ms, error, node_id, traceparent, baggage)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             ),
-            _ => {
-                let p = |i| Self::ph(backend, i);
-                format!(
-                    "INSERT INTO {runs} (id, run_id, task_name, attempt, max_attempts, status, started_at_ms, finished_at_ms, duration_ms, error, node_id, traceparent, baggage)
-                     VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
-                     ON CONFLICT (id) DO UPDATE SET
-                        status = EXCLUDED.status,
-                        finished_at_ms = EXCLUDED.finished_at_ms,
-                        duration_ms = EXCLUDED.duration_ms,
-                        error = EXCLUDED.error,
-                        traceparent = EXCLUDED.traceparent,
-                        baggage = EXCLUDED.baggage",
-                    p(1), p(2), p(3), p(4), p(5), p(6), p(7), p(8), p(9), p(10), p(11), p(12), p(13)
-                )
-            }
+            _ => format!(
+                "INSERT INTO {runs} (id, run_id, task_name, attempt, max_attempts, status, started_at_ms, finished_at_ms, duration_ms, error, node_id, traceparent, baggage)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT (id) DO UPDATE SET
+                    status = EXCLUDED.status,
+                    finished_at_ms = EXCLUDED.finished_at_ms,
+                    duration_ms = EXCLUDED.duration_ms,
+                    error = EXCLUDED.error,
+                    traceparent = EXCLUDED.traceparent,
+                    baggage = EXCLUDED.baggage"
+            ),
         };
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
 
         self.db
             .execute(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [
                     row_id.into(),
                     record.run_id.clone().into(),
@@ -373,29 +362,27 @@ impl ScheduleStore for DatabaseScheduleStore {
         let backend = self.db.get_database_backend();
         let cap = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
 
-        let (sql, vals): (String, Vec<syathir_orm::Value>) = match task_name {
+        let (raw_sql, vals): (String, Vec<syathir_orm::Value>) = match task_name {
             Some(name) => (
                 format!(
                     "SELECT run_id, task_name, attempt, max_attempts, status, started_at_ms, finished_at_ms, duration_ms, error, node_id, traceparent, baggage
-                     FROM {runs} WHERE task_name = {} ORDER BY started_at_ms DESC, attempt DESC LIMIT {}",
-                    Self::ph(backend, 1),
-                    Self::ph(backend, 2)
+                     FROM {runs} WHERE task_name = ? ORDER BY started_at_ms DESC, attempt DESC LIMIT ?"
                 ),
                 vec![name.to_string().into(), cap.into()],
             ),
             None => (
                 format!(
                     "SELECT run_id, task_name, attempt, max_attempts, status, started_at_ms, finished_at_ms, duration_ms, error, node_id, traceparent, baggage
-                     FROM {runs} ORDER BY started_at_ms DESC, attempt DESC LIMIT {}",
-                    Self::ph(backend, 1)
+                     FROM {runs} ORDER BY started_at_ms DESC, attempt DESC LIMIT ?"
                 ),
                 vec![cap.into()],
             ),
         };
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
 
         let rows = self
             .db
-            .query_all(Statement::from_sql_and_values(backend, &sql, vals))
+            .query_all(Statement::from_sql_and_values(backend, sql.as_ref(), vals))
             .await
             .map_err(|e| SyathirError::Database(format!("Failed to list schedule runs: {e}")))?;
 
@@ -426,15 +413,13 @@ impl ScheduleStore for DatabaseScheduleStore {
         use syathir_orm::{ConnectionTrait, Statement};
         let runs = syathir_orm::validate_sql_ident(&self.runs_table)?;
         let backend = self.db.get_database_backend();
-        let sql = format!(
-            "DELETE FROM {runs} WHERE started_at_ms <= {}",
-            Self::ph(backend, 1)
-        );
+        let raw_sql = format!("DELETE FROM {runs} WHERE started_at_ms <= ?");
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
         let res = self
             .db
             .execute(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [i64::try_from(older_than_ms).unwrap_or(i64::MAX).into()],
             ))
             .await
@@ -446,16 +431,15 @@ impl ScheduleStore for DatabaseScheduleStore {
         use syathir_orm::{ConnectionTrait, Statement};
         let dlq = syathir_orm::validate_sql_ident(&self.dead_letters_table)?;
         let backend = self.db.get_database_backend();
-        let p = |i| Self::ph(backend, i);
-        let sql = format!(
+        let raw_sql = format!(
             "INSERT INTO {dlq} (id, task_name, trigger_desc, attempts, max_attempts, last_error, failed_at_ms, traceparent, baggage, replayed_at_ms)
-             VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
-            p(1), p(2), p(3), p(4), p(5), p(6), p(7), p(8), p(9), p(10)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
         self.db
             .execute(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [
                     entry.id.clone().into(),
                     entry.task_name.clone().into(),
@@ -480,16 +464,16 @@ impl ScheduleStore for DatabaseScheduleStore {
         use syathir_orm::{ConnectionTrait, Statement};
         let dlq = syathir_orm::validate_sql_ident(&self.dead_letters_table)?;
         let backend = self.db.get_database_backend();
-        let sql = format!(
+        let raw_sql = format!(
             "SELECT id, task_name, trigger_desc, attempts, max_attempts, last_error, failed_at_ms, traceparent, baggage, replayed_at_ms
-             FROM {dlq} ORDER BY failed_at_ms DESC LIMIT {}",
-            Self::ph(backend, 1)
+             FROM {dlq} ORDER BY failed_at_ms DESC LIMIT ?"
         );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
         let rows = self
             .db
             .query_all(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [i64::try_from(limit.max(1)).unwrap_or(i64::MAX).into()],
             ))
             .await
@@ -520,16 +504,16 @@ impl ScheduleStore for DatabaseScheduleStore {
         use syathir_orm::{ConnectionTrait, Statement};
         let dlq = syathir_orm::validate_sql_ident(&self.dead_letters_table)?;
         let backend = self.db.get_database_backend();
-        let sql = format!(
+        let raw_sql = format!(
             "SELECT id, task_name, trigger_desc, attempts, max_attempts, last_error, failed_at_ms, traceparent, baggage, replayed_at_ms
-             FROM {dlq} WHERE id = {}",
-            Self::ph(backend, 1)
+             FROM {dlq} WHERE id = ?"
         );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
         let row = self
             .db
             .query_one(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [id.to_string().into()],
             ))
             .await
@@ -559,16 +543,13 @@ impl ScheduleStore for DatabaseScheduleStore {
         use syathir_orm::{ConnectionTrait, Statement};
         let dlq = syathir_orm::validate_sql_ident(&self.dead_letters_table)?;
         let backend = self.db.get_database_backend();
-        let sql = format!(
-            "UPDATE {dlq} SET replayed_at_ms = {} WHERE id = {}",
-            Self::ph(backend, 1),
-            Self::ph(backend, 2)
-        );
+        let raw_sql = format!("UPDATE {dlq} SET replayed_at_ms = ? WHERE id = ?");
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
         let res = self
             .db
             .execute(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [replayed_at_ms.into(), id.to_string().into()],
             ))
             .await
@@ -584,14 +565,12 @@ impl ScheduleStore for DatabaseScheduleStore {
         let backend = self.db.get_database_backend();
         let res = match older_than_ms {
             Some(cutoff) => {
-                let sql = format!(
-                    "DELETE FROM {dlq} WHERE failed_at_ms <= {}",
-                    Self::ph(backend, 1)
-                );
+                let raw_sql = format!("DELETE FROM {dlq} WHERE failed_at_ms <= ?");
+                let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
                 self.db
                     .execute(Statement::from_sql_and_values(
                         backend,
-                        &sql,
+                        sql.as_ref(),
                         [i64::try_from(cutoff).unwrap_or(i64::MAX).into()],
                     ))
                     .await

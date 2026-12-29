@@ -31,14 +31,19 @@ pub mod storage;
 pub mod workflow;
 
 /// Shared SSRF-safe DNS-pinning resolver for outbound HTTP clients in `syathir-services`.
-#[cfg(feature = "http-client")]
+#[cfg(any(feature = "http-client", feature = "http-mail"))]
 #[cfg_attr(
-    not(any(feature = "notify", feature = "schedule", feature = "queue")),
+    not(any(
+        feature = "notify",
+        feature = "schedule",
+        feature = "queue",
+        feature = "http-mail"
+    )),
     allow(dead_code)
 )]
 pub(crate) struct SafeOutboundDnsResolver;
 
-#[cfg(feature = "http-client")]
+#[cfg(any(feature = "http-client", feature = "http-mail"))]
 impl reqwest::dns::Resolve for SafeOutboundDnsResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_string();

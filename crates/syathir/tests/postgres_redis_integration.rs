@@ -167,9 +167,8 @@ async fn test_postgres_rls_jsonb_fts_and_skip_locked() {
 }
 
 #[cfg(all(
-    feature = "redis-cache",
-    feature = "redis-feature",
-    feature = "redis-limiter"
+    feature = "redis",
+    feature = "services"
 ))]
 #[tokio::test]
 async fn test_redis_cache_feature_and_limiter_roundtrip() {
@@ -212,8 +211,8 @@ async fn test_redis_cache_feature_and_limiter_roundtrip() {
 
 #[cfg(all(
     feature = "postgres",
-    feature = "database-queue",
-    feature = "database-auth"
+    feature = "services",
+    feature = "auth"
 ))]
 #[tokio::test]
 async fn test_postgres_migrator_seeder_outbox_and_rbac_integration() {

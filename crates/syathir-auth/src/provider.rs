@@ -409,41 +409,29 @@ impl UserProvider for DatabaseUserProvider {
             }
             None => String::new(),
         };
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
-
-        let sql_with_verified = if pg {
-            format!(
-                "SELECT {id_col}, {email_col}, {name_col}, {password_col}, {role_col}, {is_active_col}, email_verified_at FROM {table} WHERE LOWER({email_col}) = LOWER($1){deleted_filter} LIMIT 1"
-            )
-        } else {
-            format!(
-                "SELECT {id_col}, {email_col}, {name_col}, {password_col}, {role_col}, {is_active_col}, email_verified_at FROM {table} WHERE LOWER({email_col}) = LOWER(?){deleted_filter} LIMIT 1"
-            )
-        };
+        let raw_verified = format!(
+            "SELECT {id_col}, {email_col}, {name_col}, {password_col}, {role_col}, {is_active_col}, email_verified_at FROM {table} WHERE LOWER({email_col}) = LOWER(?){deleted_filter} LIMIT 1"
+        );
+        let sql_with_verified = syathir_orm::rewrite_placeholders(backend, &raw_verified);
         let opt_row = match self
             .db
             .query_one(Statement::from_sql_and_values(
                 backend,
-                &sql_with_verified,
+                sql_with_verified.as_ref(),
                 [email.trim().to_string().into()],
             ))
             .await
         {
             Ok(r) => r,
             Err(_) => {
-                let sql_legacy = if pg {
-                    format!(
-                        "SELECT {id_col}, {email_col}, {name_col}, {password_col}, {role_col}, {is_active_col} FROM {table} WHERE LOWER({email_col}) = LOWER($1){deleted_filter} LIMIT 1"
-                    )
-                } else {
-                    format!(
-                        "SELECT {id_col}, {email_col}, {name_col}, {password_col}, {role_col}, {is_active_col} FROM {table} WHERE LOWER({email_col}) = LOWER(?){deleted_filter} LIMIT 1"
-                    )
-                };
+                let raw_legacy = format!(
+                    "SELECT {id_col}, {email_col}, {name_col}, {password_col}, {role_col}, {is_active_col} FROM {table} WHERE LOWER({email_col}) = LOWER(?){deleted_filter} LIMIT 1"
+                );
+                let sql_legacy = syathir_orm::rewrite_placeholders(backend, &raw_legacy);
                 self.db
                     .query_one(Statement::from_sql_and_values(
                         backend,
-                        &sql_legacy,
+                        sql_legacy.as_ref(),
                         [email.trim().to_string().into()],
                     ))
                     .await
@@ -509,41 +497,29 @@ impl UserProvider for DatabaseUserProvider {
             }
             None => String::new(),
         };
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
-
-        let sql_with_verified = if pg {
-            format!(
-                "SELECT {id_col}, {email_col}, {name_col}, {role_col}, {is_active_col}, email_verified_at FROM {table} WHERE {id_col} = $1{deleted_filter} LIMIT 1"
-            )
-        } else {
-            format!(
-                "SELECT {id_col}, {email_col}, {name_col}, {role_col}, {is_active_col}, email_verified_at FROM {table} WHERE {id_col} = ?{deleted_filter} LIMIT 1"
-            )
-        };
+        let raw_verified = format!(
+            "SELECT {id_col}, {email_col}, {name_col}, {role_col}, {is_active_col}, email_verified_at FROM {table} WHERE {id_col} = ?{deleted_filter} LIMIT 1"
+        );
+        let sql_with_verified = syathir_orm::rewrite_placeholders(backend, &raw_verified);
         let opt_row = match self
             .db
             .query_one(Statement::from_sql_and_values(
                 backend,
-                &sql_with_verified,
+                sql_with_verified.as_ref(),
                 [id.into()],
             ))
             .await
         {
             Ok(r) => r,
             Err(_) => {
-                let sql_legacy = if pg {
-                    format!(
-                        "SELECT {id_col}, {email_col}, {name_col}, {role_col}, {is_active_col} FROM {table} WHERE {id_col} = $1{deleted_filter} LIMIT 1"
-                    )
-                } else {
-                    format!(
-                        "SELECT {id_col}, {email_col}, {name_col}, {role_col}, {is_active_col} FROM {table} WHERE {id_col} = ?{deleted_filter} LIMIT 1"
-                    )
-                };
+                let raw_legacy = format!(
+                    "SELECT {id_col}, {email_col}, {name_col}, {role_col}, {is_active_col} FROM {table} WHERE {id_col} = ?{deleted_filter} LIMIT 1"
+                );
+                let sql_legacy = syathir_orm::rewrite_placeholders(backend, &raw_legacy);
                 self.db
                     .query_one(Statement::from_sql_and_values(
                         backend,
-                        &sql_legacy,
+                        sql_legacy.as_ref(),
                         [id.into()],
                     ))
                     .await
@@ -596,27 +572,20 @@ impl UserProvider for DatabaseUserProvider {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let password_col = syathir_orm::validate_sql_ident(&self.password_column)?;
         let email_col = syathir_orm::validate_sql_ident(&self.email_column)?;
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
-
         let soft_del_clause = match self.soft_delete_column.as_deref() {
             Some(col) => format!(" AND {} IS NULL", syathir_orm::validate_sql_ident(col)?),
             None => String::new(),
         };
-        let sql = if pg {
-            format!(
-                "UPDATE {table} SET {password_col} = $1 WHERE LOWER({email_col}) = LOWER($2){soft_del_clause}"
-            )
-        } else {
-            format!(
-                "UPDATE {table} SET {password_col} = ? WHERE LOWER({email_col}) = LOWER(?){soft_del_clause}"
-            )
-        };
+        let raw = format!(
+            "UPDATE {table} SET {password_col} = ? WHERE LOWER({email_col}) = LOWER(?){soft_del_clause}"
+        );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw);
 
         let res = self
             .db
             .execute(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [
                     new_password_hash.to_string().into(),
                     email.trim().to_string().into(),
@@ -649,21 +618,14 @@ impl UserProvider for DatabaseUserProvider {
         let name_col = syathir_orm::validate_sql_ident(&self.name_column)?;
         let password_col = syathir_orm::validate_sql_ident(&self.password_column)?;
         let role_col = syathir_orm::validate_sql_ident(&self.role_column)?;
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
-
-        let sql = if pg {
-            format!(
-                "INSERT INTO {table} ({email_col}, {name_col}, {password_col}, {role_col}) VALUES ($1, $2, $3, $4)"
-            )
-        } else {
-            format!(
-                "INSERT INTO {table} ({email_col}, {name_col}, {password_col}, {role_col}) VALUES (?, ?, ?, ?)"
-            )
-        };
+        let raw = format!(
+            "INSERT INTO {table} ({email_col}, {name_col}, {password_col}, {role_col}) VALUES (?, ?, ?, ?)"
+        );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw);
         self.db
             .execute(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [
                     clean_email.clone().into(),
                     name.trim().to_string().into(),
@@ -699,19 +661,15 @@ impl UserProvider for DatabaseUserProvider {
             Some(col) => format!(" AND {} IS NULL", syathir_orm::validate_sql_ident(col)?),
             None => String::new(),
         };
-        let sql = match backend {
-            syathir_orm::DatabaseBackend::Postgres => format!(
-                "UPDATE {table} SET email_verified_at = CURRENT_TIMESTAMP WHERE LOWER({email_col}) = LOWER($1){soft_del_clause}"
-            ),
-            _ => format!(
-                "UPDATE {table} SET email_verified_at = CURRENT_TIMESTAMP WHERE LOWER({email_col}) = LOWER(?){soft_del_clause}"
-            ),
-        };
+        let raw = format!(
+            "UPDATE {table} SET email_verified_at = CURRENT_TIMESTAMP WHERE LOWER({email_col}) = LOWER(?){soft_del_clause}"
+        );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw);
         match self
             .db
             .execute(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [email.trim().to_string().into()],
             ))
             .await

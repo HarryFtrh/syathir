@@ -8,10 +8,12 @@ use std::sync::Arc;
 
 pub mod encrypted;
 pub mod fake;
+pub mod image_ops;
 pub mod policy;
 pub mod upload;
 pub use encrypted::EncryptedDisk;
 pub use fake::StorageFake;
+pub use image_ops::{ImageEditor, WatermarkPosition};
 pub use policy::{detect_magic_kind, DetectedKind, ImageWebpMode, SecureUpload, StoredObject};
 pub use upload::{FileStorage, UploadedFile};
 

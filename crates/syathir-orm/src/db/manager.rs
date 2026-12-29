@@ -75,6 +75,22 @@ pub fn sql_placeholder(backend: impl Into<Backend>, idx: usize) -> String {
     }
 }
 
+/// Rewrite `?` positional SQL placeholders (outside quoted strings, quoted identifiers,
+/// comments, dollar-quoted literals, and PostgreSQL JSONB `?|` / `?&` / `\?` operators)
+/// into PostgreSQL `$1, $2, ...` placeholders; returns `Cow::Borrowed(sql)` with zero
+/// allocation on SQLite and MySQL.
+pub fn rewrite_placeholders(backend: impl Into<Backend>, sql: &str) -> std::borrow::Cow<'_, str> {
+    if backend.into() != Backend::Postgres || !sql.contains('?') {
+        return std::borrow::Cow::Borrowed(sql);
+    }
+    let mut idx = 1usize;
+    std::borrow::Cow::Owned(crate::query_builder::types::rewrite_raw_placeholders(
+        sql,
+        DatabaseBackend::Postgres,
+        &mut idx,
+    ))
+}
+
 /// Named multi-database connection pool registry (e.g. `"default"`, `"reporting"`, `"billing"`).
 #[derive(Clone)]
 pub struct DbManager {
@@ -165,7 +181,7 @@ pub fn is_retryable_tx_error(err: &SyathirError) -> bool {
     MARKERS.iter().any(|m| msg.contains(m))
 }
 
-pub(super) fn retry_backoff_delay(base: Duration, attempt: u32) -> Duration {
+pub(crate) fn retry_backoff_delay(base: Duration, attempt: u32) -> Duration {
     let exp = base.saturating_mul(1u32 << attempt.saturating_sub(1).min(10));
     let capped = exp.min(Duration::from_secs(5));
     let nanos = std::time::SystemTime::now()
@@ -174,4 +190,51 @@ pub(super) fn retry_backoff_delay(base: Duration, attempt: u32) -> Duration {
         .unwrap_or(0);
     let jitter_ms = (capped.as_millis() as u64 / 2).max(1);
     capped + Duration::from_millis(nanos as u64 % jitter_ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::borrow::Cow;
+
+    #[test]
+    fn rewrite_placeholders_preserves_comments_quotes_dollar_quotes_and_jsonb_ops() {
+        let sql = concat!(
+            "-- line comment with ?\n",
+            "/* outer /* nested ? */ still comment ? */ ",
+            "SELECT \"col?\"\"name\" FROM t ",
+            "WHERE note = 'what''s ?' ",
+            "AND body = $$dollar ? body$$ ",
+            "AND tagged = $tag$tagged ? body$tag$ ",
+            "AND data ?| ? ",
+            "AND data ?& ? ",
+            "AND data \\? ? ",
+            "AND id = ?"
+        );
+        let rewritten = rewrite_placeholders(Backend::Postgres, sql);
+        assert_eq!(
+            rewritten.as_ref(),
+            concat!(
+                "-- line comment with ?\n",
+                "/* outer /* nested ? */ still comment ? */ ",
+                "SELECT \"col?\"\"name\" FROM t ",
+                "WHERE note = 'what''s ?' ",
+                "AND body = $$dollar ? body$$ ",
+                "AND tagged = $tag$tagged ? body$tag$ ",
+                "AND data ?| $1 ",
+                "AND data ?& $2 ",
+                "AND data ? $3 ",
+                "AND id = $4"
+            )
+        );
+
+        assert!(matches!(
+            rewrite_placeholders(Backend::Sqlite, "SELECT * FROM t WHERE id = ?"),
+            Cow::Borrowed(_)
+        ));
+        assert!(matches!(
+            rewrite_placeholders(Backend::MySql, "SELECT * FROM t WHERE id = ?"),
+            Cow::Borrowed(_)
+        ));
+    }
 }

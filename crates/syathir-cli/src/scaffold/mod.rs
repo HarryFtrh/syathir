@@ -70,49 +70,41 @@ pub fn new_app(name: &str, parent: &Path, frontend: &str) -> Result<()> {
             let clean = s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/");
             let main_dep = if is_api {
                 format!(
-                    r#"# Lean API-only preset (faster compile — excludes View/Inertia/Mail/Queue/Search/Storage)
-syathir = {{ path = "{clean}", default-features = false, features = ["auth", "database-auth", "orm", "postgres", "validation", "module", "macros", "cache", "database-cache", "limiter", "database-limiter", "telemetry"] }}
-# Switch to full web stack when needed:
-# syathir = {{ path = "{clean}" }}"#
+                    r#"# Batteries-included PostgreSQL-first API / ERP stack (Auth, Services, Documents)
+syathir = {{ path = "{clean}" }}
+# Add external drivers or Inertia UI only when needed:
+# syathir = {{ path = "{clean}", features = ["inertia", "redis", "s3", "smtp"] }}"#
                 )
             } else {
                 format!(
-                    r#"syathir = {{ path = "{clean}" }}
+                    r#"syathir = {{ path = "{clean}", features = ["inertia"] }}
 # Opt-in external cloud drivers (S3, SMTP, Redis, Meilisearch, OAuth) when needed:
-# syathir = {{ path = "{clean}", features = ["full"] }}"#
+# syathir = {{ path = "{clean}", features = ["inertia", "redis", "s3", "smtp"] }}"#
                 )
             };
-            let dev_dep = if is_api {
-                format!(
-                    r#"syathir = {{ path = "{clean}", default-features = false, features = ["testing", "orm", "sqlite", "macros"] }}"#
-                )
-            } else {
-                format!(r#"syathir = {{ path = "{clean}", features = ["testing", "sqlite"] }}"#)
-            };
+            let dev_dep = format!(
+                r#"syathir = {{ path = "{clean}", features = ["testing", "sqlite"] }}"#
+            );
             (main_dep, dev_dep)
         } else {
             let ver = env!("CARGO_PKG_VERSION");
             let main_dep = if is_api {
                 format!(
-                    r#"# Lean API-only preset (faster compile — excludes View/Inertia/Mail/Queue/Search/Storage)
-syathir = {{ version = "{ver}", default-features = false, features = ["auth", "database-auth", "orm", "postgres", "validation", "module", "macros", "cache", "database-cache", "limiter", "database-limiter", "telemetry"] }}
-# Switch to full web stack when needed:
-# syathir = "{ver}""#
+                    r#"# Batteries-included PostgreSQL-first API / ERP stack (Auth, Services, Documents)
+syathir = "{ver}"
+# Add external drivers or Inertia UI only when needed:
+# syathir = {{ version = "{ver}", features = ["inertia", "redis", "s3", "smtp"] }}"#
                 )
             } else {
                 format!(
-                    r#"syathir = "{ver}"
+                    r#"syathir = {{ version = "{ver}", features = ["inertia"] }}
 # Opt-in external cloud drivers (S3, SMTP, Redis, Meilisearch, OAuth) when needed:
-# syathir = {{ version = "{ver}", features = ["full"] }}"#
+# syathir = {{ version = "{ver}", features = ["inertia", "redis", "s3", "smtp"] }}"#
                 )
             };
-            let dev_dep = if is_api {
-                format!(
-                    r#"syathir = {{ version = "{ver}", default-features = false, features = ["testing", "orm", "sqlite", "macros"] }}"#
-                )
-            } else {
-                format!(r#"syathir = {{ version = "{ver}", features = ["testing", "sqlite"] }}"#)
-            };
+            let dev_dep = format!(
+                r#"syathir = {{ version = "{ver}", features = ["testing", "sqlite"] }}"#
+            );
             (main_dep, dev_dep)
         }
     };
@@ -693,7 +685,7 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
             r#"# {slug} — Syathir v{pkg_ver} Agent & Engineering Guide
 
 ## Architecture & Conventions
-- **Modular Monolith**: Organize domain slices under `src/modules/<domain>/` (`mod.rs`, `routes.rs`, `api.rs`, `domain.rs`). Never import another module's private `domain` or `routes` — communicate only via `api.rs`, `Contract<T>`, or `EventBus`.
+- **Modular Monolith**: Organize domain slices under `src/modules/<domain>/` (`mod.rs`, `api.rs`, `controllers.rs`, `models.rs`, `repositories.rs`, `requests.rs`, `resources.rs`, `services.rs`). Never import another module's private internal layers — communicate only via `api.rs`, `Contract<T>`, or `EventBus`.
 - **Zero Unsafe**: Keep `#![forbid(unsafe_code)]`.
 - **Layered Config**: Defaults live in `config/default.toml`, overridden by `config/{{APP_ENV}}.toml` and `.env` / OS environment variables (`AppConfig::load_layered(".")`).
 - **Database & Seeding**:

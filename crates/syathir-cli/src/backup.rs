@@ -279,12 +279,10 @@ fn capture_database_dump(
         let mut cmd = Command::new("mysqldump");
         cmd.arg("--single-transaction")
             .arg("--quick")
-            .arg("-h")
-            .arg(&parsed.host)
-            .arg("-P")
-            .arg(parsed.port.to_string());
+            .arg(format!("--host={}", parsed.host))
+            .arg(format!("--port={}", parsed.port));
         if let Some(u) = parsed.user {
-            cmd.arg("-u").arg(u);
+            cmd.arg(format!("--user={u}"));
         }
         if let Some(mut p) = parsed.password {
             cmd.env("MYSQL_PWD", &p);
@@ -356,10 +354,10 @@ fn parse_mysql_url(rest: &str) -> Result<MysqlConnectionParams> {
         };
         (ipv6_host.to_string(), port)
     } else if let Some((h, p)) = hostport.rsplit_once(':') {
-        (
-            if h.is_empty() { "127.0.0.1" } else { h }.to_string(),
-            p.parse::<u16>().unwrap_or(3306),
-        )
+        let port = p
+            .parse::<u16>()
+            .with_context(|| format!("Invalid port in MySQL DATABASE_URL: `{p}`"))?;
+        (if h.is_empty() { "127.0.0.1" } else { h }.to_string(), port)
     } else {
         (
             if hostport.is_empty() {
@@ -371,6 +369,14 @@ fn parse_mysql_url(rest: &str) -> Result<MysqlConnectionParams> {
             3306,
         )
     };
+    if host.starts_with('-') || host.chars().any(char::is_control) {
+        bail!("Invalid MySQL host in DATABASE_URL");
+    }
+    if let Some(ref u) = user {
+        if u.starts_with('-') || u.chars().any(char::is_control) {
+            bail!("Invalid MySQL username in DATABASE_URL");
+        }
+    }
     Ok(MysqlConnectionParams {
         host,
         port,
@@ -708,6 +714,13 @@ mod tests {
         assert_eq!(p2.user.as_deref(), Some("admin"));
         assert_eq!(p2.password, None);
         assert_eq!(p2.database, "prod_db");
+
+        // Invalid non-IPv6 port must return an error rather than silently defaulting to 3306
+        assert!(parse_mysql_url("root:secret@localhost:notaport/app_db").is_err());
+        // Leading dash or control chars in host/user must be rejected
+        assert!(parse_mysql_url("root:secret@-evil/app_db").is_err());
+        assert!(parse_mysql_url("-evil:secret@localhost/app_db").is_err());
+        assert!(parse_mysql_url("root%0a:secret@localhost/app_db").is_err());
     }
 
     #[test]

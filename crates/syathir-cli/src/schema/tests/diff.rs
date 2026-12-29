@@ -394,3 +394,44 @@ fn test_diff_sqlite_rebuild_with_added_index_emits_create_index_once() {
         "SQLite rebuild + added index must emit CREATE INDEX only once in migrate:up, got:\n{up}"
     );
 }
+
+#[test]
+fn test_diff_m2m_pivot_uses_preexisting_model_pk_type_and_rls() {
+    let v1_source = r#"
+        model TenantTag {
+            id uuid @primary
+            @tenant
+            name string(80)
+        }
+    "#;
+    let v2_source = r#"
+        model TenantTag {
+            id uuid @primary
+            @tenant
+            name string(80)
+        }
+
+        model Article {
+            id id @primary
+            title string(120)
+            @manyToMany(TenantTag)
+        }
+    "#;
+    let v1 = validate_schema(&parse_str(v1_source).unwrap()).unwrap();
+    let v2 = validate_schema(&parse_str(v2_source).unwrap()).unwrap();
+    let diff = diff_schemas(&v1, &v2);
+    assert_eq!(diff.created_models.len(), 1);
+    assert_eq!(diff.all_models.len(), 2);
+
+    let sql = generate_diff_migration_sql(&diff, "add_articles_with_tags", &PostgresDialect);
+    let (up, _down) = sql.split_once("-- migrate:down").unwrap();
+    assert!(
+        up.contains("tenant_tag_id UUID NOT NULL")
+            && up.contains("FOREIGN KEY (tenant_tag_id) REFERENCES tenant_tags(id)"),
+        "Expected pivot table to use pre-existing model's UUID PK type, got:\n{up}"
+    );
+    assert!(
+        up.contains("ENABLE ROW LEVEL SECURITY"),
+        "Expected pivot table referencing @tenant pre-existing model to enable RLS, got:\n{up}"
+    );
+}

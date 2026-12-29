@@ -537,7 +537,10 @@ const ADMIN_RESOURCES: &[&str] = &[
 fn ensure_admin_access(auth: &AuthUser) -> std::result::Result<(), ApiError> {{
     auth.ensure_active()
         .map_err(|_| ApiError::forbidden_with("Account is inactive"))?;
-    if auth.has_role("admin") || auth.ensure_permission("admin:access").is_ok() {{
+    if auth.has_role("admin")
+        || auth.has_role("super_admin")
+        || auth.ensure_permission("admin:access").is_ok()
+    {{
         Ok(())
     }} else {{
         Err(ApiError::forbidden_with("Admin access required"))
@@ -551,6 +554,7 @@ fn ensure_resource_permission(
 ) -> std::result::Result<(), ApiError> {{
     ensure_admin_access(auth)?;
     if auth.has_role("admin")
+        || auth.has_role("super_admin")
         || auth
             .ensure_permission(&format!("{{slug}}:{{action}}"))
             .is_ok()

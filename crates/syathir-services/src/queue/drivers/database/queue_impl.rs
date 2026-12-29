@@ -104,31 +104,22 @@ impl Queue for DatabaseQueue {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let failed_table = self.resolved_failed_table()?;
         let now = current_timestamp_ms() as i64;
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
-
-        let pending_sql = if pg {
-            format!("SELECT COUNT(*) AS c FROM {table} WHERE queue = $1 AND reserved_at IS NULL AND available_at <= $2")
-        } else {
-            format!("SELECT COUNT(*) AS c FROM {table} WHERE queue = ? AND reserved_at IS NULL AND available_at <= ?")
-        };
-        let in_flight_sql = if pg {
-            format!(
-                "SELECT COUNT(*) AS c FROM {table} WHERE queue = $1 AND reserved_at IS NOT NULL"
-            )
-        } else {
-            format!("SELECT COUNT(*) AS c FROM {table} WHERE queue = ? AND reserved_at IS NOT NULL")
-        };
-        let failed_sql = if pg {
-            format!("SELECT COUNT(*) AS c FROM {failed_table} WHERE queue = $1")
-        } else {
-            format!("SELECT COUNT(*) AS c FROM {failed_table} WHERE queue = ?")
-        };
+        let raw_pending = format!(
+            "SELECT COUNT(*) AS c FROM {table} WHERE queue = ? AND reserved_at IS NULL AND available_at <= ?"
+        );
+        let pending_sql = syathir_orm::rewrite_placeholders(backend, &raw_pending);
+        let raw_in_flight = format!(
+            "SELECT COUNT(*) AS c FROM {table} WHERE queue = ? AND reserved_at IS NOT NULL"
+        );
+        let in_flight_sql = syathir_orm::rewrite_placeholders(backend, &raw_in_flight);
+        let raw_failed = format!("SELECT COUNT(*) AS c FROM {failed_table} WHERE queue = ?");
+        let failed_sql = syathir_orm::rewrite_placeholders(backend, &raw_failed);
 
         let pending_row = self
             .db
             .query_one(Statement::from_sql_and_values(
                 backend,
-                &pending_sql,
+                pending_sql.as_ref(),
                 [self.queue_name.clone().into(), now.into()],
             ))
             .await
@@ -138,7 +129,7 @@ impl Queue for DatabaseQueue {
             .db
             .query_one(Statement::from_sql_and_values(
                 backend,
-                &in_flight_sql,
+                in_flight_sql.as_ref(),
                 [self.queue_name.clone().into()],
             ))
             .await
@@ -148,7 +139,7 @@ impl Queue for DatabaseQueue {
             .db
             .query_one(Statement::from_sql_and_values(
                 backend,
-                &failed_sql,
+                failed_sql.as_ref(),
                 [self.queue_name.clone().into()],
             ))
             .await

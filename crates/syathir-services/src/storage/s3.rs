@@ -500,6 +500,34 @@ fn unescape_xml(raw: &str) -> String {
 }
 
 #[cfg(feature = "s3")]
+impl S3Driver {
+    async fn put_owned(&self, path: &str, bytes: Vec<u8>) -> Result<()> {
+        let clean = validate_relative_path(path)?;
+        let uri = self.canonical_object_uri(clean);
+        let payload_hash = sha256_hex(&bytes);
+        let (url, amz_date, content_sha, auth) =
+            self.sign_request("PUT", &uri, &[], &payload_hash, chrono::Utc::now())?;
+
+        let resp = self
+            .apply_auth_headers(self.client.put(&url), &amz_date, &content_sha, &auth)
+            .body(bytes)
+            .send()
+            .await
+            .map_err(|e| {
+                SyathirError::Internal(format!("S3 put error on '{clean}': {}", e.without_url()))
+            })?;
+
+        let status = resp.status().as_u16();
+        if !(200..=299).contains(&status) {
+            return Err(SyathirError::Internal(format!(
+                "S3 put_object unexpected status {status} on '{clean}'"
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "s3")]
 #[async_trait]
 impl Driver for S3Driver {
     fn url(&self, path: &str) -> Result<String> {
@@ -526,28 +554,7 @@ impl Driver for S3Driver {
     }
 
     async fn put(&self, path: &str, bytes: &[u8]) -> Result<()> {
-        let clean = validate_relative_path(path)?;
-        let uri = self.canonical_object_uri(clean);
-        let payload_hash = sha256_hex(bytes);
-        let (url, amz_date, content_sha, auth) =
-            self.sign_request("PUT", &uri, &[], &payload_hash, chrono::Utc::now())?;
-
-        let resp = self
-            .apply_auth_headers(self.client.put(&url), &amz_date, &content_sha, &auth)
-            .body(bytes.to_vec())
-            .send()
-            .await
-            .map_err(|e| {
-                SyathirError::Internal(format!("S3 put error on '{clean}': {}", e.without_url()))
-            })?;
-
-        let status = resp.status().as_u16();
-        if !(200..=299).contains(&status) {
-            return Err(SyathirError::Internal(format!(
-                "S3 put_object unexpected status {status} on '{clean}'"
-            )));
-        }
-        Ok(())
+        self.put_owned(path, bytes.to_vec()).await
     }
 
     async fn get(&self, path: &str) -> Result<Vec<u8>> {
@@ -731,7 +738,7 @@ impl Driver for S3Driver {
                 "Upload stream exceeds maximum allowed size ({max_bytes} bytes)"
             )));
         }
-        self.put(clean, &buf).await
+        self.put_owned(clean, buf).await
     }
 
     async fn get_stream(&self, path: &str) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {

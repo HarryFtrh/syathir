@@ -813,7 +813,10 @@ fn resolve_scope_pairs<E: DbExec>(
     let active = exec.active_scopes();
     let mut resolved = Vec::with_capacity(scope_cols.len());
     for &(scope_name, col_name) in scope_cols {
-        let Some((_, val)) = active.iter().find(|(k, _)| k == scope_name) else {
+        let Some((matched_k, val)) = active
+            .iter()
+            .find(|(k, _)| crate::scoped::scope_key_matches(k, scope_name))
+        else {
             tracing::warn!(
                 scope = %scope_name,
                 table = %table,
@@ -825,7 +828,12 @@ fn resolve_scope_pairs<E: DbExec>(
             tracing::warn!(scope = %scope_name, table = %table, "Empty scope value");
             return Err(SyathirError::Forbidden);
         }
-        resolved.push((col_name, parse_scope_param(val)));
+        let param = if exec.is_string_scope(matched_k) || exec.is_string_scope(col_name) {
+            Value::from(val.trim().to_string())
+        } else {
+            parse_scope_param(val)
+        };
+        resolved.push((col_name, param));
     }
     Ok(resolved)
 }
@@ -907,3 +915,23 @@ pub use column::{Column, CompatibleParam};
 pub use eager::{resolve_eager_relations, EagerSchema, RelationKind, RelationSpec};
 pub use model_query::ModelQuery;
 pub use pivot::{Pivot, SyncReport};
+
+#[cfg(all(test, feature = "sqlite"))]
+mod scope_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn resolve_scope_pairs_honors_string_scope_and_id_suffix() {
+        let db = crate::Db::memory().await.unwrap();
+        let scoped = db
+            .scoped(&[("tenant_id", "42")])
+            .unwrap()
+            .with_string_scope("tenant_id", "42")
+            .unwrap();
+
+        let pairs = resolve_scope_pairs(&scoped, &[("tenant", "tenant_id")], "orders").unwrap();
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].0, "tenant_id");
+        assert_eq!(pairs[0].1, Value::from("42".to_string()));
+    }
+}

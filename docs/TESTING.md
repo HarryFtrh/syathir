@@ -12,7 +12,7 @@ Add `testing` in `[dev-dependencies]` so test helpers never bloat your release b
 
 ```toml
 [dev-dependencies]
-syathir = { version = "3.0.1", features = ["testing"] }
+syathir = { version = "3.1.0", features = ["testing"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -94,7 +94,7 @@ Tambahkan `testing` di `[dev-dependencies]` agar helper test tidak ikut masuk ke
 
 ```toml
 [dev-dependencies]
-syathir = { version = "3.0.1", features = ["testing"] }
+syathir = { version = "3.1.0", features = ["testing"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 

@@ -1,8 +1,11 @@
 mod manager;
 mod options;
 
-use manager::{ensure_driver, retry_backoff_delay};
-pub use manager::{is_retryable_tx_error, sql_placeholder, Backend, DbManager};
+use manager::ensure_driver;
+pub(crate) use manager::retry_backoff_delay;
+pub use manager::{
+    is_retryable_tx_error, rewrite_placeholders, sql_placeholder, Backend, DbManager,
+};
 pub use options::{DbOptions, IsolationLevel, TxOptions};
 
 use std::time::Duration;

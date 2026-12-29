@@ -402,14 +402,7 @@ pub async fn introspect(
                                 !is_denied(ip) && crate::rbac::permission_matches(trimmed, ip)
                             })
                     });
-                    let caller_perm_ok = caller.permissions.iter().any(|p| {
-                        let trimmed = p.trim();
-                        !trimmed.starts_with('!')
-                            && cfg.introspect_permissions.iter().any(|ip| {
-                                !is_denied(ip) && crate::rbac::permission_matches(trimmed, ip)
-                            })
-                    });
-                    role_privileged || eff_role_ok || eff_perm_ok || caller_perm_ok
+                    eff_role_ok || eff_perm_ok
                 }
             }
             Err(err) => {
@@ -975,7 +968,7 @@ pub async fn register(
     }
     let min_len = auth.config().min_password_length.max(8);
     let max_len = crate::hasher::max_password_len();
-    if body.password.len() < min_len {
+    if body.password.trim().len() < min_len {
         return code_err_plain(
             StatusCode::UNPROCESSABLE_ENTITY,
             ERR_CODE_PASSWORD_TOO_SHORT,
@@ -1036,7 +1029,7 @@ pub async fn change_password(
     }
     let min_len = auth.config().min_password_length.max(8);
     let max_len = crate::hasher::max_password_len();
-    if body.new_password.len() < min_len {
+    if body.new_password.trim().len() < min_len {
         return code_err_plain(
             StatusCode::UNPROCESSABLE_ENTITY,
             ERR_CODE_PASSWORD_TOO_SHORT,

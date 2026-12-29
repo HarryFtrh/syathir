@@ -8,6 +8,7 @@ pub struct SchemaDiff {
     pub created_models: Vec<Model>,
     pub dropped_models: Vec<Model>,
     pub altered_models: Vec<ModelDiff>,
+    pub all_models: Vec<Model>,
 }
 
 impl SchemaDiff {
@@ -104,6 +105,7 @@ pub fn diff_schemas(old: &Schema, new: &Schema) -> SchemaDiff {
         created_models,
         dropped_models,
         altered_models,
+        all_models: new.models.clone(),
     }
 }
 

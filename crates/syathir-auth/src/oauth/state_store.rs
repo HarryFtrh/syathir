@@ -1,5 +1,6 @@
+use syathir_core::Result;
 #[cfg(any(feature = "database", feature = "redis"))]
-use syathir_core::{Result, SyathirError};
+use syathir_core::SyathirError;
 
 #[derive(Clone)]
 enum OAuthStateBackend {
@@ -112,7 +113,8 @@ impl OAuthStateStore {
         Ok(())
     }
 
-    pub async fn store(&self, state: &str, code_verifier: &str, ttl_secs: u64) {
+    /// Persist an OAuth state + PKCE verifier entry, returning an error if the backing store fails.
+    pub async fn try_store(&self, state: &str, code_verifier: &str, ttl_secs: u64) -> Result<()> {
         let ttl = ttl_secs.max(60);
         match &self.backend {
             OAuthStateBackend::Memory(entries) => {
@@ -136,23 +138,21 @@ impl OAuthStateStore {
                     .or_else(|| now.checked_add(std::time::Duration::from_secs(86_400 * 365)))
                     .unwrap_or(now);
                 map.insert(state.to_string(), (code_verifier.to_string(), expires_at));
+                Ok(())
             }
             #[cfg(feature = "database")]
             OAuthStateBackend::Database { db, table_name } => {
                 use syathir_orm::{ConnectionTrait, Statement};
-                let Ok(tbl) = syathir_orm::validate_sql_ident(table_name) else {
-                    return;
-                };
+                let tbl = syathir_orm::validate_sql_ident(table_name)?;
                 let backend = db.get_database_backend();
                 let now_ms = chrono::Utc::now().timestamp_millis();
                 let exp_ms = now_ms
                     .saturating_add(i64::try_from(ttl).unwrap_or(i64::MAX).saturating_mul(1000));
-                let (p1, p2, p3) = if backend == syathir_orm::DatabaseBackend::Postgres {
-                    ("$1", "$2", "$3")
-                } else {
-                    ("?", "?", "?")
-                };
-                let del_exp = format!("DELETE FROM {tbl} WHERE expires_at_ms <= {p1}");
+                let del_exp = syathir_orm::rewrite_placeholders(
+                    backend,
+                    &format!("DELETE FROM {tbl} WHERE expires_at_ms <= ?"),
+                )
+                .into_owned();
                 let _ = db
                     .execute(Statement::from_sql_and_values(
                         backend,
@@ -160,39 +160,49 @@ impl OAuthStateStore {
                         vec![now_ms.into()],
                     ))
                     .await;
-                let sql = match backend {
+                let raw_sql = match backend {
                     syathir_orm::DatabaseBackend::MySql => format!(
-                        "REPLACE INTO {tbl} (state_key, code_verifier, expires_at_ms) VALUES ({p1}, {p2}, {p3})"
+                        "REPLACE INTO {tbl} (state_key, code_verifier, expires_at_ms) VALUES (?, ?, ?)"
                     ),
                     _ => format!(
-                        "INSERT INTO {tbl} (state_key, code_verifier, expires_at_ms) VALUES ({p1}, {p2}, {p3}) \
+                        "INSERT INTO {tbl} (state_key, code_verifier, expires_at_ms) VALUES (?, ?, ?) \
                          ON CONFLICT (state_key) DO UPDATE SET code_verifier = EXCLUDED.code_verifier, expires_at_ms = EXCLUDED.expires_at_ms"
                     ),
                 };
-                let _ = db
-                    .execute(Statement::from_sql_and_values(
-                        backend,
-                        sql,
-                        vec![
-                            state.to_string().into(),
-                            code_verifier.to_string().into(),
-                            exp_ms.into(),
-                        ],
-                    ))
-                    .await;
+                let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql).into_owned();
+                db.execute(Statement::from_sql_and_values(
+                    backend,
+                    sql,
+                    vec![
+                        state.to_string().into(),
+                        code_verifier.to_string().into(),
+                        exp_ms.into(),
+                    ],
+                ))
+                .await
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+                Ok(())
             }
             #[cfg(feature = "redis")]
             OAuthStateBackend::Redis { conn, prefix } => {
                 use redis::AsyncCommands;
-                if let Ok(mut c) = conn.get().await {
-                    let key = format!("{prefix}:{state}");
-                    if let Err(e) = c.set_ex::<_, _, ()>(key, code_verifier, ttl).await {
-                        if e.is_io_error() || e.is_connection_dropped() {
-                            conn.invalidate().await;
-                        }
-                    }
-                }
+                let key = format!("{prefix}:{state}");
+                conn.exec_with_retry(|mut c| {
+                    let key = key.clone();
+                    async move { c.set_ex::<_, _, ()>(key, code_verifier, ttl).await }
+                })
+                .await
+                .map_err(|e| {
+                    SyathirError::Database(format!("Redis OAuth state store failed: {e}"))
+                })?;
+                Ok(())
             }
+        }
+    }
+
+    pub async fn store(&self, state: &str, code_verifier: &str, ttl_secs: u64) {
+        if let Err(err) = self.try_store(state, code_verifier, ttl_secs).await {
+            tracing::error!(error = %err, "Failed to persist OAuth state");
         }
     }
 
@@ -212,11 +222,13 @@ impl OAuthStateStore {
                 let tbl = syathir_orm::validate_sql_ident(table_name).ok()?;
                 let backend = db.get_database_backend();
                 let now_ms = chrono::Utc::now().timestamp_millis();
-                let p1 = backend.placeholder(1);
-                let p2 = backend.placeholder(2);
-                let sel_sql = format!(
-                    "SELECT code_verifier FROM {tbl} WHERE state_key = {p1} AND expires_at_ms > {p2}"
-                );
+                let sel_sql = syathir_orm::rewrite_placeholders(
+                    backend,
+                    &format!(
+                        "SELECT code_verifier FROM {tbl} WHERE state_key = ? AND expires_at_ms > ?"
+                    ),
+                )
+                .into_owned();
                 let row = db
                     .query_one(Statement::from_sql_and_values(
                         backend,
@@ -229,21 +241,19 @@ impl OAuthStateStore {
             }
             #[cfg(feature = "redis")]
             OAuthStateBackend::Redis { conn, prefix } => {
-                let mut c = conn.get().await.ok()?;
                 let key = format!("{prefix}:{state}");
-                match redis::cmd("GET")
-                    .arg(&key)
-                    .query_async::<Option<String>>(&mut c)
-                    .await
-                {
-                    Ok(v) => v,
-                    Err(e) => {
-                        if e.is_io_error() || e.is_connection_dropped() {
-                            conn.invalidate().await;
-                        }
-                        None
+                conn.exec_with_retry(|mut c| {
+                    let key = key.clone();
+                    async move {
+                        redis::cmd("GET")
+                            .arg(&key)
+                            .query_async::<Option<String>>(&mut c)
+                            .await
                     }
-                }
+                })
+                .await
+                .ok()
+                .flatten()
             }
         }
     }
@@ -262,11 +272,13 @@ impl OAuthStateStore {
                 let tbl = syathir_orm::validate_sql_ident(table_name).ok()?;
                 let backend = db.get_database_backend();
                 let now_ms = chrono::Utc::now().timestamp_millis();
-                let p1 = backend.placeholder(1);
-                let p2 = backend.placeholder(2);
-                let sel_sql = format!(
-                    "SELECT code_verifier FROM {tbl} WHERE state_key = {p1} AND expires_at_ms > {p2}"
-                );
+                let sel_sql = syathir_orm::rewrite_placeholders(
+                    backend,
+                    &format!(
+                        "SELECT code_verifier FROM {tbl} WHERE state_key = ? AND expires_at_ms > ?"
+                    ),
+                )
+                .into_owned();
                 let row = db
                     .query_one(Statement::from_sql_and_values(
                         backend,
@@ -276,7 +288,11 @@ impl OAuthStateStore {
                     .await
                     .ok()??;
                 let verifier: String = row.try_get("", "code_verifier").ok()?;
-                let del_sql = format!("DELETE FROM {tbl} WHERE state_key = {p1}");
+                let del_sql = syathir_orm::rewrite_placeholders(
+                    backend,
+                    &format!("DELETE FROM {tbl} WHERE state_key = ?"),
+                )
+                .into_owned();
                 let res = db
                     .execute(Statement::from_sql_and_values(
                         backend,
@@ -292,21 +308,19 @@ impl OAuthStateStore {
             }
             #[cfg(feature = "redis")]
             OAuthStateBackend::Redis { conn, prefix } => {
-                let mut c = conn.get().await.ok()?;
                 let key = format!("{prefix}:{state}");
-                match redis::cmd("GETDEL")
-                    .arg(&key)
-                    .query_async::<Option<String>>(&mut c)
-                    .await
-                {
-                    Ok(v) => v,
-                    Err(e) => {
-                        if e.is_io_error() || e.is_connection_dropped() {
-                            conn.invalidate().await;
-                        }
-                        None
+                conn.exec_no_retry(|mut c| {
+                    let key = key.clone();
+                    async move {
+                        redis::cmd("GETDEL")
+                            .arg(&key)
+                            .query_async::<Option<String>>(&mut c)
+                            .await
                     }
-                }
+                })
+                .await
+                .ok()
+                .flatten()
             }
         }
     }

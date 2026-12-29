@@ -354,3 +354,101 @@ async fn window_functions_and_lateral_join_dsl_work() {
     assert!(sql.contains("LEFT JOIN LATERAL (SELECT amount AS last_amt FROM ledger WHERE acct = ? LIMIT 1) AS recent ON TRUE"));
     assert_eq!(vals.len(), 2);
 }
+
+#[tokio::test]
+async fn cursor_paginate_and_cursor_paginate_asc_preserve_or_clause_precedence() {
+    #[derive(Debug)]
+    struct JobRow {
+        id: i64,
+    }
+    impl crate::driver::FromQueryResult for JobRow {
+        fn from_query_result(
+            res: &crate::driver::QueryResult,
+            pre: &str,
+        ) -> std::result::Result<Self, crate::driver::DbErr> {
+            Ok(Self {
+                id: res.try_get(pre, "id")?,
+            })
+        }
+    }
+
+    let db = Db::memory().await.unwrap();
+    db.exec(
+        "CREATE TABLE jobs (id INTEGER PRIMARY KEY, status TEXT NOT NULL)",
+        (),
+    )
+    .await
+    .unwrap();
+    // Rows 1,3,5,6 match (open OR pending); rows 2,4,7 are closed and must NEVER leak.
+    db.table("jobs")
+        .insert_many(
+            &["id", "status"],
+            &[
+                vec![1i64.into_param(), "open".into_param()],
+                vec![2i64.into_param(), "closed".into_param()],
+                vec![3i64.into_param(), "pending".into_param()],
+                vec![4i64.into_param(), "closed".into_param()],
+                vec![5i64.into_param(), "open".into_param()],
+                vec![6i64.into_param(), "pending".into_param()],
+                vec![7i64.into_param(), "closed".into_param()],
+            ],
+        )
+        .await
+        .unwrap();
+
+    // DESC cursor pagination across 2 pages of size 2 -> [6, 5], then [3, 1].
+    let p1 = db
+        .table("jobs")
+        .where_eq("status", "open")
+        .or_where_eq("status", "pending")
+        .cursor_paginate::<JobRow, i64, _>("id", None, 2, |r| r.id)
+        .await
+        .unwrap();
+    let p1_ids: Vec<i64> = p1.items.iter().map(|r| r.id).collect();
+    assert_eq!(p1_ids, vec![6, 5]);
+    assert!(p1.has_more);
+    assert_eq!(p1.next_cursor, Some(5));
+
+    let p2 = db
+        .table("jobs")
+        .where_eq("status", "open")
+        .or_where_eq("status", "pending")
+        .cursor_paginate::<JobRow, i64, _>("id", p1.next_cursor, 2, |r| r.id)
+        .await
+        .unwrap();
+    let p2_ids: Vec<i64> = p2.items.iter().map(|r| r.id).collect();
+    assert_eq!(
+        p2_ids,
+        vec![3, 1],
+        "DESC cursor_paginate must group OR clauses so closed rows (id=4,2) never leak"
+    );
+    assert!(!p2.has_more);
+
+    // ASC cursor pagination across 2 pages of size 2 -> [1, 3], then [5, 6].
+    let a1 = db
+        .table("jobs")
+        .where_eq("status", "open")
+        .or_where_eq("status", "pending")
+        .cursor_paginate_asc::<JobRow, i64, _>("id", None, 2, |r| r.id)
+        .await
+        .unwrap();
+    let a1_ids: Vec<i64> = a1.items.iter().map(|r| r.id).collect();
+    assert_eq!(a1_ids, vec![1, 3]);
+    assert!(a1.has_more);
+    assert_eq!(a1.next_cursor, Some(3));
+
+    let a2 = db
+        .table("jobs")
+        .where_eq("status", "open")
+        .or_where_eq("status", "pending")
+        .cursor_paginate_asc::<JobRow, i64, _>("id", a1.next_cursor, 2, |r| r.id)
+        .await
+        .unwrap();
+    let a2_ids: Vec<i64> = a2.items.iter().map(|r| r.id).collect();
+    assert_eq!(
+        a2_ids,
+        vec![5, 6],
+        "ASC cursor_paginate_asc must group OR clauses so closed rows (id=4,7) never leak"
+    );
+    assert!(!a2.has_more);
+}

@@ -314,10 +314,7 @@ impl SearchEngine for MeilisearchEngine {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = resp
-                .text()
-                .await
-                .unwrap_or_else(|e| format!("<failed to read error body: {}>", e.without_url()));
+            let err_text = crate::search::engine::read_http_error_bounded(resp).await;
             return Err(SyathirError::Internal(format!(
                 "Meilisearch error ({status}): {err_text}"
             )));
@@ -375,6 +372,8 @@ impl SearchEngine for MeilisearchEngine {
             let tenant = extract_tenant_scope(&doc.scopes, &self.scope_fields);
             let storage_id = composite_storage_id(&doc.id, tenant);
             let mut item = doc.fields.clone();
+            item.remove(INTERNAL_DOC_ID_FIELD);
+            item.remove("_scopes");
             item.insert("id".to_string(), json!(storage_id));
             if storage_id != doc.id {
                 item.insert(INTERNAL_DOC_ID_FIELD.to_string(), json!(doc.id));
@@ -394,10 +393,7 @@ impl SearchEngine for MeilisearchEngine {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = resp
-                .text()
-                .await
-                .unwrap_or_else(|e| format!("<failed to read error body: {}>", e.without_url()));
+            let err_text = crate::search::engine::read_http_error_bounded(resp).await;
             return Err(SyathirError::Internal(format!(
                 "Meilisearch indexing error ({status}): {err_text}"
             )));
@@ -424,10 +420,7 @@ impl SearchEngine for MeilisearchEngine {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = resp
-                .text()
-                .await
-                .unwrap_or_else(|e| format!("<failed to read error body: {}>", e.without_url()));
+            let err_text = crate::search::engine::read_http_error_bounded(resp).await;
             return Err(SyathirError::Internal(format!(
                 "Meilisearch delete error ({status}): {err_text}"
             )));
@@ -522,10 +515,7 @@ impl SearchEngine for MeilisearchEngine {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = resp
-                .text()
-                .await
-                .unwrap_or_else(|e| format!("<failed to read error body: {}>", e.without_url()));
+            let err_text = crate::search::engine::read_http_error_bounded(resp).await;
             return Err(SyathirError::Internal(format!(
                 "Meilisearch scoped delete error ({status}): {err_text}"
             )));
@@ -548,10 +538,7 @@ impl SearchEngine for MeilisearchEngine {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = resp
-                .text()
-                .await
-                .unwrap_or_else(|e| format!("<failed to read error body: {}>", e.without_url()));
+            let err_text = crate::search::engine::read_http_error_bounded(resp).await;
             return Err(SyathirError::Internal(format!(
                 "Meilisearch flush error ({status}): {err_text}"
             )));
@@ -617,5 +604,55 @@ mod tests {
             .build()
             .unwrap();
         assert!(req_blank.headers().get("Authorization").is_none());
+    }
+
+    #[test]
+    fn test_meilisearch_validators_reject_injection_and_internal_fields() {
+        assert!(validate_index_name("products_2026-v1").is_ok());
+        for bad_idx in ["", "   ", "../admin", "idx/tasks", "idx?foo=1", "idx name"] {
+            assert!(
+                validate_index_name(bad_idx).is_err(),
+                "index name `{bad_idx}` must be rejected"
+            );
+        }
+
+        assert!(validate_meili_scope_key("tenant_id").is_ok());
+        for bad_scope in ["", "tenant\" OR id=1", "tenant.id", "tenant-id", &"a".repeat(65)] {
+            assert!(
+                validate_meili_scope_key(bad_scope).is_err(),
+                "scope key `{bad_scope}` must be rejected"
+            );
+        }
+
+        assert!(validate_meili_field("customer.name").is_ok());
+        for bad_field in [
+            "",
+            "_scopes",
+            "_scopes.tenant",
+            "_syathir_doc_id",
+            "a..b",
+            "price\" OR 1=1",
+            &"f".repeat(129),
+        ] {
+            assert!(
+                validate_meili_field(bad_field).is_err(),
+                "field `{bad_field}` must be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_meilisearch_delete_documents_scoped_fails_closed_on_empty_tenant() {
+        let engine = MeilisearchEngine::new("http://127.0.0.1:7700", None);
+        for empty_tenant in ["", "   "] {
+            let err = engine
+                .delete_documents_scoped("products", &["doc-1".to_string()], Some(empty_tenant))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, SyathirError::Validation(_)),
+                "empty tenant `{empty_tenant}` must fail closed with Validation"
+            );
+        }
     }
 }

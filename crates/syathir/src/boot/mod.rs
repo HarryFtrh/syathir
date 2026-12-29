@@ -10,47 +10,27 @@ use syathir_orm::{Db, ReplicatedDb};
 #[cfg(feature = "inertia")]
 use syathir_http::inertia::InertiaConfig;
 
-#[cfg(feature = "view")]
+#[cfg(feature = "inertia")]
 use syathir_http::view::ViewEngine;
 
-#[cfg(feature = "mail")]
-use syathir_services::mail::Mail;
-
-#[cfg(feature = "storage")]
-use syathir_services::storage::Storage;
-
-#[cfg(feature = "queue")]
-use syathir_services::queue::MemoryQueue;
-
-#[cfg(all(feature = "queue", feature = "redis-queue"))]
+#[cfg(feature = "services")]
+use syathir_services::{
+    cache::Cache,
+    event::EventBus,
+    limiter::{Limiter, TieredLimiter},
+    mail::Mail,
+    notify::Notifier,
+    queue::{DatabaseQueue, MemoryQueue},
+    schedule::Schedule,
+    search::Search,
+    storage::Storage,
+};
+#[cfg(all(feature = "services", feature = "redis"))]
 use syathir_services::queue::RedisQueue;
 
-#[cfg(all(feature = "queue", feature = "database-queue"))]
-use syathir_services::queue::DatabaseQueue;
-
-#[cfg(feature = "notify")]
-use syathir_services::notify::Notifier;
-
-#[cfg(feature = "cache")]
-use syathir_services::cache::Cache;
-
-#[cfg(feature = "limiter")]
-use syathir_services::limiter::{Limiter, TieredLimiter};
-
-#[cfg(feature = "event")]
-use syathir_services::event::EventBus;
-
-#[cfg(feature = "i18n")]
 use syathir_http::i18n::Translator;
-
 #[cfg(feature = "telemetry")]
 use syathir_http::telemetry::{metrics_handler, metrics_middleware, MetricsRegistry};
-
-#[cfg(feature = "search")]
-use syathir_services::search::Search;
-
-#[cfg(feature = "schedule")]
-use syathir_services::schedule::Schedule;
 
 mod ext;
 pub use ext::*;
@@ -105,7 +85,7 @@ pub(super) struct BootCtx<'a> {
     pub(super) auto_ensure_tables: bool,
     #[cfg(feature = "orm")]
     pub(super) maybe_db: Option<syathir_orm::Db>,
-    #[cfg(feature = "queue")]
+    #[cfg(feature = "services")]
     pub(super) job_registry: syathir_services::queue::JobRegistry,
 }
 
@@ -164,7 +144,7 @@ impl AppBootExt for App {
             #[allow(unused_variables)]
             let auto_ensure_tables = syathir_core::env_bool("DB_AUTO_ENSURE_TABLES", !is_prod);
 
-            #[cfg(feature = "storage")]
+            #[cfg(feature = "services")]
             {
                 app = infra_boot::boot_storage(app, &config)?;
             }
@@ -189,42 +169,29 @@ impl AppBootExt for App {
                 auto_ensure_tables,
                 #[cfg(feature = "orm")]
                 maybe_db,
-                #[cfg(feature = "queue")]
+                #[cfg(feature = "services")]
                 job_registry: syathir_services::queue::JobRegistry::new(),
             };
 
-            #[cfg(feature = "cache")]
+            #[cfg(feature = "services")]
             {
                 app = infra_boot::boot_cache(app, &ctx).await?;
-            }
-
-            #[cfg(feature = "queue")]
-            {
                 app = infra_boot::boot_queue(app, &ctx).await?;
-            }
-
-            #[cfg(feature = "event")]
-            {
                 app = infra_boot::boot_event(app);
             }
 
             #[cfg(feature = "inertia")]
             {
                 app = app.with_inertia(syathir_http::inertia::InertiaConfig::default());
-            }
-
-            #[cfg(feature = "view")]
-            {
                 app = infra_boot::boot_view(app, &config);
             }
 
-            #[cfg(feature = "i18n")]
             {
                 let translator = syathir_http::i18n::Translator::from_config(&config.i18n);
                 app = app.with_i18n(translator);
             }
 
-            #[cfg(feature = "limiter")]
+            #[cfg(feature = "services")]
             {
                 // Wired BEFORE `with_auth` so `bearer_auth` (outer layer) verifies tokens/sessions
                 // first and sets `VerifiedIdentity` before `rate_limit_middleware` runs.
@@ -236,18 +203,10 @@ impl AppBootExt for App {
                 app = auth_boot::boot_auth(app, &ctx, _mount_auth_routes).await?;
             }
 
-            #[cfg(feature = "mail")]
+            #[cfg(feature = "services")]
             {
                 app = services_boot::boot_mail(app, &ctx)?;
-            }
-
-            #[cfg(feature = "notify")]
-            {
                 app = services_boot::boot_notify(app, &ctx).await?;
-            }
-
-            #[cfg(feature = "feature")]
-            {
                 app = services_boot::boot_feature_flags(app, &ctx).await?;
             }
 
@@ -264,13 +223,9 @@ impl AppBootExt for App {
                 }
             }
 
-            #[cfg(feature = "schedule")]
+            #[cfg(feature = "services")]
             {
                 app = services_boot::boot_schedule(app, &ctx).await?;
-            }
-
-            #[cfg(feature = "search")]
-            {
                 app = services_boot::boot_search(app, &ctx).await?;
             }
 
@@ -289,6 +244,6 @@ impl AppBootExt for App {
     }
 }
 
-#[cfg(any(feature = "queue", feature = "schedule"))]
+#[cfg(feature = "services")]
 #[cfg(test)]
 mod tests;

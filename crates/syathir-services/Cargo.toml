@@ -42,7 +42,7 @@ full = [
 ]
 http = ["dep:axum"]
 audit-sink = []
-storage = ["dep:aes-gcm", "dep:getrandom", "dep:zeroize"]
+storage = ["dep:aes-gcm", "dep:flate2", "dep:getrandom", "dep:zeroize"]
 s3 = ["storage", "dep:reqwest", "dep:chrono", "dep:bytes", "dep:futures-util"]
 cache = []
 database-cache = ["cache", "dep:syathir-orm"]
@@ -50,7 +50,7 @@ redis-cache = ["cache", "dep:redis", "dep:syathir-redis"]
 queue = ["dep:aes-gcm", "dep:getrandom", "dep:zeroize"]
 database-queue = ["queue", "dep:syathir-orm"]
 redis-queue = ["queue", "dep:redis", "dep:syathir-redis"]
-schedule = ["dep:cron", "dep:chrono", "dep:getrandom"]
+schedule = ["dep:chrono", "dep:getrandom"]
 database-schedule = ["schedule", "dep:syathir-orm"]
 redis-schedule = ["schedule", "dep:redis", "dep:syathir-redis"]
 mail = []
@@ -86,7 +86,7 @@ axum = { workspace = true, optional = true }
 base64 = { workspace = true }
 bytes = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
-cron = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
 hex = { workspace = true }

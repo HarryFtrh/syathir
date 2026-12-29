@@ -121,6 +121,63 @@ impl SharedRedisConn {
             }
         }
     }
+
+    /// Execute a Redis operation with epoch-guarded invalidation on error and
+    /// a single automatic reconnect + retry on I/O or connection-dropped errors.
+    pub async fn exec_with_retry<T, F, Fut>(&self, op: F) -> Result<T, redis::RedisError>
+    where
+        F: Fn(redis::aio::MultiplexedConnection) -> Fut,
+        Fut: std::future::Future<Output = Result<T, redis::RedisError>>,
+    {
+        self.exec_inner(true, op).await
+    }
+
+    /// Execute a non-idempotent Redis operation with epoch-guarded invalidation on
+    /// error (without retrying automatically).
+    pub async fn exec_no_retry<T, F, Fut>(&self, op: F) -> Result<T, redis::RedisError>
+    where
+        F: Fn(redis::aio::MultiplexedConnection) -> Fut,
+        Fut: std::future::Future<Output = Result<T, redis::RedisError>>,
+    {
+        self.exec_inner(false, op).await
+    }
+
+    fn should_invalidate_error(err: &redis::RedisError) -> bool {
+        err.is_io_error()
+            || err.is_connection_dropped()
+            || err.is_timeout()
+            || err.is_unrecoverable_error()
+    }
+
+    async fn exec_inner<T, F, Fut>(&self, retry_on_io: bool, op: F) -> Result<T, redis::RedisError>
+    where
+        F: Fn(redis::aio::MultiplexedConnection) -> Fut,
+        Fut: std::future::Future<Output = Result<T, redis::RedisError>>,
+    {
+        let (conn, epoch) = self.get_with_epoch().await?;
+        match op(conn).await {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                if Self::should_invalidate_error(&e) {
+                    self.invalidate_if_epoch(epoch).await;
+                }
+                if retry_on_io && (e.is_io_error() || e.is_connection_dropped()) {
+                    let (fresh, fresh_epoch) = self.get_with_epoch().await?;
+                    match op(fresh).await {
+                        Ok(v) => Ok(v),
+                        Err(err) => {
+                            if Self::should_invalidate_error(&err) {
+                                self.invalidate_if_epoch(fresh_epoch).await;
+                            }
+                            Err(err)
+                        }
+                    }
+                } else {
+                    Err(e)
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -175,5 +232,28 @@ mod tests {
         let client =
             redis::Client::open("rediss://127.0.0.1:6379/").expect("rediss:// TLS URL supported");
         let _shared = SharedRedisConn::new(client);
+    }
+
+    #[test]
+    fn shared_redis_conn_invalidates_only_transport_or_unrecoverable_errors() {
+        let io_err = redis::RedisError::from(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "connection reset",
+        ));
+        let timeout_err = redis::RedisError::from(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "timed out",
+        ));
+        let wrongtype_err = redis::RedisError::from((
+            redis::ErrorKind::Server(redis::ServerErrorKind::ResponseError),
+            "WRONGTYPE operation",
+        ));
+        let client_err =
+            redis::RedisError::from((redis::ErrorKind::InvalidClientConfig, "bad argument"));
+
+        assert!(SharedRedisConn::should_invalidate_error(&io_err));
+        assert!(SharedRedisConn::should_invalidate_error(&timeout_err));
+        assert!(!SharedRedisConn::should_invalidate_error(&wrongtype_err));
+        assert!(!SharedRedisConn::should_invalidate_error(&client_err));
     }
 }

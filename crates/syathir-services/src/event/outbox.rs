@@ -163,15 +163,6 @@ impl DatabaseOutbox {
         Ok(self)
     }
 
-    fn ph(backend: syathir_orm::DatabaseBackend, idx: usize) -> String {
-        match backend {
-            syathir_orm::DatabaseBackend::Postgres | syathir_orm::DatabaseBackend::Sqlite => {
-                format!("${idx}")
-            }
-            syathir_orm::DatabaseBackend::MySql => "?".to_string(),
-        }
-    }
-
     pub fn max_attempts(mut self, max_attempts: i32) -> Self {
         self.max_attempts = max_attempts.max(1);
         self
@@ -238,18 +229,11 @@ impl DatabaseOutbox {
             .map_err(|e| SyathirError::Validation(format!("Outbox serialize failed: {e}")))?;
         let now_ms = syathir_core::current_timestamp_ms();
         let b = self.db.conn.get_database_backend();
-        let insert_sql = |b| {
-            format!(
-                "INSERT INTO {table} (id, topic, payload_json, attempts, max_attempts, available_at_ms) \
-                 VALUES ({}, {}, {}, 0, {}, {})",
-                Self::ph(b, 1),
-                Self::ph(b, 2),
-                Self::ph(b, 3),
-                Self::ph(b, 4),
-                Self::ph(b, 5),
-            )
-        };
-        let sql = insert_sql(b);
+        let raw_sql = format!(
+            "INSERT INTO {table} (id, topic, payload_json, attempts, max_attempts, available_at_ms) \
+             VALUES (?, ?, ?, 0, ?, ?)"
+        );
+        let sql = syathir_orm::rewrite_placeholders(b, &raw_sql);
         tx.exec(
             &sql,
             syathir_orm::params![
@@ -273,15 +257,11 @@ impl DatabaseOutbox {
             .map_err(|e| SyathirError::Validation(format!("Outbox serialize failed: {e}")))?;
         let now_ms = syathir_core::current_timestamp_ms();
         let b = self.db.conn.get_database_backend();
-        let sql = format!(
+        let raw_sql = format!(
             "INSERT INTO {table} (id, topic, payload_json, attempts, max_attempts, available_at_ms) \
-             VALUES ({}, {}, {}, 0, {}, {})",
-            Self::ph(b, 1),
-            Self::ph(b, 2),
-            Self::ph(b, 3),
-            Self::ph(b, 4),
-            Self::ph(b, 5),
+             VALUES (?, ?, ?, 0, ?, ?)"
         );
+        let sql = syathir_orm::rewrite_placeholders(b, &raw_sql);
         self.db
             .exec(
                 &sql,
@@ -352,14 +332,13 @@ impl DatabaseOutbox {
             }
             _ => "",
         };
-        let fetch_sql = format!(
+        let raw_fetch = format!(
             "SELECT id, topic, payload_json, attempts, max_attempts, available_at_ms, dispatched_at_ms, last_error \
              FROM {table} \
-             WHERE dispatched_at_ms IS NULL AND attempts < max_attempts AND available_at_ms <= {} \
-             ORDER BY available_at_ms ASC LIMIT {}{lock_clause}",
-            Self::ph(b, 1),
-            Self::ph(b, 2),
+             WHERE dispatched_at_ms IS NULL AND attempts < max_attempts AND available_at_ms <= ? \
+             ORDER BY available_at_ms ASC LIMIT ?{lock_clause}"
         );
+        let fetch_sql = syathir_orm::rewrite_placeholders(b, &raw_fetch);
         let rows = tx
             .query_all(
                 &fetch_sql,
@@ -367,12 +346,10 @@ impl DatabaseOutbox {
             )
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
-        let claim_sql = format!(
-            "UPDATE {table} SET available_at_ms = {} WHERE id = {} AND dispatched_at_ms IS NULL AND available_at_ms <= {}",
-            Self::ph(b, 1),
-            Self::ph(b, 2),
-            Self::ph(b, 3),
+        let raw_claim = format!(
+            "UPDATE {table} SET available_at_ms = ? WHERE id = ? AND dispatched_at_ms IS NULL AND available_at_ms <= ?"
         );
+        let claim_sql = syathir_orm::rewrite_placeholders(b, &raw_claim);
         let mut claimed_rows = Vec::with_capacity(rows.len());
         for row in rows {
             if let Some(id) = row.str("id") {
@@ -392,12 +369,10 @@ impl DatabaseOutbox {
         let base = base_backoff_ms.max(10);
         let cap = max_backoff_ms.max(base);
         let renew_threshold_ms = self.lease_ms / 2;
-        let renew_sql = format!(
-            "UPDATE {table} SET available_at_ms = {} WHERE id = {} AND dispatched_at_ms IS NULL AND available_at_ms = {}",
-            Self::ph(b, 1),
-            Self::ph(b, 2),
-            Self::ph(b, 3),
+        let raw_renew = format!(
+            "UPDATE {table} SET available_at_ms = ? WHERE id = ? AND dispatched_at_ms IS NULL AND available_at_ms = ?"
         );
+        let renew_sql = syathir_orm::rewrite_placeholders(b, &raw_renew);
         let mut report = OutboxDispatchReport::default();
         for row in claimed_rows {
             let mut msg = OutboxMessage {
@@ -462,12 +437,10 @@ impl DatabaseOutbox {
 
             match outcome {
                 Ok(()) => {
-                    let done_sql = format!(
-                        "UPDATE {table} SET dispatched_at_ms = {} WHERE id = {} AND available_at_ms = {}",
-                        Self::ph(b, 1),
-                        Self::ph(b, 2),
-                        Self::ph(b, 3),
+                    let raw_done = format!(
+                        "UPDATE {table} SET dispatched_at_ms = ? WHERE id = ? AND available_at_ms = ?"
                     );
+                    let done_sql = syathir_orm::rewrite_placeholders(b, &raw_done);
                     let affected = self
                         .db
                         .exec(
@@ -497,14 +470,10 @@ impl DatabaseOutbox {
                     let backoff_ms = base.saturating_mul(exp).min(cap);
                     let next_avail =
                         syathir_core::current_timestamp_ms().saturating_add(backoff_ms);
-                    let fail_sql = format!(
-                        "UPDATE {table} SET attempts = {}, available_at_ms = {}, last_error = {} WHERE id = {} AND available_at_ms = {}",
-                        Self::ph(b, 1),
-                        Self::ph(b, 2),
-                        Self::ph(b, 3),
-                        Self::ph(b, 4),
-                        Self::ph(b, 5),
+                    let raw_fail = format!(
+                        "UPDATE {table} SET attempts = ?, available_at_ms = ?, last_error = ? WHERE id = ? AND available_at_ms = ?"
                     );
+                    let fail_sql = syathir_orm::rewrite_placeholders(b, &raw_fail);
                     let affected = self
                         .db
                         .exec(
@@ -542,13 +511,13 @@ impl DatabaseOutbox {
         use syathir_orm::{ConnectionTrait, RowExt, SqlExt};
         let table = syathir_orm::validate_sql_ident(&self.table)?;
         let b = self.db.conn.get_database_backend();
-        let sql = format!(
+        let raw_sql = format!(
             "SELECT id, topic, payload_json, attempts, max_attempts, available_at_ms, dispatched_at_ms, last_error \
              FROM {table} \
              WHERE dispatched_at_ms IS NULL AND attempts >= max_attempts \
-             ORDER BY available_at_ms DESC LIMIT {}",
-            Self::ph(b, 1),
+             ORDER BY available_at_ms DESC LIMIT ?"
         );
+        let sql = syathir_orm::rewrite_placeholders(b, &raw_sql);
         let rows = self
             .db
             .query_all(&sql, syathir_orm::params![i64::from(limit.max(1))])
@@ -575,12 +544,11 @@ impl DatabaseOutbox {
         let table = syathir_orm::validate_sql_ident(&self.table)?;
         let b = self.db.conn.get_database_backend();
         let now_ms = syathir_core::current_timestamp_ms();
-        let sql = format!(
-            "UPDATE {table} SET attempts = 0, available_at_ms = {}, last_error = NULL \
-             WHERE id = {} AND dispatched_at_ms IS NULL AND attempts >= max_attempts",
-            Self::ph(b, 1),
-            Self::ph(b, 2),
+        let raw_sql = format!(
+            "UPDATE {table} SET attempts = 0, available_at_ms = ?, last_error = NULL \
+             WHERE id = ? AND dispatched_at_ms IS NULL AND attempts >= max_attempts"
         );
+        let sql = syathir_orm::rewrite_placeholders(b, &raw_sql);
         let affected = self
             .db
             .exec(&sql, syathir_orm::params![now_ms, id.to_string()])
@@ -594,10 +562,10 @@ impl DatabaseOutbox {
         use syathir_orm::{ConnectionTrait, SqlExt};
         let table = syathir_orm::validate_sql_ident(&self.table)?;
         let b = self.db.conn.get_database_backend();
-        let sql = format!(
-            "DELETE FROM {table} WHERE dispatched_at_ms IS NOT NULL AND dispatched_at_ms <= {}",
-            Self::ph(b, 1),
+        let raw_sql = format!(
+            "DELETE FROM {table} WHERE dispatched_at_ms IS NOT NULL AND dispatched_at_ms <= ?"
         );
+        let sql = syathir_orm::rewrite_placeholders(b, &raw_sql);
         self.db
             .exec(&sql, syathir_orm::params![older_than_ms])
             .await

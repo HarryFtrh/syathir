@@ -42,7 +42,7 @@ See [SCHEMA_SPEC.md](SCHEMA_SPEC.md) for the full `schema.syathir` syntax.
 |---|---|
 | `syathir schema check` | Validate `schema.syathir` syntax & relations |
 | `syathir schema generate [--dialect postgres] [--inertia\|--api] [--modular\|--flat] [--flutter]` | Generate Rust models, migrations, services, controllers, routes, factories, and optional UI/Flutter client (default: `postgres` + `modular`) |
-| `syathir schema admin` | Generate a unified **Vue 3 + Inertia + RBAC (`v-can`) Admin Panel** for all models in `schema.syathir` |
+| `syathir schema admin` | Generate a unified **Vue 3 + Inertia + RBAC (`useAbility()` / `v-if="can(...)"`, with optional `v-can` directive) Admin Panel** for all models in `schema.syathir` |
 | `syathir schema diff [-n <name>] [--dialect postgres]` | Generate incremental SQL migration diff from schema changes |
 | `syathir schema drift [--database-url <url>]` | Compare `schema.syathir` against a live database to detect drift |
 | `syathir schema export-openapi [-o openapi.json]` | Export OpenAPI 3.1 JSON specification |
@@ -124,7 +124,7 @@ Lihat [SCHEMA_SPEC.md](SCHEMA_SPEC.md) untuk sintaks lengkap `schema.syathir`.
 |---|---|
 | `syathir schema check` | Validasi sintaks & relasi `schema.syathir` |
 | `syathir schema generate [--dialect postgres] [--inertia\|--api] [--modular\|--flat] [--flutter]` | Generate model, migrasi, service, controller, route, factory, dan opsional UI/Flutter (default: `postgres` + `modular`) |
-| `syathir schema admin` | Generate **Admin Panel Vue 3 + Inertia + RBAC (`v-can`)** otomatis untuk semua model di `schema.syathir` |
+| `syathir schema admin` | Generate **Admin Panel Vue 3 + Inertia + RBAC (`useAbility()` / `v-if="can(...)"`, dengan directive `v-can` opsional)** otomatis untuk semua model di `schema.syathir` |
 | `syathir schema diff [-n <nama>] [--dialect postgres]` | Generate migrasi SQL inkremental dari perubahan schema |
 | `syathir schema drift [--database-url <url>]` | Bandingkan `schema.syathir` dengan database live untuk deteksi drift |
 | `syathir schema export-openapi [-o openapi.json]` | Export spesifikasi OpenAPI 3.1 JSON |

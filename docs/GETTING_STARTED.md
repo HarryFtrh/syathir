@@ -1,4 +1,4 @@
-# Getting Started with Syathir v3.0.1
+# Getting Started with Syathir v3.1.0
 
 [English](#english) | [Bahasa Indonesia](#bahasa-indonesia)
 
@@ -121,34 +121,32 @@ csrf_header_name = "csrf-token"
 
 > **Production Safety:** When `APP_ENV=production`, `DB_AUTO_ENSURE_TABLES` defaults to `false`. Always run `syathir db init-system` and `syathir db migrate` in production.
 
-### 6. Cargo Feature Flags (Lean Default vs Opt-In)
+### 6. Cargo Feature Flags (Batteries-Included Default + Driver Opt-In)
 
-Syathir v3.0 ships with a **lean PostgreSQL-first default** (14 core features) for fast compiles. Enable extra subsystems only when your app needs them:
+Syathir v3.0 ships **batteries-included by default** (`syathir = "3.1.0"`): HTTP, Postgres ORM, Auth/RBAC, Services (Cache, Limiter, Queue, Schedule, Event, Storage + `ImageEditor`, Mail, Notify, Search, Feature Flags), Documents (PDF, CSV/XLSX Import, QR/Barcode), Telemetry, Validation, and Macros.
 
-| Bundle / Feature | Included Capabilities |
+Add only the external drivers or optional heavy subsystems your app actually needs:
+
+| Category | Features |
 |---|---|
-| `default` | `orm`, `postgres`, `column-encryption`, `auth`, `database-auth`, `validation`, `module`, `rfc-extras`, `view`, `inertia`, `cache`, `limiter`, `telemetry`, `macros` |
-| `minimal` | `orm`, `postgres`, `macros`, `validation`, `module` |
-| `api-slim` | `minimal` + `auth`, `database-auth`, `storage`, `cache`, `database-cache`, `queue`, `database-queue`, `schedule`, `database-schedule`, `event`, `search`, `seeder`, `audit-sink` |
-| `api-full` | `api-slim` + `column-encryption`, `rfc-extras`, `http-client`, `clickhouse`, `redis-cache`, `limiter`, `database-limiter`, `mail`, `notify`, `database-notification`, `feature`, `database-feature`, `i18n`, `telemetry`, `otlp` |
-| `fullstack` | `api-full` + `view`, `inertia`, `ssr` |
-| `full` | Everything (including `production-drivers`, `oauth`, `passkey`, `ssr`, `otlp`, `testing`, `redis-*`, `sqlite`, `clickhouse`; `mysql` remains opt-in) |
+| **Default** | `default` (`postgres`, `auth`, `services`, `documents`, `http-client`) |
+| **Database Drivers** | `postgres` (default), `sqlite`, `mysql`, `clickhouse` |
+| **External Drivers** | `redis`, `s3`, `smtp`, `meilisearch`, `opensearch`, `elasticsearch` |
+| **Frontend & Observability** | `inertia` (includes `view`), `ssr`, `otlp` |
+| **Auth Extras** | `oauth`, `passkey` |
+| **Testing & Kitchen-Sink** | `testing` (dev-dependencies), `full` (all drivers + testing) |
 
-**Individual opt-in features:**
-- **DB:** `postgres` (default), `sqlite`, `mysql`, `clickhouse`, `seeder`
-- **HTTP/UI:** `http-client`, `ssr`, `otlp`, `i18n`
-- **Auth:** `oauth`, `passkey`, `redis-auth`
-- **Services:** `queue`, `database-queue`, `redis-queue`, `schedule`, `database-schedule`, `redis-schedule`, `event`, `mail`, `smtp`, `notify`, `database-notification`, `storage`, `s3`, `search`, `meilisearch`, `opensearch`, `elasticsearch`, `feature`, `database-feature`, `redis-feature`, `audit-sink`, `redis` (all Redis drivers), `production-drivers`
-- **Testing:** `testing` (typically in `[dev-dependencies]`)
+For a bare microservice without auth/services, use `default-features = false, features = ["postgres"]`.
 
 Example `Cargo.toml`:
 
 ```toml
 [dependencies]
-syathir = { version = "3.0.1", features = ["queue", "database-queue", "mail", "smtp", "storage", "s3"] }
+# API / ERP with Redis, S3/R2, and SMTP:
+syathir = { version = "3.1.0", features = ["redis", "s3", "smtp"] }
 
 [dev-dependencies]
-syathir = { version = "3.0.1", features = ["testing"] }
+syathir = { version = "3.1.0", features = ["testing", "sqlite"] }
 ```
 
 ---
@@ -253,25 +251,29 @@ Urutan prioritas konfigurasi (paling atas menang):
 
 > **Keamanan Production:** Saat `APP_ENV=production`, `DB_AUTO_ENSURE_TABLES` otomatis bernilai `false`. Selalu jalankan `syathir db init-system` dan `syathir db migrate` di production.
 
-### 6. Cargo Feature Flags (Default Ramping vs Opt-In)
+### 6. Cargo Feature Flags (Default Siap Pakai + Driver Opt-In)
 
-Syathir v3.0 memakai **default ramping berbasis PostgreSQL** (14 fitur inti) agar compile cepat. Aktifkan subsistem tambahan hanya saat aplikasi membutuhkannya:
+Syathir v3.0 hadir **siap pakai secara default** (`syathir = "3.1.0"`): HTTP, ORM PostgreSQL, Auth/RBAC, Services (Cache, Limiter, Queue, Schedule, Event, Storage + `ImageEditor`, Mail, Notify, Search, Feature Flags), Documents (PDF, CSV/XLSX Import, QR/Barcode), Telemetry, Validation, dan Macros.
 
-| Preset / Feature | Fitur yang Termasuk |
+Tambahkan hanya driver eksternal atau subsistem berat yang benar-benar dipakai:
+
+| Kategori | Feature |
 |---|---|
-| `default` | `orm`, `postgres`, `column-encryption`, `auth`, `database-auth`, `validation`, `module`, `rfc-extras`, `view`, `inertia`, `cache`, `limiter`, `telemetry`, `macros` |
-| `minimal` | `orm`, `postgres`, `macros`, `validation`, `module` |
-| `api-slim` | `minimal` + `auth`, `database-auth`, `storage`, `cache`, `database-cache`, `queue`, `database-queue`, `schedule`, `database-schedule`, `event`, `search`, `seeder`, `audit-sink` |
-| `api-full` | `api-slim` + `column-encryption`, `rfc-extras`, `http-client`, `clickhouse`, `redis-cache`, `limiter`, `database-limiter`, `mail`, `notify`, `database-notification`, `feature`, `database-feature`, `i18n`, `telemetry`, `otlp` |
-| `fullstack` | `api-full` + `view`, `inertia`, `ssr` |
-| `full` | Semua fitur (termasuk `production-drivers`, `oauth`, `passkey`, `ssr`, `otlp`, `testing`, `redis-*`, `sqlite`, `clickhouse`; `mysql` tetap opt-in) |
+| **Default** | `default` (`postgres`, `auth`, `services`, `documents`, `http-client`) |
+| **Database** | `postgres` (default), `sqlite`, `mysql`, `clickhouse` |
+| **Driver Eksternal** | `redis`, `s3`, `smtp`, `meilisearch`, `opensearch`, `elasticsearch` |
+| **Frontend & OTLP** | `inertia` (termasuk `view`), `ssr`, `otlp` |
+| **Auth Tambahan** | `oauth`, `passkey` |
+| **Testing & Lengkap** | `testing` (`[dev-dependencies]`), `full` |
 
-Contoh aktifkan fitur tambahan di `Cargo.toml`:
+Untuk microservice super tipis tanpa auth/services, gunakan `default-features = false, features = ["postgres"]`.
+
+Contoh `Cargo.toml`:
 
 ```toml
 [dependencies]
-syathir = { version = "3.0.1", features = ["queue", "database-queue", "mail", "smtp", "storage", "s3"] }
+syathir = { version = "3.1.0", features = ["redis", "s3", "smtp"] }
 
 [dev-dependencies]
-syathir = { version = "3.0.1", features = ["testing"] }
+syathir = { version = "3.1.0", features = ["testing", "sqlite"] }
 ```

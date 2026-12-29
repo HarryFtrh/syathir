@@ -957,3 +957,161 @@ async fn ws_read_client_message_enforces_mask_and_reassembles_fragments() {
         .unwrap();
     assert_eq!(msg, Message::Text("hello world".into()));
 }
+
+#[tokio::test]
+async fn auto_crud_enforces_updated_at_bump_mass_assignment_and_tenant_isolation() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use serde::{Deserialize, Serialize};
+    use syathir::core::IsolationScopes;
+    use syathir::http::RouteGroup;
+    use syathir::orm::{Db, Record};
+    use syathir::RouteGroupAutoCrudExt;
+    use tower::ServiceExt;
+
+    #[derive(Debug, Clone, Serialize, Deserialize, syathir::Record)]
+    #[table("erp_items")]
+    #[timestamps]
+    #[soft_delete]
+    struct ErpItem {
+        #[pk]
+        id: i64,
+        #[tenant]
+        tenant_id: i64,
+        name: String,
+        #[serde(default)]
+        created_at: String,
+        #[serde(default)]
+        updated_at: String,
+        #[serde(default)]
+        deleted_at: Option<String>,
+    }
+    assert_eq!(ErpItem::SCOPE_COLS, &[("tenant", "tenant_id")]);
+
+    #[derive(Deserialize)]
+    struct UpdateItemDto {
+        name: String,
+        #[serde(default)]
+        tenant_id: Option<i64>,
+        #[serde(default)]
+        created_at: Option<String>,
+    }
+
+    impl From<UpdateItemDto> for Vec<(&'static str, syathir::orm::Value)> {
+        fn from(dto: UpdateItemDto) -> Self {
+            let mut v = vec![("name", dto.name.into())];
+            if let Some(tid) = dto.tenant_id {
+                v.push(("tenant_id", tid.into()));
+            }
+            if let Some(ca) = dto.created_at {
+                v.push(("created_at", ca.into()));
+            }
+            v
+        }
+    }
+
+    #[derive(Deserialize)]
+    struct CreateItemDto {
+        name: String,
+    }
+
+    impl From<CreateItemDto> for ErpItem {
+        fn from(dto: CreateItemDto) -> Self {
+            Self {
+                id: 0,
+                tenant_id: 0,
+                name: dto.name,
+                created_at: String::new(),
+                updated_at: String::new(),
+                deleted_at: None,
+            }
+        }
+    }
+
+    let db = Db::memory().await.unwrap();
+    db.exec(
+        "CREATE TABLE erp_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tenant_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            deleted_at TEXT
+        )",
+        (),
+    )
+    .await
+    .unwrap();
+    db.exec(
+        "INSERT INTO erp_items (id, tenant_id, name, created_at, updated_at, deleted_at)
+         VALUES
+           (1, 10, 'Original', '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z', NULL),
+           (2, 20, 'Tenant20', '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z', NULL),
+           (3, 10, 'Deleted',  '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z', '2021-01-01T00:00:00Z')",
+        (),
+    )
+    .await
+    .unwrap();
+
+    let router = RouteGroup::new()
+        .auto_crud_dto::<ErpItem, CreateItemDto, UpdateItemDto>("/api/items")
+        .into_router()
+        .layer(axum::Extension(db.clone()));
+
+    let mut t10 = IsolationScopes::new();
+    t10.0.push(("tenant".to_string(), "10".to_string()));
+
+    // 1. Update via DTO attempting to mass-assign tenant_id=999 & created_at='1999-01-01':
+    //    both must be stripped, name updated, and updated_at bumped beyond 2020-01-01.
+    let mut req = Request::builder()
+        .method("PUT")
+        .uri("/api/items/1")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"name":"Renamed","tenant_id":999,"created_at":"1999-01-01T00:00:00Z"}"#,
+        ))
+        .unwrap();
+    req.extensions_mut().insert(t10.clone());
+    let resp = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let scoped_t10 = db.for_tenant("10").unwrap();
+    let row = ErpItem::query(&scoped_t10)
+        .where_eq("id", 1i64)
+        .first()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.name, "Renamed");
+    assert_eq!(row.tenant_id, 10, "tenant_id mass-assignment must be stripped");
+    assert_eq!(
+        row.created_at, "2020-01-01T00:00:00Z",
+        "created_at mass-assignment must be stripped"
+    );
+    assert_ne!(
+        row.updated_at, "2020-01-01T00:00:00Z",
+        "updated_at must be bumped automatically on auto_crud_dto update"
+    );
+
+    // 2. Cross-tenant update (tenant 10 trying to update tenant 20's row id=2) must return 404.
+    let mut cross_req = Request::builder()
+        .method("PUT")
+        .uri("/api/items/2")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"name":"Hijacked"}"#))
+        .unwrap();
+    cross_req.extensions_mut().insert(t10.clone());
+    let cross_resp = router.clone().oneshot(cross_req).await.unwrap();
+    assert_eq!(cross_resp.status(), StatusCode::NOT_FOUND);
+
+    // 3. Updating a soft-deleted row (id=3) must return 404.
+    let mut del_req = Request::builder()
+        .method("PUT")
+        .uri("/api/items/3")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"name":"Resurrected"}"#))
+        .unwrap();
+    del_req.extensions_mut().insert(t10);
+    let del_resp = router.oneshot(del_req).await.unwrap();
+    assert_eq!(del_resp.status(), StatusCode::NOT_FOUND);
+}

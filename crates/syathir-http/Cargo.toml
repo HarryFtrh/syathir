@@ -26,6 +26,9 @@ inertia = ["view"]
 ssr = ["inertia", "client"]
 otlp = ["telemetry", "client"]
 telemetry = ["dep:tracing-subscriber", "dep:chrono"]
+pdf = []
+import = ["dep:flate2"]
+barcode = ["dep:flate2"]
 
 [dependencies]
 syathir-core = { workspace = true }
@@ -40,6 +43,7 @@ validator = { workspace = true, optional = true }
 async-trait = { workspace = true }
 axum = { workspace = true }
 base64 = { workspace = true }
+flate2 = { workspace = true, optional = true }
 futures-util = { workspace = true }
 hex = { workspace = true }
 hmac = { workspace = true }

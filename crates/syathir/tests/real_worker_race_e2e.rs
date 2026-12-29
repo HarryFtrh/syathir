@@ -6,9 +6,10 @@
 #[cfg(all(
     feature = "orm",
     feature = "postgres",
-    feature = "database-queue",
+    feature = "services",
     feature = "redis",
-    feature = "redis-queue"
+    feature = "services",
+    feature = "redis"
 ))]
 #[tokio::test]
 async fn suite_a_multi_worker_concurrent_race_pg_and_redis() {
@@ -152,7 +153,7 @@ async fn suite_a_multi_worker_concurrent_race_pg_and_redis() {
     assert_eq!(r_set.len(), 20, "RedisQueue had duplicate executions!");
 }
 
-#[cfg(all(feature = "orm", feature = "postgres", feature = "database-queue"))]
+#[cfg(all(feature = "orm", feature = "postgres", feature = "services"))]
 #[tokio::test]
 async fn suite_a_worker_backoff_timeout_and_crash_visibility_recovery() {
     let Ok(pg_url) = std::env::var("TEST_POSTGRES_URL") else {
@@ -340,7 +341,7 @@ async fn suite_a_real_http_graceful_shutdown_drains_in_flight() {
     );
 }
 
-#[cfg(all(feature = "schedule", feature = "redis-schedule"))]
+#[cfg(all(feature = "services", feature = "redis"))]
 #[tokio::test]
 async fn suite_a_distributed_scheduler_on_one_server_redis_lock() {
     let Ok(redis_url) = std::env::var("TEST_REDIS_URL") else {
@@ -423,8 +424,8 @@ async fn suite_a_distributed_scheduler_on_one_server_redis_lock() {
 #[cfg(all(
     feature = "orm",
     feature = "postgres",
-    feature = "database-queue",
-    feature = "telemetry",
+    feature = "services",
+    feature = "services",
     feature = "http-client"
 ))]
 #[tokio::test]
@@ -558,7 +559,7 @@ async fn suite_a_w3c_traceparent_propagation_and_prometheus_metrics() {
     unix,
     feature = "orm",
     feature = "postgres",
-    feature = "database-queue"
+    feature = "services"
 ))]
 #[tokio::test]
 async fn suite_a_multi_process_os_worker_race_and_sigterm_graceful_shutdown() {

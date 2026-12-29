@@ -177,10 +177,18 @@ impl ElasticsearchEngine {
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         let pool_idle: usize = syathir_core::env_parse("SEARCH_HTTP_POOL_IDLE", 16).unwrap_or(16);
-        self.client = reqwest::Client::builder()
+        let lower_host = self.host.to_ascii_lowercase();
+        let is_loopback = lower_host.contains("127.0.0.1")
+            || lower_host.contains("localhost")
+            || lower_host.contains("[::1]");
+        let mut builder = reqwest::Client::builder()
             .timeout(timeout)
             .pool_max_idle_per_host(pool_idle)
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(reqwest::redirect::Policy::none());
+        if is_loopback {
+            builder = builder.no_proxy();
+        }
+        self.client = builder
             .build()
             .map_err(|e| format!("Failed to build Elasticsearch HTTP client: {e}"));
         self
@@ -540,13 +548,16 @@ impl SearchEngine for ElasticsearchEngine {
                 }
             });
             let mut source = doc.fields.clone();
+            source.remove(INTERNAL_DOC_ID_FIELD);
+            source.remove("_scopes");
             if storage_id != doc.id {
                 source.insert(INTERNAL_DOC_ID_FIELD.into(), Value::String(doc.id.clone()));
             }
             if !doc.scopes.is_empty() {
                 let mut scope_map = Map::new();
                 for (k, v) in &doc.scopes {
-                    scope_map.insert(k.clone(), Value::String(v.clone()));
+                    let safe_k = validate_es_scope_key(k)?;
+                    scope_map.insert(safe_k.to_string(), Value::String(v.clone()));
                 }
                 source.insert("_scopes".into(), Value::Object(scope_map));
             }
@@ -704,11 +715,11 @@ impl SearchEngine for ElasticsearchEngine {
             target_ids.push(comp);
             target_ids.push(id.clone());
         }
-        let should_clauses: Vec<Value> = self
-            .scope_fields
-            .iter()
-            .map(|f| json!({ "term": { format!("_scopes.{f}.keyword"): tid } }))
-            .collect();
+        let mut should_clauses = Vec::with_capacity(self.scope_fields.len());
+        for f in &self.scope_fields {
+            let safe_f = validate_es_scope_key(f)?;
+            should_clauses.push(json!({ "term": { format!("_scopes.{safe_f}.keyword"): tid } }));
+        }
         let body = json!({
             "query": {
                 "bool": {
@@ -847,5 +858,52 @@ mod tests {
             .to_ascii_lowercase()
             .contains("authorization: apikey my-secret-key"));
         assert!(req2.contains("POST /products/_search"));
+    }
+
+    #[tokio::test]
+    async fn test_elasticsearch_rejects_invalid_scope_keys_and_strips_reserved_fields() {
+        let engine = ElasticsearchEngine::with_api_key("http://127.0.0.1:1", "k");
+
+        let bad_doc = SearchDocument::new("1", Map::new()).with_scope("bad.scope", "t1");
+        let err = engine.index_documents("products", &[bad_doc]).await.unwrap_err();
+        assert!(matches!(err, SyathirError::Validation(_)));
+
+        let bad_scope_engine = ElasticsearchEngine::with_api_key("http://127.0.0.1:1", "k")
+            .with_scope_fields(["tenant.injected"]);
+        let err_del = bad_scope_engine
+            .delete_documents_scoped("products", &["1".to_string()], Some("t1"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err_del, SyathirError::Validation(_)));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = r#"{"took":1,"errors":false,"items":[]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            req
+        });
+
+        let ok_engine = ElasticsearchEngine::with_api_key(format!("http://{addr}"), "k")
+            .with_timeout(Duration::from_secs(5));
+        let mut fields = Map::new();
+        fields.insert("title".into(), json!("Clean"));
+        fields.insert(INTERNAL_DOC_ID_FIELD.into(), json!("spoofed-id"));
+        fields.insert("_scopes".into(), json!({"tenant": "spoofed"}));
+        let doc = SearchDocument::new("doc-1", fields);
+        ok_engine.index_documents("products", &[doc]).await.unwrap();
+
+        let captured = server.await.unwrap();
+        assert!(!captured.contains("spoofed-id"));
+        assert!(!captured.contains("spoofed"));
     }
 }

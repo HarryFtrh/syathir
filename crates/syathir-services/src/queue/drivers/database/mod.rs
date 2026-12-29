@@ -312,37 +312,28 @@ impl DatabaseQueue {
                 SyathirError::Internal(format!("Failed to serialize retry policy: {e}"))
             })?;
 
-        let sql = if unique_key.is_some_and(|s| !s.trim().is_empty()) {
+        let raw_sql = if unique_key.is_some_and(|s| !s.trim().is_empty()) {
             match backend {
-                syathir_orm::DatabaseBackend::Postgres => format!(
-                    "INSERT INTO {table} (id, queue, name, payload, attempts, max_attempts, available_at, traceparent, baggage, retry_policy_json)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (id) DO NOTHING"
-                ),
                 syathir_orm::DatabaseBackend::MySql => format!(
                     "INSERT IGNORE INTO {table} (id, queue, name, payload, attempts, max_attempts, available_at, traceparent, baggage, retry_policy_json)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 ),
-                syathir_orm::DatabaseBackend::Sqlite => format!(
+                _ => format!(
                     "INSERT INTO {table} (id, queue, name, payload, attempts, max_attempts, available_at, traceparent, baggage, retry_policy_json)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING"
                 ),
             }
         } else {
-            match backend {
-                syathir_orm::DatabaseBackend::Postgres => format!(
-                    "INSERT INTO {table} (id, queue, name, payload, attempts, max_attempts, available_at, traceparent, baggage, retry_policy_json)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"
-                ),
-                _ => format!(
-                    "INSERT INTO {table} (id, queue, name, payload, attempts, max_attempts, available_at, traceparent, baggage, retry_policy_json)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                ),
-            }
+            format!(
+                "INSERT INTO {table} (id, queue, name, payload, attempts, max_attempts, available_at, traceparent, baggage, retry_policy_json)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            )
         };
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
 
         let stmt = Statement::from_sql_and_values(
             backend,
-            &sql,
+            sql.as_ref(),
             [
                 id.clone().into(),
                 self.queue_name.clone().into(),
@@ -628,22 +619,13 @@ impl DatabaseQueue {
         let backend = self.db.get_database_backend();
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let now = current_timestamp_ms() as i64;
-        let sql = match backend {
-            syathir_orm::DatabaseBackend::Postgres => {
-                format!(
-                    "UPDATE {table} SET reserved_at = $1 WHERE id = $2 AND reserved_at IS NOT NULL"
-                )
-            }
-            _ => {
-                format!(
-                    "UPDATE {table} SET reserved_at = ? WHERE id = ? AND reserved_at IS NOT NULL"
-                )
-            }
-        };
+        let raw_sql =
+            format!("UPDATE {table} SET reserved_at = ? WHERE id = ? AND reserved_at IS NOT NULL");
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
         self.db
             .execute(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [now.into(), id.into()],
             ))
             .await
@@ -657,11 +639,9 @@ impl DatabaseQueue {
         use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
-        let sql = match backend {
-            syathir_orm::DatabaseBackend::Postgres => format!("DELETE FROM {table} WHERE id = $1"),
-            _ => format!("DELETE FROM {table} WHERE id = ?"),
-        };
-        let stmt = Statement::from_sql_and_values(backend, &sql, [id.into()]);
+        let raw_sql = format!("DELETE FROM {table} WHERE id = ?");
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
+        let stmt = Statement::from_sql_and_values(backend, sql.as_ref(), [id.into()]);
         self.db.execute(stmt).await.map_err(|e| {
             SyathirError::Database(format!("Failed to ack database job '{id}': {e}"))
         })?;
@@ -677,13 +657,9 @@ impl DatabaseQueue {
         let backend = self.db.get_database_backend();
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
 
-        let query_sql = match backend {
-            syathir_orm::DatabaseBackend::Postgres => {
-                format!("SELECT attempts, max_attempts FROM {table} WHERE id = $1")
-            }
-            _ => format!("SELECT attempts, max_attempts FROM {table} WHERE id = ?"),
-        };
-        let query_stmt = Statement::from_sql_and_values(backend, &query_sql, [id.into()]);
+        let raw_query = format!("SELECT attempts, max_attempts FROM {table} WHERE id = ?");
+        let query_sql = syathir_orm::rewrite_placeholders(backend, &raw_query);
+        let query_stmt = Statement::from_sql_and_values(backend, query_sql.as_ref(), [id.into()]);
         if let Ok(Some(row)) = self.db.query_one(query_stmt).await {
             let attempts: i64 = row.try_get("", "attempts").unwrap_or(0);
             let max_attempts: i64 = row.try_get("", "max_attempts").unwrap_or(1);
@@ -697,17 +673,15 @@ impl DatabaseQueue {
                             dlq_error = %e,
                             "failed to move exhausted job to dead-letter table; releasing reservation without dropping job"
                         );
-                        let unreserve_sql = match backend {
-                            syathir_orm::DatabaseBackend::Postgres => {
-                                format!("UPDATE {table} SET reserved_at = NULL WHERE id = $1")
-                            }
-                            _ => format!("UPDATE {table} SET reserved_at = NULL WHERE id = ?"),
-                        };
+                        let raw_unreserve =
+                            format!("UPDATE {table} SET reserved_at = NULL WHERE id = ?");
+                        let unreserve_sql =
+                            syathir_orm::rewrite_placeholders(backend, &raw_unreserve);
                         if let Err(unreserve_err) = self
                             .db
                             .execute(Statement::from_sql_and_values(
                                 backend,
-                                &unreserve_sql,
+                                unreserve_sql.as_ref(),
                                 [id.into()],
                             ))
                             .await
@@ -722,15 +696,12 @@ impl DatabaseQueue {
 
         let delay = delay_ms.unwrap_or(1000) as i64;
         let next_available = (current_timestamp_ms() as i64) + delay;
-        let release_sql = match backend {
-            syathir_orm::DatabaseBackend::Postgres => {
-                format!("UPDATE {table} SET reserved_at = NULL, available_at = $1 WHERE id = $2")
-            }
-            _ => format!("UPDATE {table} SET reserved_at = NULL, available_at = ? WHERE id = ?"),
-        };
+        let raw_release =
+            format!("UPDATE {table} SET reserved_at = NULL, available_at = ? WHERE id = ?");
+        let release_sql = syathir_orm::rewrite_placeholders(backend, &raw_release);
         let stmt = Statement::from_sql_and_values(
             backend,
-            &release_sql,
+            release_sql.as_ref(),
             [next_available.into(), id.into()],
         );
         self.db.execute(stmt).await.map_err(|e| {
@@ -744,7 +715,6 @@ impl DatabaseQueue {
         let backend = self.db.get_database_backend();
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let failed_table = self.resolved_failed_table()?;
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let insert_sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(
@@ -793,11 +763,8 @@ impl DatabaseQueue {
                     retry_policy_json = VALUES(retry_policy_json)"
             ),
         };
-        let delete_sql = if pg {
-            format!("DELETE FROM {table} WHERE id = $1")
-        } else {
-            format!("DELETE FROM {table} WHERE id = ?")
-        };
+        let raw_delete = format!("DELETE FROM {table} WHERE id = ?");
+        let delete_sql = syathir_orm::rewrite_placeholders(backend, &raw_delete);
 
         let map_err = |e: syathir_orm::DbErr| {
             SyathirError::Database(format!("Failed to dead-letter job '{id}': {e}"))
@@ -816,7 +783,7 @@ impl DatabaseQueue {
         .map_err(map_err)?;
         txn.execute(Statement::from_sql_and_values(
             backend,
-            &delete_sql,
+            delete_sql.as_ref(),
             [id.into()],
         ))
         .await
@@ -834,22 +801,16 @@ impl DatabaseQueue {
         use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
         let failed_table = self.resolved_failed_table()?;
-        let sql = if backend == syathir_orm::DatabaseBackend::Postgres {
-            format!(
-                "SELECT id, queue, name, payload, attempts, max_attempts, error, failed_at, traceparent, baggage, retry_policy_json FROM {failed_table}
-                 WHERE queue = $1 ORDER BY failed_at DESC, id DESC LIMIT $2"
-            )
-        } else {
-            format!(
-                "SELECT id, queue, name, payload, attempts, max_attempts, error, failed_at, traceparent, baggage, retry_policy_json FROM {failed_table}
-                 WHERE queue = ? ORDER BY failed_at DESC, id DESC LIMIT ?"
-            )
-        };
+        let raw_sql = format!(
+            "SELECT id, queue, name, payload, attempts, max_attempts, error, failed_at, traceparent, baggage, retry_policy_json FROM {failed_table}
+             WHERE queue = ? ORDER BY failed_at DESC, id DESC LIMIT ?"
+        );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
         let rows = self
             .db
             .query_all(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [self.queue_name.clone().into(), (limit as i64).into()],
             ))
             .await
@@ -901,24 +862,14 @@ impl DatabaseQueue {
         let backend = self.db.get_database_backend();
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let failed_table = self.resolved_failed_table()?;
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
-        let insert_sql = if pg {
-            format!(
-                "INSERT INTO {table} (id, queue, name, payload, attempts, max_attempts, available_at, traceparent, baggage, retry_policy_json)
-                 SELECT id, queue, name, payload, 0, max_attempts, $1, traceparent, baggage, retry_policy_json FROM {failed_table} WHERE id = $2"
-            )
-        } else {
-            format!(
-                "INSERT INTO {table} (id, queue, name, payload, attempts, max_attempts, available_at, traceparent, baggage, retry_policy_json)
-                 SELECT id, queue, name, payload, 0, max_attempts, ?, traceparent, baggage, retry_policy_json FROM {failed_table} WHERE id = ?"
-            )
-        };
-        let delete_sql = if pg {
-            format!("DELETE FROM {failed_table} WHERE id = $1")
-        } else {
-            format!("DELETE FROM {failed_table} WHERE id = ?")
-        };
+        let raw_insert = format!(
+            "INSERT INTO {table} (id, queue, name, payload, attempts, max_attempts, available_at, traceparent, baggage, retry_policy_json)
+             SELECT id, queue, name, payload, 0, max_attempts, ?, traceparent, baggage, retry_policy_json FROM {failed_table} WHERE id = ?"
+        );
+        let insert_sql = syathir_orm::rewrite_placeholders(backend, &raw_insert);
+        let raw_delete = format!("DELETE FROM {failed_table} WHERE id = ?");
+        let delete_sql = syathir_orm::rewrite_placeholders(backend, &raw_delete);
 
         let map_err = |e: syathir_orm::DbErr| {
             SyathirError::Database(format!("Failed to retry failed job '{id}': {e}"))
@@ -927,7 +878,7 @@ impl DatabaseQueue {
         let inserted = txn
             .execute(Statement::from_sql_and_values(
                 backend,
-                &insert_sql,
+                insert_sql.as_ref(),
                 [(current_timestamp_ms() as i64).into(), id.into()],
             ))
             .await
@@ -939,7 +890,7 @@ impl DatabaseQueue {
         }
         txn.execute(Statement::from_sql_and_values(
             backend,
-            &delete_sql,
+            delete_sql.as_ref(),
             [id.into()],
         ))
         .await
@@ -956,19 +907,13 @@ impl DatabaseQueue {
         use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
         let failed_table = self.resolved_failed_table()?;
-        let sql = match backend {
-            syathir_orm::DatabaseBackend::Postgres => {
-                format!("DELETE FROM {failed_table} WHERE queue = $1")
-            }
-            _ => {
-                format!("DELETE FROM {failed_table} WHERE queue = ?")
-            }
-        };
+        let raw_sql = format!("DELETE FROM {failed_table} WHERE queue = ?");
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
         let res = self
             .db
             .execute(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [self.queue_name.clone().into()],
             ))
             .await
@@ -982,19 +927,13 @@ impl DatabaseQueue {
         use syathir_orm::Statement;
         let failed_table = self.resolved_failed_table()?;
         let backend = self.db.get_database_backend();
-        let sql = match backend {
-            syathir_orm::DatabaseBackend::Postgres => {
-                format!("DELETE FROM {failed_table} WHERE queue = $1 AND failed_at <= $2")
-            }
-            _ => {
-                format!("DELETE FROM {failed_table} WHERE queue = ? AND failed_at <= ?")
-            }
-        };
+        let raw_sql = format!("DELETE FROM {failed_table} WHERE queue = ? AND failed_at <= ?");
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
         let res = self
             .db
             .execute(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [
                     self.queue_name.clone().into(),
                     (older_than_ms as i64).into(),
@@ -1011,15 +950,10 @@ impl DatabaseQueue {
         use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
-        let sql = match backend {
-            syathir_orm::DatabaseBackend::Postgres => {
-                format!("SELECT COUNT(*) AS total FROM {table} WHERE queue = $1")
-            }
-            _ => {
-                format!("SELECT COUNT(*) AS total FROM {table} WHERE queue = ?")
-            }
-        };
-        let stmt = Statement::from_sql_and_values(backend, &sql, [self.queue_name.clone().into()]);
+        let raw_sql = format!("SELECT COUNT(*) AS total FROM {table} WHERE queue = ?");
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
+        let stmt =
+            Statement::from_sql_and_values(backend, sql.as_ref(), [self.queue_name.clone().into()]);
         let row = self.db.query_one(stmt).await.map_err(|e| {
             SyathirError::Database(format!("Failed to count database queue jobs: {e}"))
         })?;

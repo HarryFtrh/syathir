@@ -283,6 +283,20 @@ impl<'a> QueryBuilder<'a> {
         Ok(())
     }
 
+    /// Wrap any existing `WHERE` predicates in a single parenthesized group so that
+    /// subsequent `AND` predicates (such as optimistic-lock version checks or keyset
+    /// cursor bounds) cannot be bypassed by earlier top-level `OR` clauses.
+    pub(crate) fn group_existing_wheres(mut self) -> Self {
+        if !self.wheres.is_empty() {
+            let existing = std::mem::take(&mut self.wheres);
+            self.wheres.push(WhereClause::Group {
+                or: false,
+                clauses: existing,
+            });
+        }
+        self
+    }
+
     pub(crate) fn with_scope_error(mut self, message: impl Into<String>) -> Self {
         self.scope_error = Some(message.into());
         self

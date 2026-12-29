@@ -32,11 +32,6 @@ impl std::fmt::Debug for RedisQueue {
 }
 
 #[cfg(feature = "redis-queue")]
-fn is_connection_error(err: &redis::RedisError) -> bool {
-    err.is_io_error() || err.is_connection_dropped()
-}
-
-#[cfg(feature = "redis-queue")]
 fn partition_batch_payloads(entries: Vec<(u64, String, u64)>) -> (Vec<String>, Vec<(String, f64)>) {
     let mut ready = Vec::new();
     let mut delayed = Vec::new();
@@ -76,23 +71,21 @@ impl RedisQueue {
         F: Fn(redis::aio::MultiplexedConnection) -> Fut,
         Fut: std::future::Future<Output = redis::RedisResult<T>>,
     {
-        let (conn, epoch) = self
-            .conn
-            .get_with_epoch()
+        self.conn
+            .exec_with_retry(op)
             .await
-            .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))?;
-        match op(conn).await {
-            Ok(val) => Ok(val),
-            Err(e) if is_connection_error(&e) => {
-                // Epoch-guarded: a stale error cannot evict a freshly reconnected handle.
-                self.conn.invalidate_if_epoch(epoch).await;
-                let fresh = self.get_conn().await?;
-                op(fresh)
-                    .await
-                    .map_err(|err| SyathirError::Internal(format!("{context}: {err}")))
-            }
-            Err(e) => Err(SyathirError::Internal(format!("{context}: {e}"))),
-        }
+            .map_err(|e| SyathirError::Internal(format!("{context}: {e}")))
+    }
+
+    async fn exec_no_retry<T, F, Fut>(&self, context: &str, op: F) -> Result<T>
+    where
+        F: Fn(redis::aio::MultiplexedConnection) -> Fut,
+        Fut: std::future::Future<Output = redis::RedisResult<T>>,
+    {
+        self.conn
+            .exec_no_retry(op)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("{context}: {e}")))
     }
 
     pub fn try_from_env() -> Result<Self> {
@@ -246,7 +239,7 @@ impl RedisQueue {
         } else {
             let key = self.redis_key();
             let json_c = json.clone();
-            self.exec_with_retry("Redis RPUSH error", |mut conn| {
+            self.exec_no_retry("Redis RPUSH error", |mut conn| {
                 let key = key.clone();
                 let json = json_c.clone();
                 async move { conn.rpush::<_, _, ()>(&key, &json).await }
@@ -270,7 +263,7 @@ impl RedisQueue {
         let unique_map_key = self.unique_map_key();
 
         let val: Option<String> = self
-            .exec_with_retry("Redis LPOP/Lua error", |mut conn| {
+            .exec_no_retry("Redis LPOP/Lua error", |mut conn| {
                 let queue_key = queue_key.clone();
                 let delayed_key = delayed_key.clone();
                 let inflight_key = inflight_key.clone();
@@ -1014,7 +1007,7 @@ impl Queue for RedisQueue {
         if !ready_payloads.is_empty() {
             let queue_key = self.redis_key();
             if let Err(e) = self
-                .exec_with_retry("Redis RPUSH batch error", |mut conn| {
+                .exec_no_retry("Redis RPUSH batch error", |mut conn| {
                     let queue_key = queue_key.clone();
                     let payloads = ready_payloads.clone();
                     async move { conn.rpush::<_, _, ()>(&queue_key, payloads).await }

@@ -13,7 +13,7 @@
     feature = "orm",
     feature = "postgres",
     feature = "auth",
-    feature = "database-auth",
+    feature = "auth",
     feature = "http-client"
 ))]
 #[tokio::test]
@@ -530,7 +530,7 @@ async fn suite_b_websocket_16_clients_broadcast_and_slow_consumer_backpressure()
     }
 }
 
-#[cfg(all(feature = "storage", feature = "s3", feature = "http-client"))]
+#[cfg(all(feature = "s3", feature = "http-client"))]
 #[tokio::test]
 async fn suite_b_large_16mb_stream_upload_to_s3_and_413_payload_limit() {
     let Ok(endpoint) = std::env::var("TEST_S3_ENDPOINT") else {
@@ -702,7 +702,7 @@ async fn suite_b_http_compression_etag_304_and_keep_alive() {
     feature = "orm",
     feature = "postgres",
     feature = "auth",
-    feature = "database-auth",
+    feature = "auth",
     feature = "http-client"
 ))]
 #[tokio::test]

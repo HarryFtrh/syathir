@@ -60,18 +60,15 @@ fn warn_if_missing_feature(root: &Path, feature: &str, kind: &str) {
     {
         return;
     }
-    let has_preset_with_feature = matches!(feature, "queue" | "event" | "seeder")
-        && (dep_line.contains("\"api-slim\"")
-            || dep_line.contains("\"api-full\"")
-            || dep_line.contains("\"fullstack\"")
-            || dep_line.contains("\"full\""))
-        || (matches!(feature, "mail" | "notify")
-            && (dep_line.contains("\"api-full\"")
-                || dep_line.contains("\"fullstack\"")
-                || dep_line.contains("\"full\"")));
-    if !has_preset_with_feature && !dep_line.contains(&format!("\"{feature}\"")) {
+    let required = match feature {
+        "queue" | "event" | "mail" | "notify" => "services",
+        "seeder" => "orm",
+        other => other,
+    };
+    let has_feature = dep_line.contains(&format!("\"{required}\"")) || dep_line.contains("\"full\"");
+    if !has_feature {
         eprintln!(
-            "\x1b[33m! Warning: Cargo.toml uses `default-features = false` without `{feature}`. Enable `\"{feature}\"` in `syathir` features to compile `{kind}`.\x1b[0m"
+            "\x1b[33m! Warning: Cargo.toml uses `default-features = false` without `{required}`. Enable `\"{required}\"` in `syathir` features to compile `{kind}`.\x1b[0m"
         );
     }
 }

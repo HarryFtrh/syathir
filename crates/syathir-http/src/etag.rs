@@ -100,6 +100,15 @@ pub async fn etag_middleware(req: Request, next: Next) -> Response {
         return response;
     }
 
+    if response
+        .headers()
+        .get("x-accel-buffering")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("no"))
+    {
+        return response;
+    }
+
     if let Some(ct) = response
         .headers()
         .get(CONTENT_TYPE)
@@ -108,6 +117,9 @@ pub async fn etag_middleware(req: Request, next: Next) -> Response {
         let ct_lower = ct.to_ascii_lowercase();
         if ct_lower.starts_with("text/event-stream")
             || ct_lower.starts_with("application/octet-stream")
+            || ct_lower.starts_with("text/csv")
+            || ct_lower.starts_with("application/x-ndjson")
+            || ct_lower.starts_with("application/jsonlines")
         {
             return response;
         }
@@ -371,5 +383,50 @@ mod tests {
         assert!(headers.get("content-encoding").is_none());
         let body = axum::body::to_bytes(res2.into_body(), 1024).await.unwrap();
         assert!(body.is_empty());
+    }
+
+    #[tokio::test]
+    async fn etag_middleware_skips_streaming_content_types_and_no_buffering_header() {
+        use axum::middleware::from_fn;
+        use axum::routing::get;
+        use axum::Router;
+        use tower::ServiceExt;
+
+        let app = Router::new()
+            .route(
+                "/csv",
+                get(|| async { ([(CONTENT_TYPE, "text/csv; charset=utf-8")], "a,b\n1,2\n") }),
+            )
+            .route(
+                "/ndjson",
+                get(|| async { ([(CONTENT_TYPE, "application/x-ndjson")], "{\"a\":1}\n") }),
+            )
+            .route(
+                "/jsonlines",
+                get(|| async { ([(CONTENT_TYPE, "application/jsonlines")], "{\"a\":1}\n") }),
+            )
+            .route(
+                "/unbuffered",
+                get(|| async { ([("x-accel-buffering", "no")], "streaming payload") }),
+            )
+            .layer(from_fn(etag_middleware));
+
+        for path in ["/csv", "/ndjson", "/jsonlines", "/unbuffered"] {
+            let res = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "path={path}");
+            assert!(
+                res.headers().get(ETAG).is_none(),
+                "ETag must be skipped for {path}"
+            );
+        }
     }
 }

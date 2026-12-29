@@ -316,22 +316,19 @@ impl ThrottleStore for DatabaseThrottleStore {
                             }
                         };
 
-                    let p1 = syathir_orm::sql_placeholder(backend, 1);
-                    let p2 = syathir_orm::sql_placeholder(backend, 2);
-                    let p3 = syathir_orm::sql_placeholder(backend, 3);
-                    let p4 = syathir_orm::sql_placeholder(backend, 4);
-                    let upsert = match backend {
+                    let raw_upsert = match backend {
                         syathir_orm::Backend::MySql => format!(
                             "INSERT INTO {table} (throttle_key, attempts, window_started_at_ms, locked_until_ms) \
-                             VALUES ({p1}, {p2}, {p3}, {p4}) \
+                             VALUES (?, ?, ?, ?) \
                              ON DUPLICATE KEY UPDATE attempts = VALUES(attempts), window_started_at_ms = VALUES(window_started_at_ms), locked_until_ms = VALUES(locked_until_ms)"
                         ),
                         _ => format!(
                             "INSERT INTO {table} (throttle_key, attempts, window_started_at_ms, locked_until_ms) \
-                             VALUES ({p1}, {p2}, {p3}, {p4}) \
+                             VALUES (?, ?, ?, ?) \
                              ON CONFLICT (throttle_key) DO UPDATE SET attempts = EXCLUDED.attempts, window_started_at_ms = EXCLUDED.window_started_at_ms, locked_until_ms = EXCLUDED.locked_until_ms"
                         ),
                     };
+                    let upsert = syathir_orm::rewrite_placeholders(backend, &raw_upsert);
                     tx.exec(
                         &upsert,
                         syathir_orm::params![
@@ -415,22 +412,18 @@ impl RedisThrottleStore {
 impl ThrottleStore for RedisThrottleStore {
     async fn check(&self, key: &str, config: &ThrottleConfig) -> std::result::Result<(), u64> {
         self.fallback.check(key, config).await?;
-        let mut conn = match self.conn.get().await {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::error!(error = %e, "RedisThrottleStore::check connection error; falling back to local memory throttler");
-                return self.fallback.check(key, config).await;
-            }
-        };
-        let pttl: i64 = match redis::cmd("PTTL")
-            .arg(self.lock_key(key))
-            .query_async(&mut conn)
+        let lk = self.lock_key(key);
+        let pttl: i64 = match self
+            .conn
+            .exec_with_retry(|mut conn| {
+                let lk = lk.clone();
+                async move { redis::cmd("PTTL").arg(&lk).query_async(&mut conn).await }
+            })
             .await
         {
             Ok(v) => v,
             Err(e) => {
-                self.conn.invalidate().await;
-                tracing::error!(error = %e, "RedisThrottleStore::check PTTL error; falling back to local memory throttler");
+                tracing::error!(error = %e, "RedisThrottleStore::check error; falling back to local memory throttler");
                 return self.fallback.check(key, config).await;
             }
         };
@@ -441,19 +434,7 @@ impl ThrottleStore for RedisThrottleStore {
     }
 
     async fn record_failure(&self, key: &str, config: &ThrottleConfig) -> bool {
-        let mut conn = match self.conn.get().await {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::error!(error = %e, "RedisThrottleStore::record_failure connection error; falling back to local memory throttler");
-                return self.fallback.record_failure(key, config).await;
-            }
-        };
-        let ck = self.count_key(key);
-        let lk = self.lock_key(key);
-        let win_ms = config.window.as_millis().max(1) as i64;
-        let lock_ms = config.lockout.as_millis().max(1) as i64;
-        let script = redis::Script::new(
-            r#"
+        const THROTTLE_LUA: &str = r#"
             if redis.call("EXISTS", KEYS[2]) == 1 then
                 return 1
             end
@@ -467,21 +448,33 @@ impl ThrottleStore for RedisThrottleStore {
                 return 1
             end
             return 0
-            "#,
-        );
-        let res: i64 = match script
-            .key(&ck)
-            .key(&lk)
-            .arg(config.max_attempts as i64)
-            .arg(win_ms)
-            .arg(lock_ms)
-            .invoke_async(&mut conn)
+            "#;
+        let ck = self.count_key(key);
+        let lk = self.lock_key(key);
+        let win_ms = config.window.as_millis().max(1) as i64;
+        let lock_ms = config.lockout.as_millis().max(1) as i64;
+        let max_attempts = config.max_attempts as i64;
+        let res: i64 = match self
+            .conn
+            .exec_no_retry(|mut conn| {
+                let ck = ck.clone();
+                let lk = lk.clone();
+                async move {
+                    redis::Script::new(THROTTLE_LUA)
+                        .key(&ck)
+                        .key(&lk)
+                        .arg(max_attempts)
+                        .arg(win_ms)
+                        .arg(lock_ms)
+                        .invoke_async(&mut conn)
+                        .await
+                }
+            })
             .await
         {
             Ok(v) => v,
             Err(e) => {
-                self.conn.invalidate().await;
-                tracing::error!(error = %e, "RedisThrottleStore::record_failure Lua script error; falling back to local memory throttler");
+                tracing::error!(error = %e, "RedisThrottleStore::record_failure error; falling back to local memory throttler");
                 return self.fallback.record_failure(key, config).await;
             }
         };
@@ -490,21 +483,24 @@ impl ThrottleStore for RedisThrottleStore {
 
     async fn clear(&self, key: &str) {
         self.fallback.clear(key).await;
-        match self.conn.get().await {
-            Ok(mut conn) => {
-                if let Err(e) = redis::cmd("DEL")
-                    .arg(self.count_key(key))
-                    .arg(self.lock_key(key))
-                    .query_async::<()>(&mut conn)
-                    .await
-                {
-                    self.conn.invalidate().await;
-                    tracing::error!(error = %e, "RedisThrottleStore::clear DEL error");
+        let ck = self.count_key(key);
+        let lk = self.lock_key(key);
+        if let Err(e) = self
+            .conn
+            .exec_with_retry(|mut conn| {
+                let ck = ck.clone();
+                let lk = lk.clone();
+                async move {
+                    redis::cmd("DEL")
+                        .arg(&ck)
+                        .arg(&lk)
+                        .query_async::<()>(&mut conn)
+                        .await
                 }
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "RedisThrottleStore::clear connection error");
-            }
+            })
+            .await
+        {
+            tracing::error!(error = %e, "RedisThrottleStore::clear error");
         }
     }
 }

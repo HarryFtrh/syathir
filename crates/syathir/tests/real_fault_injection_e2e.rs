@@ -10,9 +10,10 @@
 #[cfg(all(
     feature = "orm",
     feature = "postgres",
-    feature = "event",
+    feature = "services",
     feature = "redis",
-    feature = "redis-queue"
+    feature = "redis",
+    feature = "services"
 ))]
 #[tokio::test]
 async fn suite_c_transactional_outbox_broker_outage_and_idempotent_recovery() {
@@ -544,7 +545,8 @@ async fn docker_post(path: &str) {
     feature = "orm",
     feature = "postgres",
     feature = "redis",
-    feature = "redis-cache",
+    feature = "redis",
+    feature = "services",
     feature = "http-client"
 ))]
 #[tokio::test]
@@ -691,7 +693,7 @@ async fn suite_c_real_container_stop_start_readiness_503_and_redis_recovery() {
     unix,
     feature = "orm",
     feature = "postgres",
-    feature = "database-queue"
+    feature = "services"
 ))]
 #[tokio::test]
 async fn suite_c_real_os_sigkill_worker_crash_recovery() {

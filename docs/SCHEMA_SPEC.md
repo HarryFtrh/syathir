@@ -19,7 +19,7 @@
 
 ### 1. Architectural Philosophy & Single Source of Truth
 The `.syathir` schema definition file serves as the definitive Single Source of Truth across the entire stack:
-1. **Database DDL Migrations**: Generates deterministic, reversible SQL migrations for PostgreSQL and SQLite.
+1. **Database DDL Migrations**: Generates deterministic, reversible SQL migrations for PostgreSQL, MySQL, and SQLite.
 2. **Domain Models**: Generates strongly-typed Syathir Native `#[derive(Record)]` models implementing `syathir::orm::Model`.
 3. **HTTP Input DTOs**: Generates split `Create<Model>Request` and `Update<Model>Request` structs implementing `FormRequest`.
 4. **API Resources**: Generates JSON API serialization transformers implementing `Resource`.
@@ -43,7 +43,7 @@ Source Text (.syathir)
   Semantic Validator & Type Checker (validate.rs)
          ↓
   Semantic Intermediate Representation (ir::Schema)
-         ├── SQL Codegen (PostgreSQL & SQLite Dialects)
+         ├── SQL Codegen (PostgreSQL, MySQL & SQLite Dialects: `PostgresDialect`, `MySqlDialect`, `SqliteDialect`)
          ├── Rust Codegen (Syathir Record Models, FormRequests, Resources)
          ├── Inertia Pages (Svelte 5, Vue 3 SFCs, or React TSX)
          └── OpenAPI v3.1 Specification JSON
@@ -57,16 +57,21 @@ Source Text (.syathir)
 
 #### Primitive Type Mappings
 
-| DSL Type | Syntax | SQLite Mapping | PostgreSQL Mapping | Rust Type |
-|---|---|---|---|---|
-| `id` | `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | `BIGSERIAL PRIMARY KEY` | `i64` |
-| `string` | `string` / `string(N)` | `VARCHAR(255)` / `VARCHAR(N)` | `VARCHAR(255)` / `VARCHAR(N)` | `String` |
-| `text` | `text` | `TEXT` | `TEXT` | `String` |
-| `int` | `int` | `INTEGER` | `BIGINT` | `i64` |
-| `decimal` | `decimal(P, S)` | `DECIMAL(P, S)` | `NUMERIC(P, S)` | `f64` |
-| `bool` | `bool` | `INTEGER` (0/1) | `BOOLEAN` | `bool` |
-| `datetime` | `datetime` | `TEXT` (ISO-8601) | `TIMESTAMPTZ` | `String` |
-| Custom Enum | `[EnumName]` | `VARCHAR(50) CHECK (...)` | `VARCHAR(50) CHECK (...)` | Rust `enum` |
+| DSL Type | Syntax | SQLite Mapping | PostgreSQL Mapping | MySQL Mapping | Rust Type |
+|---|---|---|---|---|---|
+| `id` | `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | `BIGSERIAL PRIMARY KEY` | `BIGINT AUTO_INCREMENT PRIMARY KEY` | `i64` |
+| `string` | `string` / `string(N)` | `VARCHAR(255)` / `VARCHAR(N)` | `VARCHAR(255)` / `VARCHAR(N)` | `VARCHAR(255)` / `VARCHAR(N)` | `String` |
+| `text` | `text` | `TEXT` | `TEXT` | `TEXT` | `String` |
+| `int` | `int` | `INTEGER` | `BIGINT` | `INT` | `i64` |
+| `bigint` | `bigint` | `INTEGER` | `BIGINT` | `BIGINT` | `i64` |
+| `decimal` | `decimal(P, S)` | `DECIMAL(P, S)` | `NUMERIC(P, S)` | `DECIMAL(P, S)` | `f64` |
+| `double` | `double` | `REAL` | `DOUBLE PRECISION` | `DOUBLE` | `f64` |
+| `bool` | `bool` | `INTEGER` (0/1) | `BOOLEAN` | `BOOLEAN` | `bool` |
+| `datetime` | `datetime` | `TEXT` (ISO-8601) | `TIMESTAMPTZ` | `DATETIME(6)` | `chrono::DateTime<chrono::Utc>` |
+| `uuid` | `uuid` | `TEXT` | `UUID` | `CHAR(36)` | `syathir::orm::Uuid` |
+| `json` | `json` | `TEXT` | `JSONB` | `JSON` | `serde_json::Value` |
+| `bytes` | `bytes` | `BLOB` | `BYTEA` | `LONGBLOB` | `Vec<u8>` |
+| Custom Enum | `[EnumName]` | `VARCHAR(50) CHECK (...)` | `VARCHAR(50) CHECK (...)` | `VARCHAR(50) CHECK (...)` | Rust `enum` |
 
 Appending `?` marks the field as nullable in DDL and wraps the type in `Option<T>` in Rust.
 
@@ -74,14 +79,15 @@ Appending `?` marks the field as nullable in DDL and wraps the type in `Option<T
 - **`id` Shorthand**: Specifying `id` alone expands to `id id @primary @autoincrement`.
 - **`@timestamps`**: Expands to `created_at datetime @default(now)` and `updated_at datetime @default(now)`.
 - **`@soft_deletes`**: Expands to `deleted_at datetime?`.
-- **`@tenant`**: Designates multi-tenant isolation. Injects `tenant_id id @index` and `location_id id @index`, generating PostgreSQL Fail-Closed RLS policies:
+- **`@tenant`**: Designates multi-tenant isolation. Automatically injects `tenant_id id @index` (and includes `location_id` in the RLS predicate only if a `location_id` / `@scope("location")` field is explicitly declared on the model), generating PostgreSQL Fail-Closed RLS policies:
   ```sql
   ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;
   ALTER TABLE {table} FORCE ROW LEVEL SECURITY;
   CREATE POLICY {table}_tenant_isolation_policy ON {table}
       FOR ALL USING (
           tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint
-          AND location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint
+          -- When `location_id` is also declared on the model:
+          -- AND location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint
       );
   ```
 - **Validation Constraints**: `@min(val)`, `@max(val)`, `@email`.
@@ -137,7 +143,7 @@ syathir generate
 
 ### 1. Filosofi Arsitektur & Single Source of Truth
 File definisi skema `.syathir` berfungsi sebagai Sumber Kebenaran Tunggal (*Single Source of Truth*) di seluruh lapisan:
-1. **Migrasi Database DDL**: Menghasilkan migrasi SQL deterministik dan dapat di-rollback untuk PostgreSQL dan SQLite.
+1. **Migrasi Database DDL**: Menghasilkan migrasi SQL deterministik dan dapat di-rollback untuk PostgreSQL, MySQL, dan SQLite.
 2. **Model Domain**: Menghasilkan model Syathir Native `#[derive(Record)]` bertipe aman yang mengimplementasikan `syathir::orm::Model`.
 3. **DTO Input HTTP**: Menghasilkan struct terpisah `Create<Model>Request` dan `Update<Model>Request` yang mengimplementasikan `FormRequest`.
 4. **API Resource**: Menghasilkan transformer serialisasi respons JSON yang mengimplementasikan `Resource`.
@@ -161,7 +167,7 @@ Teks Sumber (.syathir)
   Validator Semantik & Pengecekan Tipe (validate.rs)
          ↓
   Representasi Menengah Semantik / IR (ir::Schema)
-         ├── Codegen SQL (Dialek PostgreSQL & SQLite)
+         ├── Codegen SQL (Dialek PostgreSQL, MySQL & SQLite: `PostgresDialect`, `MySqlDialect`, `SqliteDialect`)
          ├── Codegen Rust (Model Syathir Record, FormRequest, Resource DTO)
          ├── Halaman Inertia (Svelte 5, Vue 3 SFC, atau React TSX)
          └── Spesifikasi OpenAPI v3.1 JSON
@@ -175,16 +181,21 @@ Teks Sumber (.syathir)
 
 #### Pemetaan Tipe Primitif
 
-| Tipe DSL | Sintaks | Pemetaan SQLite | Pemetaan PostgreSQL | Tipe Data Rust |
-|---|---|---|---|---|
-| `id` | `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | `BIGSERIAL PRIMARY KEY` | `i64` |
-| `string` | `string` / `string(N)` | `VARCHAR(255)` / `VARCHAR(N)` | `VARCHAR(255)` / `VARCHAR(N)` | `String` |
-| `text` | `text` | `TEXT` | `TEXT` | `String` |
-| `int` | `int` | `INTEGER` | `BIGINT` | `i64` |
-| `decimal` | `decimal(P, S)` | `DECIMAL(P, S)` | `NUMERIC(P, S)` | `f64` |
-| `bool` | `bool` | `INTEGER` (0/1) | `BOOLEAN` | `bool` |
-| `datetime` | `datetime` | `TEXT` (ISO-8601) | `TIMESTAMPTZ` | `String` |
-| Enum Kustom | `[EnumName]` | `VARCHAR(50) CHECK (...)` | `VARCHAR(50) CHECK (...)` | Rust `enum` |
+| Tipe DSL | Sintaks | Pemetaan SQLite | Pemetaan PostgreSQL | Pemetaan MySQL | Tipe Data Rust |
+|---|---|---|---|---|---|
+| `id` | `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | `BIGSERIAL PRIMARY KEY` | `BIGINT AUTO_INCREMENT PRIMARY KEY` | `i64` |
+| `string` | `string` / `string(N)` | `VARCHAR(255)` / `VARCHAR(N)` | `VARCHAR(255)` / `VARCHAR(N)` | `VARCHAR(255)` / `VARCHAR(N)` | `String` |
+| `text` | `text` | `TEXT` | `TEXT` | `TEXT` | `String` |
+| `int` | `int` | `INTEGER` | `BIGINT` | `INT` | `i64` |
+| `bigint` | `bigint` | `INTEGER` | `BIGINT` | `BIGINT` | `i64` |
+| `decimal` | `decimal(P, S)` | `DECIMAL(P, S)` | `NUMERIC(P, S)` | `DECIMAL(P, S)` | `f64` |
+| `double` | `double` | `REAL` | `DOUBLE PRECISION` | `DOUBLE` | `f64` |
+| `bool` | `bool` | `INTEGER` (0/1) | `BOOLEAN` | `BOOLEAN` | `bool` |
+| `datetime` | `datetime` | `TEXT` (ISO-8601) | `TIMESTAMPTZ` | `DATETIME(6)` | `chrono::DateTime<chrono::Utc>` |
+| `uuid` | `uuid` | `TEXT` | `UUID` | `CHAR(36)` | `syathir::orm::Uuid` |
+| `json` | `json` | `TEXT` | `JSONB` | `JSON` | `serde_json::Value` |
+| `bytes` | `bytes` | `BLOB` | `BYTEA` | `LONGBLOB` | `Vec<u8>` |
+| Enum Kustom | `[EnumName]` | `VARCHAR(50) CHECK (...)` | `VARCHAR(50) CHECK (...)` | `VARCHAR(50) CHECK (...)` | Rust `enum` |
 
 Menambahkan tanda `?` menandai kolom sebagai nullable di DDL database dan membungkus tipe dalam `Option<T>` pada model Rust.
 
@@ -192,14 +203,15 @@ Menambahkan tanda `?` menandai kolom sebagai nullable di DDL database dan membun
 - **Shorthand `id`**: Menulis `id` saja dalam baris secara otomatis diekspansi menjadi `id id @primary @autoincrement`.
 - **`@timestamps`**: Diekspansi menjadi `created_at datetime @default(now)` dan `updated_at datetime @default(now)`.
 - **`@soft_deletes`**: Diekspansi menjadi `deleted_at datetime?`.
-- **`@tenant`**: Menandai model sebagai tabel multi-tenant terisolasi. Menyuntikkan field `tenant_id id @index` dan `location_id id @index`, serta menghasilkan policy Fail-Closed RLS pada PostgreSQL:
+- **`@tenant`**: Menandai model sebagai tabel multi-tenant terisolasi. Secara otomatis menyuntikkan field `tenant_id id @index` (dan menyertakan `location_id` pada predikat RLS hanya jika field `location_id` / `@scope("location")` dideklarasikan pada model), serta menghasilkan policy Fail-Closed RLS pada PostgreSQL:
   ```sql
   ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;
   ALTER TABLE {table} FORCE ROW LEVEL SECURITY;
   CREATE POLICY {table}_tenant_isolation_policy ON {table}
       FOR ALL USING (
           tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint
-          AND location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint
+          -- Jika `location_id` juga dideklarasikan pada model:
+          -- AND location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint
       );
   ```
 - **Konstrain Validasi**: `@min(val)`, `@max(val)`, `@email`.

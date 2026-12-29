@@ -59,7 +59,12 @@ pub fn generate_diff_migration_sql(
             }
         }
 
-        for (pivot_name, pivot_ddl) in build_m2m_pivot_ddls(model, &diff.created_models, dialect) {
+        let pivot_models = if diff.all_models.is_empty() {
+            &diff.created_models
+        } else {
+            &diff.all_models
+        };
+        for (pivot_name, pivot_ddl) in build_m2m_pivot_ddls(model, pivot_models, dialect) {
             up_lines.push(pivot_ddl);
             down_lines.insert(0, format!("DROP TABLE IF EXISTS {pivot_name};"));
         }

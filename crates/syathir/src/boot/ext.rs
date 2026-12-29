@@ -1,4 +1,4 @@
-#[cfg(any(feature = "inertia", feature = "queue", feature = "telemetry"))]
+#[cfg(any(feature = "inertia", feature = "services", feature = "telemetry"))]
 use std::sync::Arc;
 
 use super::*;
@@ -277,57 +277,57 @@ macro_rules! impl_simple_service_ext {
 }
 
 impl_simple_service_ext!(
-    "view",
+    "inertia",
     AppViewExt,
     with_view_engine,
     ViewEngine,
     "Register custom [`ViewEngine`] for template rendering."
 );
 impl_simple_service_ext!(
-    "mail",
+    "services",
     AppMailExt,
     with_mail,
     Mail,
     "Wire mail service: registers [`Mail`] in container & extensions."
 );
 impl_simple_service_ext!(
-    "storage",
+    "services",
     AppStorageExt,
     with_storage,
     Storage,
     "Wire storage service: registers [`Storage`] disk manager in container & extensions."
 );
 impl_simple_service_ext!(
-    "cache",
+    "services",
     AppCacheExt,
     with_cache,
     Cache,
     "Wire cache manager: registers [`Cache`] in container & extensions."
 );
 impl_simple_service_ext!(
-    "event",
+    "services",
     AppEventExt,
     with_event_bus,
     EventBus,
     "Wire event bus: registers [`EventBus`] in container & extensions."
 );
 impl_simple_service_ext!(
-    "search",
+    "services",
     AppSearchExt,
     with_search,
     Search,
     "Wire Search engine: registers [`Search`] in container & extensions."
 );
 impl_simple_service_ext!(
-    "schedule",
+    "services",
     AppScheduleExt,
     with_scheduler,
     Schedule,
     "Wire task scheduler: registers [`Schedule`] in container & extensions."
 );
-impl_simple_service_ext!("feature", AppFeatureExt, with_feature_flags, syathir_services::feature::FeatureManager, "Wire feature flags manager: registers [`syathir_services::feature::FeatureManager`] in container & extensions.");
+impl_simple_service_ext!("services", AppFeatureExt, with_feature_flags, syathir_services::feature::FeatureManager, "Wire feature flags manager: registers [`syathir_services::feature::FeatureManager`] in container & extensions.");
 
-#[cfg(feature = "queue")]
+#[cfg(feature = "services")]
 fn wire_queue_driver<Q>(app: App, queue: Q) -> App
 where
     Q: syathir_services::queue::Queue + Clone + Send + Sync + 'static,
@@ -336,14 +336,14 @@ where
     app.with_extension(queue).with_extension(dyn_queue)
 }
 
-#[cfg(feature = "queue")]
+#[cfg(feature = "services")]
 pub trait AppQueueExt {
     fn with_memory_queue(self, queue: MemoryQueue) -> Self;
 
-    #[cfg(feature = "redis-queue")]
+    #[cfg(all(feature = "services", feature = "redis"))]
     fn with_redis_queue(self, queue: RedisQueue) -> Self;
 
-    #[cfg(feature = "database-queue")]
+    #[cfg(feature = "services")]
     fn with_database_queue(self, queue: DatabaseQueue) -> Self;
 
     fn with_queue_dashboard(
@@ -354,18 +354,18 @@ pub trait AppQueueExt {
     ) -> Self;
 }
 
-#[cfg(feature = "queue")]
+#[cfg(feature = "services")]
 impl AppQueueExt for App {
     fn with_memory_queue(self, queue: MemoryQueue) -> Self {
         wire_queue_driver(self, queue)
     }
 
-    #[cfg(feature = "redis-queue")]
+    #[cfg(all(feature = "services", feature = "redis"))]
     fn with_redis_queue(self, queue: RedisQueue) -> Self {
         wire_queue_driver(self, queue)
     }
 
-    #[cfg(feature = "database-queue")]
+    #[cfg(feature = "services")]
     fn with_database_queue(self, queue: DatabaseQueue) -> Self {
         wire_queue_driver(self, queue)
     }
@@ -384,27 +384,27 @@ impl AppQueueExt for App {
     }
 }
 
-#[cfg(feature = "notify")]
+#[cfg(feature = "services")]
 pub trait AppNotifyExt {
     fn with_notifier(self, notifier: Notifier) -> Self;
 
-    #[cfg(feature = "database-notification")]
+    #[cfg(feature = "services")]
     fn with_database_notifications(self, db: &Db) -> Self;
 }
 
-#[cfg(feature = "notify")]
+#[cfg(feature = "services")]
 impl AppNotifyExt for App {
     fn with_notifier(self, notifier: Notifier) -> Self {
         self.with_extension(notifier)
     }
 
-    #[cfg(feature = "database-notification")]
+    #[cfg(feature = "services")]
     fn with_database_notifications(self, db: &Db) -> Self {
         let channel = std::sync::Arc::new(syathir_services::notify::SqlDatabaseChannel::new(
             db.conn.clone(),
         ));
         let mut notifier = Notifier::new().with_database(channel.clone());
-        #[cfg(feature = "mail")]
+        #[cfg(feature = "services")]
         if let Some(mail) = self.services().get::<syathir_services::mail::Mail>() {
             notifier = notifier.with_mail((*mail).clone());
         }
@@ -412,14 +412,14 @@ impl AppNotifyExt for App {
     }
 }
 
-#[cfg(feature = "limiter")]
+#[cfg(feature = "services")]
 pub trait AppLimiterExt {
     fn with_limiter(self, limiter: Limiter) -> Self;
 
     fn with_tiered_limiter(self, limiter: TieredLimiter) -> Self;
 }
 
-#[cfg(feature = "limiter")]
+#[cfg(feature = "services")]
 impl AppLimiterExt for App {
     fn with_limiter(self, limiter: Limiter) -> Self {
         self.with_extension(limiter.clone())
@@ -434,12 +434,10 @@ impl AppLimiterExt for App {
     }
 }
 
-#[cfg(feature = "i18n")]
 pub trait AppI18nExt {
     fn with_i18n(self, translator: Translator) -> Self;
 }
 
-#[cfg(feature = "i18n")]
 impl AppI18nExt for App {
     fn with_i18n(self, translator: Translator) -> Self {
         self.with_extension(translator)
@@ -630,6 +628,17 @@ mod auto_crud_handlers {
         ok(serde_json::to_value(item).map_err(|e| ApiError::internal(e.to_string()))?)
     }
 
+    pub(super) fn auto_crud_now_param(backend: syathir_orm::Backend) -> syathir_orm::Value {
+        let now = syathir_orm::chrono::Utc::now();
+        match backend {
+            syathir_orm::Backend::Postgres => syathir_orm::Value::DateTime(Some(now)),
+            syathir_orm::Backend::MySql => {
+                syathir_orm::Value::from(now.format("%Y-%m-%d %H:%M:%S%.6f").to_string())
+            }
+            syathir_orm::Backend::Sqlite => syathir_orm::Value::from(now.to_rfc3339()),
+        }
+    }
+
     async fn insert_scoped<M: syathir_orm::Record>(
         db: &Db,
         model: &M,
@@ -644,15 +653,15 @@ mod auto_crud_handlers {
             for (sc, sv) in required {
                 fields.push((sc, sv));
             }
-            let now = syathir_orm::chrono::Utc::now().to_rfc3339();
+            let now = auto_crud_now_param(db.backend());
             if let Some(col) = M::CREATED_AT_COL {
                 if !fields.iter().any(|(c, _)| c.eq_ignore_ascii_case(col)) {
-                    fields.push((col, now.clone().into()));
+                    fields.push((col, now.clone()));
                 }
             }
             if let Some(col) = M::UPDATED_AT_COL {
                 if !fields.iter().any(|(c, _)| c.eq_ignore_ascii_case(col)) {
-                    fields.push((col, now.into()));
+                    fields.push((col, now));
                 }
             }
             db.table(M::TABLE)
@@ -703,7 +712,7 @@ mod auto_crud_handlers {
         let required = resolve_required_scopes::<M>(scopes.as_ref().map(|e| &e.0))?;
         let pk = auto_crud_pk_value(&id);
         let raw_fields: Vec<(&'static str, syathir_orm::Value)> = dto.into();
-        let pairs: Vec<(&str, syathir_orm::Value)> = raw_fields
+        let mut pairs: Vec<(&str, syathir_orm::Value)> = raw_fields
             .into_iter()
             .filter(|(c, _)| {
                 !c.eq_ignore_ascii_case(M::PK)
@@ -717,6 +726,11 @@ mod auto_crud_handlers {
             .collect();
         if pairs.is_empty() {
             return Err(ApiError::bad_request("No updatable fields provided"));
+        }
+        if let Some(col) = M::UPDATED_AT_COL {
+            if !pairs.iter().any(|(c, _)| c.eq_ignore_ascii_case(col)) {
+                pairs.push((col, auto_crud_now_param(db.backend())));
+            }
         }
         let mut qb = db.table(M::TABLE).where_eq(M::PK, pk);
         for (col, val) in required {
@@ -741,7 +755,7 @@ mod auto_crud_handlers {
         let required = resolve_required_scopes::<M>(scopes.as_ref().map(|e| &e.0))?;
         let pk = auto_crud_pk_value(&id);
         let fields = body.update_fields();
-        let pairs: Vec<(&str, syathir_orm::Value)> = fields
+        let mut pairs: Vec<(&str, syathir_orm::Value)> = fields
             .into_iter()
             .filter(|(c, _)| {
                 !c.eq_ignore_ascii_case(M::PK)
@@ -755,6 +769,11 @@ mod auto_crud_handlers {
             .collect();
         if pairs.is_empty() {
             return Err(ApiError::bad_request("No updatable fields provided"));
+        }
+        if let Some(col) = M::UPDATED_AT_COL {
+            if !pairs.iter().any(|(c, _)| c.eq_ignore_ascii_case(col)) {
+                pairs.push((col, auto_crud_now_param(db.backend())));
+            }
         }
         let mut qb = db.table(M::TABLE).where_eq(M::PK, pk);
         for (col, val) in required {
@@ -926,5 +945,41 @@ impl RouteGroupAutoCrudExt for syathir_http::RouteGroup {
             auto_crud_handlers::update_dto::<M, UpdateDto>,
             auto_crud_handlers::destroy::<M>,
         )
+    }
+}
+
+#[cfg(all(test, feature = "orm"))]
+mod auto_crud_tests {
+    use super::auto_crud_handlers;
+
+    #[test]
+    fn test_auto_crud_now_param_matches_backend_types() {
+        let pg = auto_crud_handlers::auto_crud_now_param(syathir_orm::Backend::Postgres);
+        assert!(
+            matches!(pg, syathir_orm::Value::DateTime(Some(_))),
+            "Postgres must receive typed Value::DateTime, got {pg:?}"
+        );
+
+        let mysql = auto_crud_handlers::auto_crud_now_param(syathir_orm::Backend::MySql);
+        match mysql {
+            syathir_orm::Value::String(Some(s)) => {
+                assert!(
+                    !s.contains('T') && !s.ends_with('Z') && s.len() == 26,
+                    "MySQL timestamp must be YYYY-MM-DD HH:MM:SS.ffffff, got `{s}`"
+                );
+            }
+            other => panic!("MySQL must receive formatted String timestamp, got {other:?}"),
+        }
+
+        let sqlite = auto_crud_handlers::auto_crud_now_param(syathir_orm::Backend::Sqlite);
+        match sqlite {
+            syathir_orm::Value::String(Some(s)) => {
+                assert!(
+                    syathir_orm::chrono::DateTime::parse_from_rfc3339(&s).is_ok(),
+                    "SQLite timestamp must be valid RFC3339, got `{s}`"
+                );
+            }
+            other => panic!("SQLite must receive RFC3339 String timestamp, got {other:?}"),
+        }
     }
 }

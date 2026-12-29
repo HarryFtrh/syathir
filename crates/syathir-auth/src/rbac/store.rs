@@ -158,26 +158,26 @@ impl DatabaseRbacStore {
             .load(std::sync::atomic::Ordering::Acquire);
         #[cfg(feature = "redis")]
         if let Some(ref redis) = self.redis {
-            if let Ok(mut conn) = redis.get().await {
-                let gkey = format!("{}:v:global", self.redis_prefix);
-                let ukey = format!("{}:v:user:{user_id}", self.redis_prefix);
-                let res: std::result::Result<(Option<u64>, Option<u64>), _> = redis::cmd("MGET")
-                    .arg(&gkey)
-                    .arg(&ukey)
-                    .query_async(&mut conn)
-                    .await;
-                match res {
-                    Ok((gv, uv)) => {
-                        return Some((gv.unwrap_or(0), uv.unwrap_or(0), local_gen));
+            let gkey = format!("{}:v:global", self.redis_prefix);
+            let ukey = format!("{}:v:user:{user_id}", self.redis_prefix);
+            let res: std::result::Result<(Option<u64>, Option<u64>), _> = redis
+                .exec_with_retry(|mut conn| {
+                    let gkey = gkey.clone();
+                    let ukey = ukey.clone();
+                    async move {
+                        redis::cmd("MGET")
+                            .arg(&gkey)
+                            .arg(&ukey)
+                            .query_async(&mut conn)
+                            .await
                     }
-                    Err(_) => {
-                        redis.invalidate().await;
-                        // Return None so local cache is bypassed and never populated on Redis outage
-                        return None;
-                    }
-                }
-            }
-            return None;
+                })
+                .await;
+            return match res {
+                Ok((gv, uv)) => Some((gv.unwrap_or(0), uv.unwrap_or(0), local_gen)),
+                // Return None so local cache is bypassed and never populated on Redis outage
+                Err(_) => None,
+            };
         }
         let _ = user_id;
         Some((0, 0, local_gen))
@@ -186,16 +186,20 @@ impl DatabaseRbacStore {
     async fn bump_global_version(&self) {
         #[cfg(feature = "redis")]
         if let Some(ref redis) = self.redis {
-            if let Ok(mut conn) = redis.get().await {
-                let gkey = format!("{}:v:global", self.redis_prefix);
-                if let Err(e) = redis::cmd("INCR")
-                    .arg(&gkey)
-                    .query_async::<u64>(&mut conn)
-                    .await
-                {
-                    redis.invalidate().await;
-                    tracing::warn!(error = %e, "Failed to bump global RBAC cache version in Redis");
-                }
+            let gkey = format!("{}:v:global", self.redis_prefix);
+            if let Err(e) = redis
+                .exec_with_retry(|mut conn| {
+                    let gkey = gkey.clone();
+                    async move {
+                        redis::cmd("INCR")
+                            .arg(&gkey)
+                            .query_async::<u64>(&mut conn)
+                            .await
+                    }
+                })
+                .await
+            {
+                tracing::warn!(error = %e, "Failed to bump global RBAC cache version in Redis");
             }
         }
     }
@@ -203,16 +207,20 @@ impl DatabaseRbacStore {
     async fn bump_user_version(&self, user_id: i64) {
         #[cfg(feature = "redis")]
         if let Some(ref redis) = self.redis {
-            if let Ok(mut conn) = redis.get().await {
-                let ukey = format!("{}:v:user:{user_id}", self.redis_prefix);
-                if let Err(e) = redis::cmd("INCR")
-                    .arg(&ukey)
-                    .query_async::<u64>(&mut conn)
-                    .await
-                {
-                    redis.invalidate().await;
-                    tracing::warn!(user_id, error = %e, "Failed to bump user RBAC cache version in Redis");
-                }
+            let ukey = format!("{}:v:user:{user_id}", self.redis_prefix);
+            if let Err(e) = redis
+                .exec_with_retry(|mut conn| {
+                    let ukey = ukey.clone();
+                    async move {
+                        redis::cmd("INCR")
+                            .arg(&ukey)
+                            .query_async::<u64>(&mut conn)
+                            .await
+                    }
+                })
+                .await
+            {
+                tracing::warn!(user_id, error = %e, "Failed to bump user RBAC cache version in Redis");
             }
         }
         let _ = user_id;
@@ -315,23 +323,19 @@ impl DatabaseRbacStore {
     ) -> syathir_core::Result<i64> {
         self.tables.validate()?;
         let backend = self.db.backend();
-        let ph = |i: usize| syathir_orm::sql_placeholder(backend, i);
         let roles_tbl = &self.tables.roles;
         let desc = description.unwrap_or("").to_string();
-        let p1 = ph(1);
-        let p2 = ph(2);
-        let p3 = ph(3);
-        let p4 = ph(4);
-        let sql = match backend {
+        let raw_sql = match backend {
             syathir_orm::Backend::MySql => format!(
-                "INSERT INTO {roles_tbl} (code, name, description, is_system) VALUES ({p1}, {p2}, {p3}, {p4}) \
+                "INSERT INTO {roles_tbl} (code, name, description, is_system) VALUES (?, ?, ?, ?) \
                  ON DUPLICATE KEY UPDATE name = VALUES(name), description = VALUES(description), is_system = VALUES(is_system)"
             ),
             _ => format!(
-                "INSERT INTO {roles_tbl} (code, name, description, is_system) VALUES ({p1}, {p2}, {p3}, {p4}) \
+                "INSERT INTO {roles_tbl} (code, name, description, is_system) VALUES (?, ?, ?, ?) \
                  ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description, is_system = EXCLUDED.is_system"
             ),
         };
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
         self.db
             .exec(
                 &sql,
@@ -339,7 +343,8 @@ impl DatabaseRbacStore {
             )
             .await
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
-        let sel_sql = format!("SELECT id FROM {roles_tbl} WHERE code = {p1}");
+        let sel_raw = format!("SELECT id FROM {roles_tbl} WHERE code = ?");
+        let sel_sql = syathir_orm::rewrite_placeholders(backend, &sel_raw);
         let row = self
             .db
             .query_one(&sel_sql, syathir_orm::params![code.to_string()])
@@ -431,21 +436,19 @@ impl DatabaseRbacStore {
         self.tables.validate()?;
         let t = &self.tables;
         let backend = self.db.backend();
-        let p1 = syathir_orm::sql_placeholder(backend, 1);
-        let p2 = syathir_orm::sql_placeholder(backend, 2);
-        let p3 = syathir_orm::sql_placeholder(backend, 3);
-        let sql = match backend {
+        let raw_sql = match backend {
             syathir_orm::Backend::MySql => format!(
-                "INSERT INTO {} (code, module, description) VALUES ({p1}, {p2}, {p3}) \
+                "INSERT INTO {} (code, module, description) VALUES (?, ?, ?) \
                  ON DUPLICATE KEY UPDATE module = VALUES(module), description = VALUES(description)",
                 t.permissions
             ),
             _ => format!(
-                "INSERT INTO {} (code, module, description) VALUES ({p1}, {p2}, {p3}) \
+                "INSERT INTO {} (code, module, description) VALUES (?, ?, ?) \
                  ON CONFLICT (code) DO UPDATE SET module = EXCLUDED.module, description = EXCLUDED.description",
                 t.permissions
             ),
         };
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
         self.db
             .exec(
                 &sql,
@@ -652,40 +655,41 @@ impl DatabaseRbacStore {
         self.tables.validate()?;
         let t = &self.tables;
         let backend = self.db.backend();
-        let p1 = syathir_orm::sql_placeholder(backend, 1);
-        let p2 = syathir_orm::sql_placeholder(backend, 2);
         let tx = self
             .db
             .begin()
             .await
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
-        let del_sql = format!("DELETE FROM {} WHERE role_id = {p1}", t.role_permissions);
+        let del_raw = format!("DELETE FROM {} WHERE role_id = ?", t.role_permissions);
+        let del_sql = syathir_orm::rewrite_placeholders(backend, &del_raw);
         tx.exec(&del_sql, syathir_orm::params![role_id])
             .await
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
 
-        let upsert_perm_sql = match backend {
+        let upsert_raw = match backend {
             syathir_orm::Backend::MySql => format!(
-                "INSERT IGNORE INTO {} (code, module, description) VALUES ({p1}, {p2}, '')",
+                "INSERT IGNORE INTO {} (code, module, description) VALUES (?, ?, '')",
                 t.permissions
             ),
             _ => format!(
-                "INSERT INTO {} (code, module, description) VALUES ({p1}, {p2}, '') ON CONFLICT (code) DO NOTHING",
+                "INSERT INTO {} (code, module, description) VALUES (?, ?, '') ON CONFLICT (code) DO NOTHING",
                 t.permissions
             ),
         };
-        let sql = match backend {
+        let upsert_perm_sql = syathir_orm::rewrite_placeholders(backend, &upsert_raw);
+        let ins_raw = match backend {
             syathir_orm::Backend::MySql => format!(
                 "INSERT IGNORE INTO {} (role_id, permission_id) \
-                 SELECT {p1}, id FROM {} WHERE code = {p2}",
+                 SELECT ?, id FROM {} WHERE code = ?",
                 t.role_permissions, t.permissions
             ),
             _ => format!(
                 "INSERT INTO {} (role_id, permission_id) \
-                 SELECT {p1}, id FROM {} WHERE code = {p2} ON CONFLICT DO NOTHING",
+                 SELECT ?, id FROM {} WHERE code = ? ON CONFLICT DO NOTHING",
                 t.role_permissions, t.permissions
             ),
         };
+        let sql = syathir_orm::rewrite_placeholders(backend, &ins_raw);
         for code in codes {
             let module = code
                 .trim_start_matches('!')
@@ -736,22 +740,19 @@ impl DatabaseRbacStore {
         self.tables.validate()?;
         let t = &self.tables;
         let backend = self.db.backend();
-        let p1 = syathir_orm::sql_placeholder(backend, 1);
-        let p2 = syathir_orm::sql_placeholder(backend, 2);
-        let p3 = syathir_orm::sql_placeholder(backend, 3);
-        let p4 = syathir_orm::sql_placeholder(backend, 4);
-        let sql = match backend {
+        let raw_sql = match backend {
             syathir_orm::Backend::MySql => format!(
                 "INSERT IGNORE INTO {} (user_id, role_id, scope_type, scope_id) \
-                 SELECT {p1}, id, {p2}, {p3} FROM {} WHERE code = {p4}",
+                 SELECT ?, id, ?, ? FROM {} WHERE code = ?",
                 t.user_roles, t.roles
             ),
             _ => format!(
                 "INSERT INTO {} (user_id, role_id, scope_type, scope_id) \
-                 SELECT {p1}, id, {p2}, {p3} FROM {} WHERE code = {p4} ON CONFLICT DO NOTHING",
+                 SELECT ?, id, ?, ? FROM {} WHERE code = ? ON CONFLICT DO NOTHING",
                 t.user_roles, t.roles
             ),
         };
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
         self.db
             .exec(
                 &sql,
@@ -777,16 +778,12 @@ impl DatabaseRbacStore {
     ) -> syathir_core::Result<()> {
         self.tables.validate()?;
         let t = &self.tables;
-        let backend = self.db.backend();
-        let p1 = syathir_orm::sql_placeholder(backend, 1);
-        let p2 = syathir_orm::sql_placeholder(backend, 2);
-        let p3 = syathir_orm::sql_placeholder(backend, 3);
-        let p4 = syathir_orm::sql_placeholder(backend, 4);
-        let sql = format!(
-            "DELETE FROM {} WHERE user_id = {p1} AND scope_type = {p2} AND scope_id = {p3} \
-             AND role_id IN (SELECT id FROM {} WHERE code = {p4})",
+        let raw = format!(
+            "DELETE FROM {} WHERE user_id = ? AND scope_type = ? AND scope_id = ? \
+             AND role_id IN (SELECT id FROM {} WHERE code = ?)",
             t.user_roles, t.roles
         );
+        let sql = syathir_orm::rewrite_placeholders(self.db.backend(), &raw);
         self.db
             .exec(
                 &sql,
@@ -836,25 +833,21 @@ impl DatabaseRbacStore {
         self.tables.validate()?;
         let t = &self.tables;
         let backend = self.db.backend();
-        let p1 = syathir_orm::sql_placeholder(backend, 1);
-        let p2 = syathir_orm::sql_placeholder(backend, 2);
-        let p3 = syathir_orm::sql_placeholder(backend, 3);
-        let p4 = syathir_orm::sql_placeholder(backend, 4);
-        let p5 = syathir_orm::sql_placeholder(backend, 5);
-        let sql = match backend {
+        let raw_sql = match backend {
             syathir_orm::Backend::MySql => format!(
                 "INSERT INTO {} (user_id, permission_id, is_deny, scope_type, scope_id) \
-                 SELECT {p1}, id, {p2}, {p3}, {p4} FROM {} WHERE code = {p5} \
+                 SELECT ?, id, ?, ?, ? FROM {} WHERE code = ? \
                  ON DUPLICATE KEY UPDATE is_deny = VALUES(is_deny)",
                 t.user_permissions, t.permissions
             ),
             _ => format!(
                 "INSERT INTO {} (user_id, permission_id, is_deny, scope_type, scope_id) \
-                 SELECT {p1}, id, {p2}, {p3}, {p4} FROM {} WHERE code = {p5} \
+                 SELECT ?, id, ?, ?, ? FROM {} WHERE code = ? \
                  ON CONFLICT (user_id, permission_id, scope_type, scope_id) DO UPDATE SET is_deny = EXCLUDED.is_deny",
                 t.user_permissions, t.permissions
             ),
         };
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
         self.db
             .exec(
                 &sql,
@@ -881,16 +874,12 @@ impl DatabaseRbacStore {
     ) -> syathir_core::Result<()> {
         self.tables.validate()?;
         let t = &self.tables;
-        let backend = self.db.backend();
-        let p1 = syathir_orm::sql_placeholder(backend, 1);
-        let p2 = syathir_orm::sql_placeholder(backend, 2);
-        let p3 = syathir_orm::sql_placeholder(backend, 3);
-        let p4 = syathir_orm::sql_placeholder(backend, 4);
-        let sql = format!(
-            "DELETE FROM {} WHERE user_id = {p1} AND scope_type = {p2} AND scope_id = {p3} \
-             AND permission_id IN (SELECT id FROM {} WHERE code = {p4})",
+        let raw = format!(
+            "DELETE FROM {} WHERE user_id = ? AND scope_type = ? AND scope_id = ? \
+             AND permission_id IN (SELECT id FROM {} WHERE code = ?)",
             t.user_permissions, t.permissions
         );
+        let sql = syathir_orm::rewrite_placeholders(self.db.backend(), &raw);
         self.db
             .exec(
                 &sql,
@@ -933,16 +922,14 @@ impl DatabaseRbacStore {
 
         let (st, si) = scope.unwrap_or(("", ""));
         let backend = self.db.backend();
-        let p1 = syathir_orm::sql_placeholder(backend, 1);
-        let p2 = syathir_orm::sql_placeholder(backend, 2);
-        let p3 = syathir_orm::sql_placeholder(backend, 3);
-        let role_sql = format!(
+        let role_raw = format!(
             "SELECT DISTINCT r.code FROM {} ur \
              JOIN {} r ON r.id = ur.role_id \
-             WHERE ur.user_id = {p1} \
-             AND ((ur.scope_type = '' AND ur.scope_id = '') OR (ur.scope_type = {p2} AND ur.scope_id = {p3}))",
+             WHERE ur.user_id = ? \
+             AND ((ur.scope_type = '' AND ur.scope_id = '') OR (ur.scope_type = ? AND ur.scope_id = ?))",
             t.user_roles, t.roles
         );
+        let role_sql = syathir_orm::rewrite_placeholders(backend, &role_raw);
         let role_rows = self
             .db
             .query_all(
@@ -953,14 +940,15 @@ impl DatabaseRbacStore {
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
         let mut roles: Vec<String> = role_rows.iter().filter_map(|r| r.str("code")).collect();
 
-        let rp_sql = format!(
+        let rp_raw = format!(
             "SELECT DISTINCT p.code FROM {} ur \
              JOIN {} rp ON rp.role_id = ur.role_id \
              JOIN {} p ON p.id = rp.permission_id \
-             WHERE ur.user_id = {p1} \
-             AND ((ur.scope_type = '' AND ur.scope_id = '') OR (ur.scope_type = {p2} AND ur.scope_id = {p3}))",
+             WHERE ur.user_id = ? \
+             AND ((ur.scope_type = '' AND ur.scope_id = '') OR (ur.scope_type = ? AND ur.scope_id = ?))",
             t.user_roles, t.role_permissions, t.permissions
         );
+        let rp_sql = syathir_orm::rewrite_placeholders(backend, &rp_raw);
         let rp_rows = self
             .db
             .query_all(
@@ -987,13 +975,14 @@ impl DatabaseRbacStore {
             }
         }
 
-        let up_sql = format!(
+        let up_raw = format!(
             "SELECT p.code, up.is_deny FROM {} up \
              JOIN {} p ON p.id = up.permission_id \
-             WHERE up.user_id = {p1} \
-             AND ((up.scope_type = '' AND up.scope_id = '') OR (up.scope_type = {p2} AND up.scope_id = {p3}))",
+             WHERE up.user_id = ? \
+             AND ((up.scope_type = '' AND up.scope_id = '') OR (up.scope_type = ? AND up.scope_id = ?))",
             t.user_permissions, t.permissions
         );
+        let up_sql = syathir_orm::rewrite_placeholders(backend, &up_raw);
         let up_rows = self
             .db
             .query_all(
@@ -1081,17 +1070,15 @@ impl DatabaseRbacStore {
         self.tables.validate()?;
         let perms_tbl = &self.tables.permissions;
         let backend = self.db.backend();
-        let p1 = syathir_orm::sql_placeholder(backend, 1);
-        let p2 = syathir_orm::sql_placeholder(backend, 2);
-        let p3 = syathir_orm::sql_placeholder(backend, 3);
-        let sql = match backend {
+        let raw_sql = match backend {
             syathir_orm::Backend::MySql => format!(
-                "INSERT IGNORE INTO {perms_tbl} (code, module, description) VALUES ({p1}, {p2}, {p3})"
+                "INSERT IGNORE INTO {perms_tbl} (code, module, description) VALUES (?, ?, ?)"
             ),
             _ => format!(
-                "INSERT INTO {perms_tbl} (code, module, description) VALUES ({p1}, {p2}, {p3}) ON CONFLICT (code) DO NOTHING"
+                "INSERT INTO {perms_tbl} (code, module, description) VALUES (?, ?, ?) ON CONFLICT (code) DO NOTHING"
             ),
         };
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
         for (code, module, description) in defs {
             self.db
                 .exec(

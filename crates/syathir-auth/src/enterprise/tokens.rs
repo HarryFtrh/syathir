@@ -519,11 +519,8 @@ impl PurposeTokenStore for DatabasePurposeTokenStore {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.backend();
         let now = chrono::Utc::now().timestamp();
-        let del_sql = format!(
-            "DELETE FROM {table} WHERE jti = {} AND expires_at_secs < {}",
-            syathir_orm::sql_placeholder(backend, 1),
-            syathir_orm::sql_placeholder(backend, 2),
-        );
+        let del_raw = format!("DELETE FROM {table} WHERE jti = ? AND expires_at_secs < ?");
+        let del_sql = syathir_orm::rewrite_placeholders(backend, &del_raw);
         let _ = self
             .db
             .exec(&del_sql, syathir_orm::params![jti.to_string(), now])
@@ -587,30 +584,30 @@ impl RedisPurposeTokenStore {
 #[async_trait]
 impl PurposeTokenStore for RedisPurposeTokenStore {
     async fn consume_jti(&self, jti: &str, expires_at_secs: i64) -> Result<bool> {
-        let mut conn = self.conn.get().await.map_err(|e| {
-            SyathirError::Database(format!("Redis purpose token connection error: {e}"))
-        })?;
         let ttl_secs = expires_at_secs
             .saturating_sub(chrono::Utc::now().timestamp())
             .max(1) as u64;
         let key = format!("{}:{jti}", self.prefix);
-        let res: std::result::Result<Option<String>, _> = redis::cmd("SET")
-            .arg(&key)
-            .arg("1")
-            .arg("EX")
-            .arg(ttl_secs)
-            .arg("NX")
-            .query_async(&mut conn)
-            .await;
-        match res {
-            Ok(set) => Ok(set.is_some()),
-            Err(e) => {
-                self.conn.invalidate().await;
-                Err(SyathirError::Database(format!(
-                    "Redis purpose token SET NX error: {e}"
-                )))
-            }
-        }
+        let set: Option<String> = self
+            .conn
+            .exec_no_retry(|mut conn| {
+                let key = key.clone();
+                async move {
+                    redis::cmd("SET")
+                        .arg(&key)
+                        .arg("1")
+                        .arg("EX")
+                        .arg(ttl_secs)
+                        .arg("NX")
+                        .query_async(&mut conn)
+                        .await
+                }
+            })
+            .await
+            .map_err(|e| {
+                SyathirError::Database(format!("Redis purpose token SET NX error: {e}"))
+            })?;
+        Ok(set.is_some())
     }
 }
 

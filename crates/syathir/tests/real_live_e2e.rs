@@ -13,7 +13,7 @@
     feature = "orm",
     feature = "postgres",
     feature = "auth",
-    feature = "database-auth",
+    feature = "auth",
     feature = "redis",
     feature = "http-client"
 ))]
@@ -467,9 +467,7 @@ async fn live_e2e_real_tcp_http_server_auth_rbac_idempotency_webhook_sse_range()
 #[cfg(all(
     feature = "orm",
     feature = "postgres",
-    feature = "database-queue",
-    feature = "database-cache",
-    feature = "database-schedule"
+    feature = "services"
 ))]
 #[tokio::test]
 async fn live_e2e_postgres_db_backed_services() {
@@ -684,7 +682,7 @@ async fn live_e2e_postgres_db_backed_services() {
         .await;
 }
 
-#[cfg(all(feature = "redis", feature = "redis-queue"))]
+#[cfg(all(feature = "redis", feature = "services"))]
 #[tokio::test]
 async fn live_e2e_redis_queue_dlq_lua_and_pubsub_cluster() {
     let Ok(redis_url) = std::env::var("TEST_REDIS_URL") else {
@@ -791,7 +789,7 @@ async fn live_e2e_redis_queue_dlq_lua_and_pubsub_cluster() {
     sub_handle.abort();
 }
 
-#[cfg(all(feature = "orm", feature = "mysql", feature = "database-cache"))]
+#[cfg(all(feature = "orm", feature = "mysql", feature = "services"))]
 #[tokio::test]
 async fn live_e2e_mariadb_custom_pk_cache_and_query_builder() {
     let Ok(mysql_url) = std::env::var("TEST_MYSQL_URL") else {
@@ -922,7 +920,7 @@ async fn live_e2e_mariadb_custom_pk_cache_and_query_builder() {
         .await;
 }
 
-#[cfg(all(feature = "storage", feature = "s3", feature = "http-client"))]
+#[cfg(all(feature = "s3", feature = "http-client"))]
 #[tokio::test]
 async fn live_e2e_s3_rustfs_storage_full_lifecycle() {
     let Ok(endpoint) = std::env::var("TEST_S3_ENDPOINT") else {
@@ -1017,7 +1015,7 @@ async fn live_e2e_s3_rustfs_storage_full_lifecycle() {
     assert!(!s3.exists(&key).await.expect("S3 exists after delete"));
 }
 
-#[cfg(all(feature = "mail", feature = "smtp", feature = "http-client"))]
+#[cfg(all(feature = "smtp", feature = "http-client"))]
 #[tokio::test]
 async fn live_e2e_smtp_mailpit_real_delivery() {
     let Ok(host) = std::env::var("TEST_SMTP_HOST") else {
@@ -1228,7 +1226,7 @@ async fn live_e2e_real_websocket_rfc6455_and_redis_cluster() {
     srv.abort();
 }
 
-#[cfg(all(feature = "redis", feature = "redis-cache", feature = "auth"))]
+#[cfg(all(feature = "redis", feature = "services", feature = "auth"))]
 #[tokio::test]
 async fn live_e2e_redis_client_kill_auto_reconnect_chaos() {
     let Ok(redis_url) = std::env::var("TEST_REDIS_URL") else {
@@ -1439,7 +1437,7 @@ async fn live_e2e_postgres_listen_notify_copy_and_advisory_lock_race() {
         .await;
 }
 
-#[cfg(all(feature = "search", feature = "meilisearch"))]
+#[cfg(feature = "meilisearch")]
 #[tokio::test]
 async fn live_e2e_meilisearch_live_container_full_lifecycle() {
     let Ok(host) = std::env::var("TEST_MEILISEARCH_URL") else {
@@ -1521,7 +1519,7 @@ async fn live_e2e_meilisearch_live_container_full_lifecycle() {
         .expect("meilisearch delete_documents");
 }
 
-#[cfg(all(feature = "notify", feature = "http-client", feature = "oauth"))]
+#[cfg(all(feature = "services", feature = "http-client", feature = "oauth"))]
 #[tokio::test]
 async fn live_e2e_outgoing_webhook_retry_dual_secret_and_oidc_ssrf() {
     use axum::{
@@ -1626,7 +1624,7 @@ async fn live_e2e_outgoing_webhook_retry_dual_secret_and_oidc_ssrf() {
     );
 }
 
-#[cfg(all(feature = "orm", feature = "postgres", feature = "database-queue"))]
+#[cfg(all(feature = "orm", feature = "postgres", feature = "services"))]
 #[tokio::test]
 async fn live_e2e_worker_graceful_drain_on_real_postgres() {
     let Ok(pg_url) = std::env::var("TEST_POSTGRES_URL") else {

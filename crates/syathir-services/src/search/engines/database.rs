@@ -500,9 +500,21 @@ impl SearchEngine for DatabaseEngine {
         ids: &[String],
         tenant_id: Option<&str>,
     ) -> Result<()> {
+        let trimmed_tenant = match tenant_id {
+            Some(raw_tid) => {
+                let tid = raw_tid.trim();
+                if tid.is_empty() {
+                    return Err(SyathirError::Validation(
+                        "tenant_id must not be empty when performing a scoped delete".into(),
+                    ));
+                }
+                Some(tid)
+            }
+            None => None,
+        };
         let backend = self.db.get_database_backend();
         let (table, tenant_col, _) = self.validated_identifiers()?;
-        let sql = match tenant_id {
+        let sql = match trimmed_tenant {
             Some(_) => format!(
                 "DELETE FROM {table} WHERE index_name = {} AND document_id = {} AND {tenant_col} = {}",
                 Self::placeholder(backend, 1),
@@ -517,7 +529,7 @@ impl SearchEngine for DatabaseEngine {
         };
 
         for id in ids {
-            let stmt = if let Some(tid) = tenant_id {
+            let stmt = if let Some(tid) = trimmed_tenant {
                 Statement::from_sql_and_values(
                     backend,
                     &sql,
@@ -642,5 +654,39 @@ mod tests {
             .unwrap();
         assert_eq!(res.total, 1);
         assert_eq!(res.documents[0].id, "d1");
+    }
+
+    #[tokio::test]
+    async fn test_database_engine_delete_documents_scoped_rejects_empty_tenant() {
+        let db = syathir_orm::Db::connect("sqlite::memory:").await.unwrap();
+        let engine = DatabaseEngine::new(db.conn.clone());
+        engine.ensure_table().await.unwrap();
+
+        let doc = SearchDocument::new("doc-1", json_fields(serde_json::json!({ "title": "Alpha" })))
+            .with_scope("tenant", "t1");
+        engine.index_documents("items", &[doc]).await.unwrap();
+
+        let err_empty = engine
+            .delete_documents_scoped("items", &["doc-1".to_string()], Some(""))
+            .await
+            .unwrap_err();
+        assert!(matches!(err_empty, SyathirError::Validation(_)));
+
+        let err_ws = engine
+            .delete_documents_scoped("items", &["doc-1".to_string()], Some("   \t\n "))
+            .await
+            .unwrap_err();
+        assert!(matches!(err_ws, SyathirError::Validation(_)));
+
+        // Trimmed tenant_id deletes the matching scoped document.
+        engine
+            .delete_documents_scoped("items", &["doc-1".to_string()], Some("  t1  "))
+            .await
+            .unwrap();
+        let res = engine
+            .search(&SearchQuery::new("items", "Alpha").with_scope("tenant", "t1"))
+            .await
+            .unwrap();
+        assert_eq!(res.total, 0);
     }
 }

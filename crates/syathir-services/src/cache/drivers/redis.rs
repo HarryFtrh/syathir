@@ -96,35 +96,26 @@ impl RedisDriver {
         }
     }
 
-    async fn get_conn(&self) -> Result<redis::aio::MultiplexedConnection> {
-        self.conn
-            .get()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))
-    }
-
     async fn exec_with_retry<T, F, Fut>(&self, context: &str, op: F) -> Result<T>
     where
         F: Fn(redis::aio::MultiplexedConnection) -> Fut,
         Fut: std::future::Future<Output = redis::RedisResult<T>>,
     {
-        let (conn, epoch) = self
-            .conn
-            .get_with_epoch()
+        self.conn
+            .exec_with_retry(op)
             .await
-            .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))?;
-        match op(conn).await {
-            Ok(val) => Ok(val),
-            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
-                // Epoch-guarded: a stale error cannot evict a freshly reconnected handle.
-                self.conn.invalidate_if_epoch(epoch).await;
-                let fresh = self.get_conn().await?;
-                op(fresh)
-                    .await
-                    .map_err(|err| SyathirError::Internal(format!("{context}: {err}")))
-            }
-            Err(e) => Err(SyathirError::Internal(format!("{context}: {e}"))),
-        }
+            .map_err(|e| SyathirError::Internal(format!("{context}: {e}")))
+    }
+
+    async fn exec_no_retry<T, F, Fut>(&self, context: &str, op: F) -> Result<T>
+    where
+        F: Fn(redis::aio::MultiplexedConnection) -> Fut,
+        Fut: std::future::Future<Output = redis::RedisResult<T>>,
+    {
+        self.conn
+            .exec_no_retry(op)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("{context}: {e}")))
     }
 }
 
@@ -160,7 +151,7 @@ impl CacheDriver for RedisDriver {
         let millis = ttl.as_millis().max(1) as u64;
         let value = value.to_string();
         let res: Option<String> = self
-            .exec_with_retry(
+            .exec_no_retry(
                 &format!("Redis SET NX PX '{full_key}' failed"),
                 |mut conn| {
                     let full_key = full_key.clone();
@@ -258,7 +249,7 @@ impl CacheDriver for RedisDriver {
 
     async fn pull(&self, key: &str) -> Result<Option<String>> {
         let full_key = self.scoped_key(key);
-        self.exec_with_retry(
+        self.exec_no_retry(
             &format!("Redis atomic pull '{full_key}' failed"),
             |mut conn| {
                 let full_key = full_key.clone();
@@ -297,6 +288,11 @@ impl CacheDriver for RedisDriver {
 
     async fn flush_prefix(&self, prefix: &str) -> Result<()> {
         let full_prefix = self.scoped_key(prefix);
+        if full_prefix.is_empty() {
+            return Err(SyathirError::Config(
+                "Refusing to flush_prefix Redis cache with an empty prefix".into(),
+            ));
+        }
         let match_pattern = format!("{}*", escape_redis_glob(&full_prefix));
 
         self.exec_with_retry("Redis flush_prefix failed", |mut conn| {
@@ -309,7 +305,7 @@ impl CacheDriver for RedisDriver {
     async fn increment(&self, key: &str, delta: i64, ttl: Duration) -> Result<i64> {
         let full_key = self.scoped_key(key);
         let millis = ttl.as_millis().max(1) as u64;
-        self.exec_with_retry(&format!("Redis INCRBY '{full_key}' failed"), |mut conn| {
+        self.exec_no_retry(&format!("Redis INCRBY '{full_key}' failed"), |mut conn| {
             let full_key = full_key.clone();
             async move {
                 let script = redis::Script::new(
@@ -376,5 +372,11 @@ mod tests {
             .with_prefix(":::");
         let err2 = driver_colons.flush().await.unwrap_err();
         assert!(matches!(err2, SyathirError::Config(_)));
+
+        let err3 = driver.flush_prefix("").await.unwrap_err();
+        assert!(matches!(err3, SyathirError::Config(_)));
+
+        let err4 = driver_colons.flush_prefix("").await.unwrap_err();
+        assert!(matches!(err4, SyathirError::Config(_)));
     }
 }

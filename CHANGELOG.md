@@ -7,6 +7,13 @@ All notable changes to the **Syathir** framework workspace are documented in thi
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-12-29
+
+### Added
+- **Documents, Import, Barcode & Image Ops**: Added built-in PDF export (`syathir_http::export::pdf`), CSV/XLSX data import (`syathir_http::import`), QR/Barcode generation (`syathir_http::barcode`), and storage image operations (`syathir_services::storage::image_ops`).
+- **Zero-Dependency Pure-Rust Cron Parser**: Replaced the external `cron` (`phf` / `phf_macros` / `syn 2`) dependency with a fast pure-Rust 5/6/7-field + `@` shorthand cron parser (`syathir_services::schedule::cron_expr`).
+- **Shared Redis Crate & Architecture Hardening**: Unified Redis connection management in `syathir-redis`, expanded security/auth/ORM/CLI hardening across all 9 workspace crates, and updated MSRV to Rust `1.94`.
+
 ## [3.0.1] - 2026-12-20
 
 ### Security & Hardening

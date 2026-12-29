@@ -1,23 +1,23 @@
 #[allow(unused_imports)]
 use super::*;
 
-#[cfg(feature = "mail")]
+#[cfg(feature = "services")]
 pub(super) fn boot_mail(app: App, ctx: &BootCtx<'_>) -> syathir_core::Result<App> {
     let mail = syathir_services::mail::Mail::from_config(&ctx.config.mail)?;
-    #[cfg(feature = "queue")]
+    #[cfg(feature = "services")]
     syathir_services::mail::register_mail_jobs(&ctx.job_registry, mail.clone());
     Ok(app.with_mail(mail))
 }
 
-#[cfg(feature = "notify")]
+#[cfg(feature = "services")]
 pub(super) async fn boot_notify(mut app: App, ctx: &BootCtx<'_>) -> syathir_core::Result<App> {
     #[allow(unused_mut)]
     let mut notifier = syathir_services::notify::Notifier::new();
-    #[cfg(feature = "mail")]
+    #[cfg(feature = "services")]
     if let Some(mail) = app.services().get::<syathir_services::mail::Mail>() {
         notifier = notifier.with_mail((*mail).clone());
     }
-    #[cfg(all(feature = "database-notification", feature = "orm"))]
+    #[cfg(all(feature = "services", feature = "orm"))]
     if let Some(ref db) = ctx.maybe_db {
         let channel = syathir_services::notify::SqlDatabaseChannel::new(db.conn.clone())
             .with_table(&ctx.config.notifications.table_name);
@@ -28,12 +28,12 @@ pub(super) async fn boot_notify(mut app: App, ctx: &BootCtx<'_>) -> syathir_core
         notifier = notifier.with_database(channel.clone());
         app = app.with_extension(channel);
     }
-    #[cfg(not(all(feature = "database-notification", feature = "orm")))]
+    #[cfg(not(all(feature = "services", feature = "orm")))]
     let _ = ctx;
     Ok(app.with_notifier(notifier))
 }
 
-#[cfg(feature = "feature")]
+#[cfg(feature = "services")]
 pub(super) async fn boot_feature_flags(app: App, ctx: &BootCtx<'_>) -> syathir_core::Result<App> {
     #[allow(unused_variables)]
     let config = ctx.config;
@@ -42,7 +42,7 @@ pub(super) async fn boot_feature_flags(app: App, ctx: &BootCtx<'_>) -> syathir_c
         .to_ascii_lowercase();
     let features = match feature_driver.as_str() {
         "redis" => {
-            #[cfg(feature = "redis-feature")]
+            #[cfg(feature = "redis")]
             {
                 let redis_url = config.cache.redis_url.as_deref().ok_or_else(|| {
                     syathir_core::SyathirError::Config(
@@ -53,16 +53,16 @@ pub(super) async fn boot_feature_flags(app: App, ctx: &BootCtx<'_>) -> syathir_c
                     .map_err(syathir_core::SyathirError::Config)?;
                 syathir_services::feature::FeatureManager::with_driver(std::sync::Arc::new(drv))
             }
-            #[cfg(not(feature = "redis-feature"))]
+            #[cfg(not(feature = "redis"))]
             {
                 return Err(syathir_core::SyathirError::Config(
-                    "FEATURE_DRIVER=redis requires the `redis-feature` feature to be enabled"
+                    "FEATURE_DRIVER=redis requires the `redis` feature to be enabled"
                         .into(),
                 ));
             }
         }
         "database" | "db" => {
-            #[cfg(all(feature = "database-feature", feature = "orm"))]
+            #[cfg(all(feature = "services", feature = "orm"))]
             {
                 let Some(ref db) = ctx.maybe_db else {
                     return Err(syathir_core::SyathirError::Config(
@@ -77,16 +77,16 @@ pub(super) async fn boot_feature_flags(app: App, ctx: &BootCtx<'_>) -> syathir_c
                 }
                 syathir_services::feature::FeatureManager::with_driver(std::sync::Arc::new(drv))
             }
-            #[cfg(not(all(feature = "database-feature", feature = "orm")))]
+            #[cfg(not(all(feature = "services", feature = "orm")))]
             {
                 return Err(syathir_core::SyathirError::Config(
-                    "FEATURE_DRIVER=database requires `database-feature` and `orm` features".into(),
+                    "FEATURE_DRIVER=database requires `feature` and `orm` features".into(),
                 ));
             }
         }
         "memory" => syathir_services::feature::FeatureManager::new(),
         "" => {
-            #[cfg(all(feature = "database-feature", feature = "orm"))]
+            #[cfg(all(feature = "services", feature = "orm"))]
             {
                 if let Some(ref db) = ctx.maybe_db {
                     let drv =
@@ -101,7 +101,7 @@ pub(super) async fn boot_feature_flags(app: App, ctx: &BootCtx<'_>) -> syathir_c
                     syathir_services::feature::FeatureManager::new()
                 }
             }
-            #[cfg(not(all(feature = "database-feature", feature = "orm")))]
+            #[cfg(not(all(feature = "services", feature = "orm")))]
             {
                 syathir_services::feature::FeatureManager::new()
             }
@@ -115,7 +115,7 @@ pub(super) async fn boot_feature_flags(app: App, ctx: &BootCtx<'_>) -> syathir_c
     Ok(app.with_feature_flags(features))
 }
 
-#[cfg(feature = "schedule")]
+#[cfg(feature = "services")]
 pub(super) async fn boot_schedule(app: App, ctx: &BootCtx<'_>) -> syathir_core::Result<App> {
     #[allow(unused_variables)]
     let config = ctx.config;
@@ -131,7 +131,7 @@ pub(super) async fn boot_schedule(app: App, ctx: &BootCtx<'_>) -> syathir_core::
     match lock_driver.as_str() {
         "memory" => {}
         "redis" => {
-            #[cfg(feature = "redis-schedule")]
+            #[cfg(feature = "redis")]
             {
                 let redis_url = config.cache.redis_url.as_deref().ok_or_else(|| {
                     syathir_core::SyathirError::Config(
@@ -142,16 +142,16 @@ pub(super) async fn boot_schedule(app: App, ctx: &BootCtx<'_>) -> syathir_core::
                     syathir_services::schedule::RedisScheduleLockDriver::from_url(redis_url)?;
                 scheduler = scheduler.with_lock_driver(std::sync::Arc::new(driver));
             }
-            #[cfg(not(feature = "redis-schedule"))]
+            #[cfg(not(feature = "redis"))]
             {
                 return Err(syathir_core::SyathirError::Config(
-                    "SCHEDULE_LOCK_DRIVER=redis requires the `redis-schedule` feature to be enabled"
+                    "SCHEDULE_LOCK_DRIVER=redis requires the `redis` feature to be enabled"
                         .into(),
                 ));
             }
         }
         "database" | "db" => {
-            #[cfg(all(feature = "database-schedule", feature = "orm"))]
+            #[cfg(all(feature = "services", feature = "orm"))]
             {
                 let Some(ref db) = ctx.maybe_db else {
                     return Err(syathir_core::SyathirError::Config(
@@ -171,17 +171,17 @@ pub(super) async fn boot_schedule(app: App, ctx: &BootCtx<'_>) -> syathir_core::
                 }
                 scheduler = scheduler.with_lock_driver(std::sync::Arc::new(driver));
             }
-            #[cfg(not(all(feature = "database-schedule", feature = "orm")))]
+            #[cfg(not(all(feature = "services", feature = "orm")))]
             {
                 return Err(syathir_core::SyathirError::Config(
-                    "SCHEDULE_LOCK_DRIVER=database requires the `database-schedule` and `orm` features to be enabled"
+                    "SCHEDULE_LOCK_DRIVER=database requires the `schedule` and `orm` features to be enabled"
                         .into(),
                 ));
             }
         }
         "" =>
         {
-            #[cfg(all(feature = "database-schedule", feature = "orm"))]
+            #[cfg(all(feature = "services", feature = "orm"))]
             if let Some(ref db) = ctx.maybe_db {
                 let locks_table = syathir_core::env_or(
                     "SCHEDULE_LOCKS_TABLE",
@@ -202,7 +202,7 @@ pub(super) async fn boot_schedule(app: App, ctx: &BootCtx<'_>) -> syathir_core::
             )));
         }
     }
-    #[cfg(all(feature = "database-schedule", feature = "orm"))]
+    #[cfg(all(feature = "services", feature = "orm"))]
     if let Some(ref db) = ctx.maybe_db {
         let runs_table = syathir_core::env_or(
             "SCHEDULE_RUNS_TABLE",
@@ -269,7 +269,7 @@ pub(super) async fn boot_schedule(app: App, ctx: &BootCtx<'_>) -> syathir_core::
     ))
 }
 
-#[cfg(feature = "search")]
+#[cfg(feature = "services")]
 pub(super) async fn boot_search(app: App, ctx: &BootCtx<'_>) -> syathir_core::Result<App> {
     let config = ctx.config;
     #[cfg(feature = "orm")]
@@ -292,7 +292,7 @@ pub(super) async fn boot_search(app: App, ctx: &BootCtx<'_>) -> syathir_core::Re
     #[cfg(not(feature = "orm"))]
     let search = syathir_services::search::Search::try_from_config(&config.search)?;
 
-    #[cfg(feature = "queue")]
+    #[cfg(feature = "services")]
     syathir_services::search::jobs::register_search_jobs(
         &ctx.job_registry,
         std::sync::Arc::new(search.clone()),

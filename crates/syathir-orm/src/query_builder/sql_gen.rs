@@ -278,10 +278,12 @@ impl<'a> QueryBuilder<'a> {
                             }
                         }
                         DatabaseBackend::Sqlite => {
-                            format!("json_extract({c}, '$.{p_clean}') = {p}")
+                            let jp = format_json_path(&p_clean);
+                            format!("json_extract({c}, '{jp}') = {p}")
                         }
                         DatabaseBackend::MySql => {
-                            format!("JSON_UNQUOTE(JSON_EXTRACT({c}, '$.{p_clean}')) = {p}")
+                            let jp = format_json_path(&p_clean);
+                            format!("JSON_UNQUOTE(JSON_EXTRACT({c}, '{jp}')) = {p}")
                         }
                     };
                     (*or, frag)
@@ -326,7 +328,8 @@ impl<'a> QueryBuilder<'a> {
                                         };
                                         vals.push(param);
                                         *idx += 1;
-                                        parts.push(format!("json_extract({c}, '$.{vk}') = {p}"));
+                                        let jp = format_json_path(&vk);
+                                        parts.push(format!("json_extract({c}, '{jp}') = {p}"));
                                     }
                                     format!("({})", parts.join(" AND "))
                                 }
@@ -362,10 +365,12 @@ impl<'a> QueryBuilder<'a> {
                             format!("jsonb_exists({c}::jsonb, {p})")
                         }
                         DatabaseBackend::Sqlite => {
-                            format!("json_type({c}, '$.{k}') IS NOT NULL")
+                            let jp = format_json_path(&k);
+                            format!("json_type({c}, '{jp}') IS NOT NULL")
                         }
                         DatabaseBackend::MySql => {
-                            format!("JSON_CONTAINS_PATH({c}, 'one', '$.{k}')")
+                            let jp = format_json_path(&k);
+                            format!("JSON_CONTAINS_PATH({c}, 'one', '{jp}')")
                         }
                     };
                     (*or, frag)
@@ -682,22 +687,85 @@ impl<'a> QueryBuilder<'a> {
                     | (DatabaseBackend::MySql, LockMode::ForUpdateNowait) => {
                         sql.push_str(" FOR UPDATE NOWAIT")
                     }
-                    (DatabaseBackend::Postgres, LockMode::ForShare) => sql.push_str(" FOR SHARE"),
-                    (DatabaseBackend::Postgres, LockMode::ForShareSkipLocked) => {
+                    (DatabaseBackend::Postgres, LockMode::ForShare)
+                    | (DatabaseBackend::MySql, LockMode::ForShare) => sql.push_str(" FOR SHARE"),
+                    (DatabaseBackend::Postgres, LockMode::ForShareSkipLocked)
+                    | (DatabaseBackend::MySql, LockMode::ForShareSkipLocked) => {
                         sql.push_str(" FOR SHARE SKIP LOCKED")
                     }
-                    (DatabaseBackend::Postgres, LockMode::ForShareNowait) => {
-                        sql.push_str(" FOR SHARE NOWAIT")
-                    }
-                    (DatabaseBackend::MySql, LockMode::ForShare)
-                    | (DatabaseBackend::MySql, LockMode::ForShareSkipLocked)
+                    (DatabaseBackend::Postgres, LockMode::ForShareNowait)
                     | (DatabaseBackend::MySql, LockMode::ForShareNowait) => {
-                        sql.push_str(" LOCK IN SHARE MODE")
+                        sql.push_str(" FOR SHARE NOWAIT")
                     }
                     (DatabaseBackend::Sqlite, _) => {}
                 }
             }
         }
         Ok((sql, vals))
+    }
+}
+
+fn format_json_path(path: &str) -> String {
+    let mut out = String::from("$");
+    for seg in path.split('.') {
+        out.push('.');
+        if seg.contains('-') {
+            out.push('"');
+            out.push_str(seg);
+            out.push('"');
+        } else {
+            out.push_str(seg);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_json_path_quotes_hyphenated_segments() {
+        assert_eq!(format_json_path("role"), "$.role");
+        assert_eq!(format_json_path("meta.role"), "$.meta.role");
+        assert_eq!(format_json_path("user-id"), "$.\"user-id\"");
+        assert_eq!(format_json_path("meta.user-id"), "$.meta.\"user-id\"");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn sqlite_json_extract_handles_hyphenated_keys() {
+        let db = crate::Db::memory().await.unwrap();
+        crate::SqlExt::exec(
+            &db,
+            "CREATE TABLE profiles (id INTEGER PRIMARY KEY, meta TEXT NOT NULL)",
+            (),
+        )
+        .await
+        .unwrap();
+        crate::SqlExt::exec(
+            &db,
+            r#"INSERT INTO profiles (id, meta) VALUES (1, '{"user-id":"u-1"}'), (2, '{"user-id":"u-2"}')"#,
+            (),
+        )
+        .await
+        .unwrap();
+
+        let rows = db
+            .table("profiles")
+            .where_json_eq("meta", "user-id", "u-1")
+            .rows()
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].try_get::<i64>("", "id").unwrap(), 1);
+
+        let has_key = db
+            .table("profiles")
+            .where_json_has_key("meta", "user-id")
+            .count()
+            .await
+            .unwrap();
+        assert_eq!(has_key, 2);
     }
 }

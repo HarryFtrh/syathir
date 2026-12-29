@@ -86,19 +86,6 @@ impl RedisBroadcastClusterDriver {
         self.prefix = prefix.into();
         self
     }
-
-    async fn get_conn_with_epoch(
-        &self,
-    ) -> std::result::Result<(redis::aio::MultiplexedConnection, u64), String> {
-        self.conn
-            .get_with_epoch()
-            .await
-            .map_err(|e| format!("Redis connection error: {e}"))
-    }
-
-    async fn reset_conn_if_epoch(&self, epoch: u64) {
-        self.conn.invalidate_if_epoch(epoch).await;
-    }
 }
 
 #[cfg(feature = "redis")]
@@ -110,27 +97,20 @@ impl BroadcastClusterDriver for RedisBroadcastClusterDriver {
         message: &BroadcastMessage,
     ) -> std::result::Result<(), String> {
         use redis::AsyncCommands;
-        let (mut conn, epoch) = self.get_conn_with_epoch().await?;
         let topic = format!("{}:{}", self.prefix, channel);
         let envelope = ClusterEnvelope {
             origin_node: self.node_id.clone(),
             message: message.clone(),
         };
         let payload = serde_json::to_string(&envelope).map_err(|e| e.to_string())?;
-        let res: std::result::Result<(), redis::RedisError> = conn.publish(&topic, &payload).await;
-        if let Err(e) = res {
-            if e.is_io_error() || e.is_connection_dropped() {
-                self.reset_conn_if_epoch(epoch).await;
-                let (mut fresh, _) = self.get_conn_with_epoch().await?;
-                let _: () = fresh
-                    .publish(&topic, &payload)
-                    .await
-                    .map_err(|err| err.to_string())?;
-            } else {
-                return Err(e.to_string());
-            }
-        }
-        Ok(())
+        self.conn
+            .exec_with_retry(|mut conn| {
+                let topic = topic.clone();
+                let payload = payload.clone();
+                async move { conn.publish::<_, _, ()>(&topic, &payload).await }
+            })
+            .await
+            .map_err(|e| e.to_string())
     }
 }
 

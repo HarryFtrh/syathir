@@ -1,4 +1,4 @@
-# Syathir v3.0.1
+# Syathir v3.1.0
 
 > Opinionated, batteries-included fullstack & modular-monolith web framework for Rust on Axum & `sqlx 0.9` — `#![forbid(unsafe_code)]`.
 

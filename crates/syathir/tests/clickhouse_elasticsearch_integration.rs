@@ -97,7 +97,7 @@ async fn live_clickhouse_ddl_migrate_insert_and_query() {
         .expect("cleanup clickhouse table");
 }
 
-#[cfg(all(feature = "search", feature = "elasticsearch"))]
+#[cfg(feature = "elasticsearch")]
 #[tokio::test]
 async fn live_elasticsearch_index_search_and_dsl() {
     let Ok(url) = std::env::var("TEST_ELASTICSEARCH_URL") else {

@@ -674,12 +674,13 @@ fn test_api_scaffold_includes_macros_and_split_module_rewrites_path() {
     scaffold::new_app("lean_api", dir.path(), "api").unwrap();
     let root = dir.path().join("lean_api");
     let cargo_toml = fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    assert!(cargo_toml.contains("\"macros\""));
+    assert!(cargo_toml.contains("syathir ="));
+    assert!(!cargo_toml.contains("default-features = false"));
 
     add_module("Billing", &root).unwrap();
     split_module("Billing", &root).unwrap();
     let svc_toml = fs::read_to_string(root.join("services/billing/Cargo.toml")).unwrap();
-    assert!(svc_toml.contains("\"macros\""));
+    assert!(svc_toml.contains("syathir ="));
     assert!(svc_toml.contains("\"http-client\""));
     let split_md = fs::read_to_string(root.join("services/billing/SPLIT.md")).unwrap();
     assert!(!split_md.contains("Uncomment `.module("));
@@ -840,9 +841,13 @@ fn test_schema_admin_panel_and_grpc_split_module() {
         fs::read_to_string(root.join("src/http/controllers/admin_controller.rs")).unwrap();
     assert!(admin_ctrl.contains("ensure_resource_permission"));
     assert!(admin_ctrl.contains("guard_resource_router"));
+    assert!(admin_ctrl.contains("auth.has_role(\"super_admin\")"));
 
     add_module("Payments", &root).unwrap();
     split_module_with_opts("Payments", &root, true).unwrap();
+    let dockerfile = fs::read_to_string(root.join("services/payments/Dockerfile")).unwrap();
+    assert!(dockerfile.contains("RUN cargo build --release --locked"));
+    assert!(!dockerfile.contains("|| cargo build --release"));
     assert!(root.join("services/payments/proto/payments.proto").exists());
     assert!(root.join("services/payments/build.rs").exists());
     let cargo = fs::read_to_string(root.join("services/payments/Cargo.toml")).unwrap();

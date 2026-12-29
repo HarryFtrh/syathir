@@ -4,7 +4,7 @@ use super::*;
 #[cfg(feature = "orm")]
 fn collect_module_migration_dirs(app: &App) -> Vec<std::path::PathBuf> {
     let _ = app;
-    #[cfg(feature = "module")]
+    #[cfg(feature = "orm")]
     if let Some(mod_migrations) = app
         .services()
         .get::<syathir_http::module::ModuleMigrations>()
@@ -42,7 +42,7 @@ async fn run_auto_migrations_with_dirs(
     Ok(())
 }
 
-#[cfg(feature = "storage")]
+#[cfg(feature = "services")]
 pub(super) fn boot_storage(
     mut app: App,
     config: &syathir_core::config::AppConfig,
@@ -216,13 +216,13 @@ pub(super) async fn boot_database(
     Ok((app, maybe_db))
 }
 
-#[cfg(feature = "cache")]
+#[cfg(feature = "services")]
 pub(super) async fn boot_cache(mut app: App, ctx: &BootCtx<'_>) -> syathir_core::Result<App> {
     let config = ctx.config;
     let cache_driver = config.cache.driver.trim().to_ascii_lowercase();
     let cache = match cache_driver.as_str() {
         "database" | "db" => {
-            #[cfg(all(feature = "database-cache", feature = "orm"))]
+            #[cfg(all(feature = "services", feature = "orm"))]
             {
                 let Some(ref db) = ctx.maybe_db else {
                     return Err(syathir_core::SyathirError::Config(
@@ -244,21 +244,21 @@ pub(super) async fn boot_cache(mut app: App, ctx: &BootCtx<'_>) -> syathir_core:
                         config.cache.default_ttl_secs.max(1),
                     ))
             }
-            #[cfg(not(all(feature = "database-cache", feature = "orm")))]
+            #[cfg(not(all(feature = "services", feature = "orm")))]
             {
                 return Err(syathir_core::SyathirError::Config(
-                    "CACHE_DRIVER=database requires the `database-cache` and `orm` features to be enabled"
+                    "CACHE_DRIVER=database requires the `cache` and `orm` features to be enabled"
                         .into(),
                 ));
             }
         }
         _ => syathir_services::cache::Cache::from_config(&config.cache)?,
     };
-    #[cfg(feature = "redis-cache")]
+    #[cfg(feature = "redis")]
     let cache_for_probe = cache.clone();
     app = app.with_cache(cache);
 
-    #[cfg(feature = "redis-cache")]
+    #[cfg(feature = "redis")]
     if let Some(ref redis_url) = config.cache.redis_url {
         if !redis_url.trim().is_empty() && config.cache.driver.eq_ignore_ascii_case("redis") {
             app = app.with_named_readiness_probe("redis", move || {
@@ -277,10 +277,10 @@ pub(super) async fn boot_cache(mut app: App, ctx: &BootCtx<'_>) -> syathir_core:
     Ok(app)
 }
 
-#[cfg(feature = "queue")]
+#[cfg(feature = "services")]
 pub(super) async fn boot_queue(mut app: App, ctx: &BootCtx<'_>) -> syathir_core::Result<App> {
     let config = ctx.config;
-    #[cfg(feature = "event")]
+    #[cfg(feature = "services")]
     syathir_services::event::register_event_jobs(&ctx.job_registry);
     app = app.with_extension(ctx.job_registry.clone());
 
@@ -291,7 +291,7 @@ pub(super) async fn boot_queue(mut app: App, ctx: &BootCtx<'_>) -> syathir_core:
             app = app.with_memory_queue(queue);
         }
         "redis" => {
-            #[cfg(feature = "redis-queue")]
+            #[cfg(feature = "redis")]
             {
                 let queue = syathir_services::queue::RedisQueue::try_from_env()?
                     .with_queue(&config.queue.default_queue)
@@ -299,15 +299,15 @@ pub(super) async fn boot_queue(mut app: App, ctx: &BootCtx<'_>) -> syathir_core:
                     .with_registry(std::sync::Arc::new(ctx.job_registry.clone()));
                 app = app.with_redis_queue(queue);
             }
-            #[cfg(not(feature = "redis-queue"))]
+            #[cfg(not(feature = "redis"))]
             {
                 return Err(syathir_core::SyathirError::Config(
-                    "QUEUE_DRIVER=redis requires the `redis-queue` feature to be enabled".into(),
+                    "QUEUE_DRIVER=redis requires the `redis` feature to be enabled".into(),
                 ));
             }
         }
         "database" | "db" => {
-            #[cfg(all(feature = "database-queue", feature = "orm"))]
+            #[cfg(all(feature = "services", feature = "orm"))]
             {
                 let Some(ref db) = ctx.maybe_db else {
                     return Err(syathir_core::SyathirError::Config(
@@ -323,10 +323,10 @@ pub(super) async fn boot_queue(mut app: App, ctx: &BootCtx<'_>) -> syathir_core:
                 }
                 app = app.with_database_queue(queue);
             }
-            #[cfg(not(all(feature = "database-queue", feature = "orm")))]
+            #[cfg(not(all(feature = "services", feature = "orm")))]
             {
                 return Err(syathir_core::SyathirError::Config(
-                    "QUEUE_DRIVER=database requires the `database-queue` and `orm` features to be enabled"
+                    "QUEUE_DRIVER=database requires the `queue` and `orm` features to be enabled"
                         .into(),
                 ));
             }
@@ -387,10 +387,10 @@ pub(super) async fn boot_queue(mut app: App, ctx: &BootCtx<'_>) -> syathir_core:
     Ok(app)
 }
 
-#[cfg(feature = "event")]
+#[cfg(feature = "services")]
 pub(super) fn boot_event(app: App) -> App {
     let mut bus = syathir_services::event::EventBus::new();
-    #[cfg(feature = "queue")]
+    #[cfg(feature = "services")]
     if let Some(dyn_queue) = app
         .services()
         .get::<std::sync::Arc<dyn syathir_services::queue::Queue>>()
@@ -409,7 +409,7 @@ pub(super) fn boot_event(app: App) -> App {
     app.with_event_bus(bus)
 }
 
-#[cfg(feature = "view")]
+#[cfg(feature = "inertia")]
 pub(super) fn boot_view(mut app: App, config: &syathir_core::config::AppConfig) -> App {
     let engine = syathir_http::view::ViewEngine::default();
     app = app.with_view_engine(engine.clone());
@@ -476,7 +476,7 @@ pub(super) fn boot_view(mut app: App, config: &syathir_core::config::AppConfig) 
     app
 }
 
-#[cfg(feature = "limiter")]
+#[cfg(feature = "services")]
 pub(super) async fn boot_limiter(app: App, ctx: &BootCtx<'_>) -> syathir_core::Result<App> {
     let config = ctx.config;
     let limiter_driver = std::env::var("LIMITER_DRIVER")
@@ -490,7 +490,7 @@ pub(super) async fn boot_limiter(app: App, ctx: &BootCtx<'_>) -> syathir_core::R
     match limiter_driver.as_str() {
         "" | "memory" => {}
         "database" | "db" => {
-            #[cfg(all(feature = "database-limiter", feature = "orm"))]
+            #[cfg(all(feature = "services", feature = "orm"))]
             {
                 let Some(ref db) = ctx.maybe_db else {
                     return Err(syathir_core::SyathirError::Config(
@@ -508,16 +508,16 @@ pub(super) async fn boot_limiter(app: App, ctx: &BootCtx<'_>) -> syathir_core::R
                 }
                 limiter = limiter.with_driver(std::sync::Arc::new(driver));
             }
-            #[cfg(not(all(feature = "database-limiter", feature = "orm")))]
+            #[cfg(not(all(feature = "services", feature = "orm")))]
             {
                 return Err(syathir_core::SyathirError::Config(
-                    "LIMITER_DRIVER=database requires the `database-limiter` and `orm` features to be enabled"
+                    "LIMITER_DRIVER=database requires the `limiter` and `orm` features to be enabled"
                         .into(),
                 ));
             }
         }
         "redis" => {
-            #[cfg(feature = "redis-limiter")]
+            #[cfg(feature = "redis")]
             {
                 let redis_url = config.cache.redis_url.as_deref().ok_or_else(|| {
                     syathir_core::SyathirError::Config(
@@ -527,10 +527,10 @@ pub(super) async fn boot_limiter(app: App, ctx: &BootCtx<'_>) -> syathir_core::R
                 let driver = syathir_services::limiter::RedisLimiter::new(redis_url)?;
                 limiter = limiter.with_driver(std::sync::Arc::new(driver));
             }
-            #[cfg(not(feature = "redis-limiter"))]
+            #[cfg(not(feature = "redis"))]
             {
                 return Err(syathir_core::SyathirError::Config(
-                    "LIMITER_DRIVER=redis requires the `redis-limiter` feature to be enabled"
+                    "LIMITER_DRIVER=redis requires the `redis` feature to be enabled"
                         .into(),
                 ));
             }

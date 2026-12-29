@@ -39,10 +39,15 @@ src/
   modules/            # Bounded Contexts (Pure Modular Monolith slices)
     mod.rs
     <module_name>/
-      mod.rs          # Module lifecycle implementation (implements Module)
+      mod.rs          # Module lifecycle & router registration (implements Module)
       api.rs          # ONLY permitted cross-module public contract & events
-      domain.rs       # Internal business logic and database models (pub(crate))
-      routes.rs       # Axum route handlers and FormRequest validation DTOs
+      controllers.rs  # Axum HTTP controllers & route handlers
+      models.rs       # Domain models & database entities
+      repositories.rs # Typed database queries backed by DbExec & Record
+      requests.rs     # FormRequest input validation & authorization DTOs
+      resources.rs    # API response Resource transformers
+      services.rs     # Internal domain business logic
+      pages/          # Optional Inertia.js frontend pages (when Inertia is enabled)
 services/             # Extracted microservices via `syathir split module <name> [--grpc]`
 config/default.toml   # Layered config defaults (overridden by config/{APP_ENV}.toml & .env)
 db/
@@ -65,7 +70,7 @@ App::new()
 ```
 
 - When module A needs data from module B: `use crate::modules::payments::api;`
-- **Strict Prohibition**: Never import internal `domain` or `routes` files across modules.
+- **Strict Prohibition**: Never import internal layer files (`controllers`, `models`, `repositories`, `requests`, `resources`, `services`) across modules.
 - When extraction is required: `syathir split module payments` scaffolds `services/payments/`.
 
 ### FormRequest Validation & Authorization
@@ -145,10 +150,15 @@ src/
   modules/            # Bounded Contexts (Vertical Slice Modular Monolith)
     mod.rs
     <nama_modul>/
-      mod.rs          # Implementasi siklus hidup modul (implements Module)
+      mod.rs          # Implementasi siklus hidup & registrasi router modul (implements Module)
       api.rs          # SATU-SATUNYA kontrak publik yang boleh diakses modul lain
-      domain.rs       # Logika bisnis internal dan entitas database (pub(crate))
-      routes.rs       # Handler endpoint Axum dan DTO validasi FormRequest
+      controllers.rs  # Controller & handler endpoint Axum
+      models.rs       # Model domain & entitas database
+      repositories.rs # Query database bertipe dengan DbExec & Record
+      requests.rs     # DTO validasi & otorisasi FormRequest
+      resources.rs    # Transformer respons API Resource
+      services.rs     # Logika bisnis internal domain
+      pages/          # Halaman frontend Inertia.js opsional (jika Inertia aktif)
 services/             # Microservice hasil ekstraksi `syathir split module <nama> [--grpc]`
 config/default.toml   # Default konfigurasi berlapis (ditimpa config/{APP_ENV}.toml & .env)
 db/
@@ -171,7 +181,7 @@ App::new()
 ```
 
 - Ketika modul A membutuhkan data dari modul B: `use crate::modules::payments::api;`
-- **Larangan Keras**: Dilarang mengimpor file `domain` atau `routes` privat lintas modul.
+- **Larangan Keras**: Dilarang mengimpor file lapisan internal (`controllers`, `models`, `repositories`, `requests`, `resources`, `services`) lintas modul.
 - Saat pemisahan dibutuhkan: `syathir split module payments` men-generate folder `services/payments/`.
 
 ### Validasi & Otorisasi FormRequest

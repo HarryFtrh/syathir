@@ -202,6 +202,40 @@ mod rbac_tests {
         }));
     }
 
+    #[test]
+    fn test_abac_forbid_owner_enforces_maker_checker() {
+        let policy = RbacPolicy::default();
+        let rule = AbacRule::for_permission("po.approve").forbid_owner();
+        let perms = vec!["po.approve"];
+
+        let same_user = AbacContext::new().with_user_id(10).with_owner_id(10);
+        assert!(!policy.allows_abac(
+            &["manager"],
+            &perms,
+            "po.approve",
+            std::slice::from_ref(&rule),
+            &same_user
+        ));
+
+        let missing_owner = AbacContext::new().with_user_id(10);
+        assert!(!policy.allows_abac(
+            &["manager"],
+            &perms,
+            "po.approve",
+            std::slice::from_ref(&rule),
+            &missing_owner
+        ));
+
+        let different_approver = AbacContext::new().with_user_id(20).with_owner_id(10);
+        assert!(policy.allows_abac(
+            &["manager"],
+            &perms,
+            "po.approve",
+            std::slice::from_ref(&rule),
+            &different_approver
+        ));
+    }
+
     #[cfg(feature = "database")]
     #[tokio::test]
     async fn test_database_rbac_multi_role_scoped_cache_and_deny() {

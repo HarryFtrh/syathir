@@ -434,13 +434,17 @@ impl OpenSearchEngine {
                     } else {
                         64 * 1024
                     };
-                    let text = crate::search::engine::read_http_text_bounded(
+                    let text_res = crate::search::engine::read_http_text_bounded(
                         resp,
                         max_bytes,
                         &format!("OpenSearch {op}"),
                     )
-                    .await
-                    .unwrap_or_default();
+                    .await;
+                    let text = if status.is_success() {
+                        text_res?
+                    } else {
+                        text_res.unwrap_or_default()
+                    };
                     if !is_retryable_status(status) || attempt + 1 >= max_attempts {
                         return Ok((status, text));
                     }

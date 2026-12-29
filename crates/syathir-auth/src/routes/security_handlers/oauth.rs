@@ -32,7 +32,13 @@ pub async fn oauth_authorize(
         "_syathir_oauth_state={state}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600{secure}"
     );
     let body = if let Some(Extension(store)) = state_store {
-        store.store(&state, &verifier, 600).await;
+        if let Err(err) = store.try_store(&state, &verifier, 600).await {
+            tracing::error!(error = %err, "Failed to persist OAuth authorization state");
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "OAuth state store is temporarily unavailable",
+            );
+        }
         json!({ "authorize_url": url, "state": state })
     } else {
         json!({ "authorize_url": url, "state": state, "code_verifier": verifier })
@@ -111,9 +117,20 @@ pub(in crate::routes) async fn finish_oauth_user_login(
                         );
                     };
                     let pending_token = format!("mfa_pending:{rand_part}");
-                    state_store
-                        .store(&pending_token, &user.id.to_string(), 300)
-                        .await;
+                    if let Err(err) = state_store
+                        .try_store(&pending_token, &user.id.to_string(), 300)
+                        .await
+                    {
+                        tracing::error!(
+                            error = %err,
+                            user_id = user.id,
+                            "Failed to persist OAuth MFA pending token"
+                        );
+                        return json_err(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "Authentication state store is temporarily unavailable",
+                        );
+                    }
                     return (
                         StatusCode::FORBIDDEN,
                         Json(json!({

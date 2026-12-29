@@ -291,21 +291,21 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
                     .extension("error", serde_json::json!("CSRF origin mismatch"))
                     .into_response();
             }
+            let app_state = req.extensions().get::<Arc<syathir_core::AppState>>();
             let origin_is_https = origin.starts_with("https://");
             let peer_is_trusted = req
                 .extensions()
                 .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
                 .is_some_and(|ci| {
-                    let trusted: Vec<String> = std::env::var("TRUSTED_PROXIES")
-                        .ok()
-                        .map(|raw| {
-                            raw.split(',')
-                                .map(|s| s.trim().to_string())
-                                .filter(|s| !s.is_empty())
-                                .collect()
-                        })
-                        .unwrap_or_else(syathir_core::proxy::default_trusted_proxies);
-                    syathir_core::proxy::is_trusted_proxy(&ci.0.ip(), &trusted)
+                    if let Some(state) = app_state {
+                        syathir_core::proxy::is_trusted_proxy(
+                            &ci.0.ip(),
+                            &state.app_config.server.trusted_proxies,
+                        )
+                    } else {
+                        let trusted = syathir_core::config::parse_trusted_proxies_from_env();
+                        syathir_core::proxy::is_trusted_proxy(&ci.0.ip(), &trusted)
+                    }
                 });
             let req_is_https = csrf.config.cookie_secure
                 || req.uri().scheme_str() == Some("https")
@@ -331,14 +331,31 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
                     .and_then(|v| v.to_str().ok())
                     .map(|h| h.trim().eq_ignore_ascii_case(origin_host))
                     .unwrap_or(false);
-            let allowed_cors = std::env::var("CORS_ALLOWED_ORIGINS")
-                .ok()
-                .map(|raw| {
-                    raw.split(',')
-                        .map(str::trim)
-                        .any(|o| !o.is_empty() && o != "*" && o.eq_ignore_ascii_case(origin))
-                })
-                .unwrap_or(false);
+            let allowed_cors = if let Some(state) = app_state {
+                state
+                    .app_config
+                    .cors
+                    .allowed_origins
+                    .iter()
+                    .map(String::as_str)
+                    .map(str::trim)
+                    .any(|pat| {
+                        !pat.is_empty()
+                            && pat != "*"
+                            && crate::app::origin_matches_pattern(origin, pat)
+                    })
+            } else {
+                std::env::var("CORS_ALLOWED_ORIGINS")
+                    .ok()
+                    .map(|raw| {
+                        raw.split(',').map(str::trim).any(|pat| {
+                            !pat.is_empty()
+                                && pat != "*"
+                                && crate::app::origin_matches_pattern(origin, pat)
+                        })
+                    })
+                    .unwrap_or(false)
+            };
             if !host_matches && !allowed_cors {
                 return crate::problem::ProblemDetails::new(StatusCode::FORBIDDEN, "Forbidden")
                     .r#type(syathir_core::problem_type_uri("csrf-origin-mismatch"))
@@ -492,5 +509,50 @@ mod tests {
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn test_csrf_uses_app_state_cors_patterns_and_rejects_wildcard_star() {
+        let csrf = CsrfProtection::new();
+        let token = csrf.generate_token();
+
+        let mut cfg = syathir_core::AppConfig::default();
+        cfg.cors.allowed_origins = vec![
+            "*".to_string(),
+            "https://*.trusted.example.com".to_string(),
+        ];
+        let state = Arc::new(syathir_core::AppState::new(cfg));
+
+        let app = Router::new()
+            .route("/submit", post(|| async { "success" }))
+            .layer(from_fn(csrf_middleware))
+            .layer(axum::Extension(csrf))
+            .layer(axum::Extension(state));
+
+        // Subdomain pattern in AppState should be allowed.
+        let allowed_req = Request::builder()
+            .uri("/submit")
+            .method("POST")
+            .header("host", "api.example.com")
+            .header("origin", "https://app.trusted.example.com")
+            .header("cookie", format!("_syathir_csrf={token}"))
+            .header("x-csrf-token", &token)
+            .body(Body::empty())
+            .unwrap();
+        let allowed_resp = app.clone().oneshot(allowed_req).await.unwrap();
+        assert_eq!(allowed_resp.status(), StatusCode::OK);
+
+        // Bare "*" in AppState must NOT allow arbitrary origins.
+        let denied_req = Request::builder()
+            .uri("/submit")
+            .method("POST")
+            .header("host", "api.example.com")
+            .header("origin", "https://evil.example.net")
+            .header("cookie", format!("_syathir_csrf={token}"))
+            .header("x-csrf-token", &token)
+            .body(Body::empty())
+            .unwrap();
+        let denied_resp = app.oneshot(denied_req).await.unwrap();
+        assert_eq!(denied_resp.status(), StatusCode::FORBIDDEN);
     }
 }

@@ -190,96 +190,97 @@ impl RedisScheduleLockDriver {
     }
 
     async fn acquire_with_owner(&self, key: &str, owner: &str, ttl: Duration) -> Result<bool> {
-        let (mut conn, epoch) = self.conn.get_with_epoch().await.map_err(|e| {
-            SyathirError::Internal(format!("Redis schedule lock connection error: {e}"))
-        })?;
-
         let redis_key = format!("{}{key}", self.prefix);
+        let owner = owner.to_string();
         let ttl_ms = u64::try_from(ttl.as_millis().max(1)).unwrap_or(u64::MAX);
 
-        let res: Option<String> = match redis::cmd("SET")
-            .arg(&redis_key)
-            .arg(owner)
-            .arg("NX")
-            .arg("PX")
-            .arg(ttl_ms)
-            .query_async(&mut conn)
+        let res: Option<String> = self
+            .conn
+            .exec_no_retry(|mut conn| {
+                let redis_key = redis_key.clone();
+                let owner = owner.clone();
+                async move {
+                    redis::cmd("SET")
+                        .arg(&redis_key)
+                        .arg(&owner)
+                        .arg("NX")
+                        .arg("PX")
+                        .arg(ttl_ms)
+                        .query_async(&mut conn)
+                        .await
+                }
+            })
             .await
-        {
-            Ok(v) => v,
-            Err(e) => {
-                self.conn.invalidate_if_epoch(epoch).await;
-                return Err(SyathirError::Internal(format!(
-                    "Redis schedule lock acquire error: {e}"
-                )));
-            }
-        };
+            .map_err(|e| {
+                SyathirError::Internal(format!("Redis schedule lock acquire error: {e}"))
+            })?;
 
         Ok(res.as_deref() == Some("OK"))
     }
 
     async fn extend_with_owner(&self, key: &str, owner: &str, ttl: Duration) -> Result<bool> {
-        let (mut conn, epoch) = self.conn.get_with_epoch().await.map_err(|e| {
-            SyathirError::Internal(format!("Redis schedule lock connection error: {e}"))
-        })?;
-
         let redis_key = format!("{}{key}", self.prefix);
+        let owner = owner.to_string();
         let ttl_ms = u64::try_from(ttl.as_millis().max(1)).unwrap_or(u64::MAX);
-        let script = redis::Script::new(
-            r#"
-            if redis.call("GET", KEYS[1]) == ARGV[1] then
-                return redis.call("PEXPIRE", KEYS[1], ARGV[2])
-            else
-                return 0
-            end
-            "#,
-        );
-        let updated: i64 = match script
-            .key(&redis_key)
-            .arg(owner)
-            .arg(ttl_ms)
-            .invoke_async(&mut conn)
+        let updated: i64 = self
+            .conn
+            .exec_no_retry(|mut conn| {
+                let redis_key = redis_key.clone();
+                let owner = owner.clone();
+                async move {
+                    let script = redis::Script::new(
+                        r#"
+                        if redis.call("GET", KEYS[1]) == ARGV[1] then
+                            return redis.call("PEXPIRE", KEYS[1], ARGV[2])
+                        else
+                            return 0
+                        end
+                        "#,
+                    );
+                    script
+                        .key(&redis_key)
+                        .arg(&owner)
+                        .arg(ttl_ms)
+                        .invoke_async(&mut conn)
+                        .await
+                }
+            })
             .await
-        {
-            Ok(v) => v,
-            Err(e) => {
-                self.conn.invalidate_if_epoch(epoch).await;
-                return Err(SyathirError::Internal(format!(
-                    "Redis schedule lock extend error: {e}"
-                )));
-            }
-        };
+            .map_err(|e| {
+                SyathirError::Internal(format!("Redis schedule lock extend error: {e}"))
+            })?;
 
         Ok(updated > 0)
     }
 
     async fn release_with_owner(&self, key: &str, owner: &str) -> Result<()> {
-        let (mut conn, epoch) = self.conn.get_with_epoch().await.map_err(|e| {
-            SyathirError::Internal(format!("Redis schedule lock connection error: {e}"))
-        })?;
-
         let redis_key = format!("{}{key}", self.prefix);
-
-        let script = redis::Script::new(
-            r#"
-            if redis.call("GET", KEYS[1]) == ARGV[1] then
-                return redis.call("DEL", KEYS[1])
-            else
-                return 0
-            end
-            "#,
-        );
-        if let Err(e) = script
-            .key(&redis_key)
-            .arg(owner)
-            .invoke_async::<i64>(&mut conn)
+        let owner = owner.to_string();
+        self.conn
+            .exec_no_retry(|mut conn| {
+                let redis_key = redis_key.clone();
+                let owner = owner.clone();
+                async move {
+                    let script = redis::Script::new(
+                        r#"
+                        if redis.call("GET", KEYS[1]) == ARGV[1] then
+                            return redis.call("DEL", KEYS[1])
+                        else
+                            return 0
+                        end
+                        "#,
+                    );
+                    script
+                        .key(&redis_key)
+                        .arg(&owner)
+                        .invoke_async::<i64>(&mut conn)
+                        .await
+                }
+            })
             .await
-        {
-            self.conn.invalidate_if_epoch(epoch).await;
-            return Err(SyathirError::Internal(format!(
-                "Redis schedule lock release error: {e}"
-            )));
-        }
+            .map_err(|e| {
+                SyathirError::Internal(format!("Redis schedule lock release error: {e}"))
+            })?;
 
         Ok(())
     }
@@ -481,26 +482,20 @@ impl DatabaseScheduleLockDriver {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
         let now_ms = syathir_core::current_timestamp_ms();
         let new_expires_ms =
             now_ms.saturating_add(i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX));
 
-        let upd_sql = if pg {
-            format!(
-                "UPDATE {table} SET expires_at_ms = $1 WHERE lock_key = $2 AND owner = $3 AND expires_at_ms > $4"
-            )
-        } else {
-            format!(
-                "UPDATE {table} SET expires_at_ms = ? WHERE lock_key = ? AND owner = ? AND expires_at_ms > ?"
-            )
-        };
+        let raw_sql = format!(
+            "UPDATE {table} SET expires_at_ms = ? WHERE lock_key = ? AND owner = ? AND expires_at_ms > ?"
+        );
+        let upd_sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
 
         let res = self
             .db
             .execute(Statement::from_sql_and_values(
                 backend,
-                &upd_sql,
+                upd_sql.as_ref(),
                 [
                     new_expires_ms.into(),
                     key.to_string().into(),
@@ -518,18 +513,14 @@ impl DatabaseScheduleLockDriver {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
-        let del_sql = if pg {
-            format!("DELETE FROM {table} WHERE lock_key = $1 AND owner = $2")
-        } else {
-            format!("DELETE FROM {table} WHERE lock_key = ? AND owner = ?")
-        };
+        let raw_sql = format!("DELETE FROM {table} WHERE lock_key = ? AND owner = ?");
+        let del_sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
 
         self.db
             .execute(Statement::from_sql_and_values(
                 backend,
-                &del_sql,
+                del_sql.as_ref(),
                 [key.to_string().into(), owner.to_string().into()],
             ))
             .await

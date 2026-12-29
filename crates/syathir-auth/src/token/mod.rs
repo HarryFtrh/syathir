@@ -294,15 +294,10 @@ impl TokenStore for DatabaseTokenStore {
 
         let backend = self.db.get_database_backend();
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
-        let (p1, p2, p3, p4) = if pg {
-            ("$1", "$2", "$3", "$4")
-        } else {
-            ("?", "?", "?", "?")
-        };
-        let sql = format!(
-            "INSERT INTO {table} (token_hash, subject, created_at, expires_at) VALUES ({p1}, {p2}, {p3}, {p4})"
+        let raw = format!(
+            "INSERT INTO {table} (token_hash, subject, created_at, expires_at) VALUES (?, ?, ?, ?)"
         );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw);
 
         let values = [
             hashed.into(),
@@ -312,7 +307,11 @@ impl TokenStore for DatabaseTokenStore {
         ];
 
         self.db
-            .execute(Statement::from_sql_and_values(backend, &sql, values))
+            .execute(Statement::from_sql_and_values(
+                backend,
+                sql.as_ref(),
+                values,
+            ))
             .await
             .map_err(|e| {
                 syathir_core::SyathirError::Database(format!(
@@ -328,18 +327,14 @@ impl TokenStore for DatabaseTokenStore {
         let hashed = hash_token(token);
         let backend = self.db.get_database_backend();
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
-        let p1 = if backend == syathir_orm::DatabaseBackend::Postgres {
-            "$1"
-        } else {
-            "?"
-        };
-        let sql = format!("SELECT subject, expires_at FROM {table} WHERE token_hash = {p1}");
+        let raw = format!("SELECT subject, expires_at FROM {table} WHERE token_hash = ?");
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw);
 
         let row = self
             .db
             .query_one(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [hashed.clone().into()],
             ))
             .await
@@ -377,17 +372,13 @@ impl TokenStore for DatabaseTokenStore {
         let hashed = hash_token(token);
         let backend = self.db.get_database_backend();
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
-        let p1 = if backend == syathir_orm::DatabaseBackend::Postgres {
-            "$1"
-        } else {
-            "?"
-        };
-        let sql = format!("DELETE FROM {table} WHERE token_hash = {p1}");
+        let raw = format!("DELETE FROM {table} WHERE token_hash = ?");
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw);
 
         self.db
             .execute(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [hashed.into()],
             ))
             .await
@@ -404,18 +395,14 @@ impl TokenStore for DatabaseTokenStore {
         use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
-        let p1 = if backend == syathir_orm::DatabaseBackend::Postgres {
-            "$1"
-        } else {
-            "?"
-        };
-        let sql = format!("DELETE FROM {table} WHERE subject = {p1}");
+        let raw = format!("DELETE FROM {table} WHERE subject = ?");
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw);
 
         let res = self
             .db
             .execute(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [subject.to_string().into()],
             ))
             .await
@@ -462,22 +449,6 @@ impl RedisTokenStore {
         self.ttl = ttl;
         self
     }
-
-    async fn conn(&self) -> Result<redis::aio::MultiplexedConnection> {
-        self.conn.get().await.map_err(|e| {
-            syathir_core::SyathirError::Database(format!("Redis token connection error: {e}"))
-        })
-    }
-
-    async fn conn_with_epoch(&self) -> Result<(redis::aio::MultiplexedConnection, u64)> {
-        self.conn.get_with_epoch().await.map_err(|e| {
-            syathir_core::SyathirError::Database(format!("Redis token connection error: {e}"))
-        })
-    }
-
-    async fn reset_conn(&self) {
-        self.conn.invalidate().await;
-    }
 }
 
 #[cfg(feature = "redis")]
@@ -489,37 +460,28 @@ impl TokenStore for RedisTokenStore {
         let hashed = hash_token(&token);
         let ttl_secs = ttl.unwrap_or(self.ttl).as_secs().max(1);
         let ttl_i64 = i64::try_from(ttl_secs).unwrap_or(i64::MAX);
-        let (mut conn, mut epoch) = self.conn_with_epoch().await?;
         let tok_key = format!("{}:t:{hashed}", self.prefix);
         let subj_key = format!("{}:s:{subject}", self.prefix);
-        match conn.set_ex::<_, _, ()>(&tok_key, subject, ttl_secs).await {
-            Ok(()) => {}
-            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
-                self.conn.invalidate_if_epoch(epoch).await;
-                let (fresh, fresh_epoch) = self.conn_with_epoch().await?;
-                conn = fresh;
-                epoch = fresh_epoch;
-                if let Err(err) = conn.set_ex::<_, _, ()>(&tok_key, subject, ttl_secs).await {
-                    self.conn.invalidate_if_epoch(epoch).await;
-                    return Err(syathir_core::SyathirError::Database(err.to_string()));
+        let subject_owned = subject.to_string();
+        self.conn
+            .exec_with_retry(|mut conn| {
+                let tok_key = tok_key.clone();
+                let subj_key = subj_key.clone();
+                let hashed = hashed.clone();
+                let subject_owned = subject_owned.clone();
+                async move {
+                    conn.set_ex::<_, _, ()>(&tok_key, &subject_owned, ttl_secs)
+                        .await?;
+                    conn.sadd::<_, _, ()>(&subj_key, &hashed).await?;
+                    let current_ttl: i64 = conn.ttl(&subj_key).await.unwrap_or(-1);
+                    if current_ttl < ttl_i64 {
+                        conn.expire::<_, ()>(&subj_key, ttl_i64).await?;
+                    }
+                    Ok(())
                 }
-            }
-            Err(e) => {
-                self.conn.invalidate_if_epoch(epoch).await;
-                return Err(syathir_core::SyathirError::Database(e.to_string()));
-            }
-        }
-        if let Err(e) = conn.sadd::<_, _, ()>(&subj_key, &hashed).await {
-            self.conn.invalidate_if_epoch(epoch).await;
-            return Err(syathir_core::SyathirError::Database(e.to_string()));
-        }
-        let current_ttl: i64 = conn.ttl(&subj_key).await.unwrap_or(-1);
-        if current_ttl < ttl_i64 {
-            if let Err(e) = conn.expire::<_, ()>(&subj_key, ttl_i64).await {
-                self.conn.invalidate_if_epoch(epoch).await;
-                return Err(syathir_core::SyathirError::Database(e.to_string()));
-            }
-        }
+            })
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
         Ok(token)
     }
 
@@ -527,72 +489,69 @@ impl TokenStore for RedisTokenStore {
         use redis::AsyncCommands;
         let hashed = hash_token(token);
         let tok_key = format!("{}:t:{hashed}", self.prefix);
-        let mut conn = self.conn().await?;
-        let res: std::result::Result<Option<String>, redis::RedisError> = conn.get(&tok_key).await;
-        match res {
-            Ok(subj) => Ok(subj),
-            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
-                self.reset_conn().await;
-                let mut fresh = self.conn().await?;
-                fresh
-                    .get(&tok_key)
-                    .await
-                    .map_err(|err| syathir_core::SyathirError::Database(err.to_string()))
-            }
-            Err(e) => Err(syathir_core::SyathirError::Database(e.to_string())),
-        }
+        self.conn
+            .exec_with_retry(|mut conn| {
+                let tok_key = tok_key.clone();
+                async move { conn.get(&tok_key).await }
+            })
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))
     }
 
     async fn revoke(&self, token: &str) -> Result<()> {
         use redis::AsyncCommands;
         let hashed = hash_token(token);
         let tok_key = format!("{}:t:{hashed}", self.prefix);
-        let mut conn = self.conn().await?;
-        let subj: Option<String> = conn.get(&tok_key).await.ok().flatten();
-        match conn.del::<_, ()>(&tok_key).await {
-            Ok(()) => {}
-            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
-                self.reset_conn().await;
-                conn = self.conn().await?;
-                let _: () = conn
-                    .del(&tok_key)
-                    .await
-                    .map_err(|err| syathir_core::SyathirError::Database(err.to_string()))?;
-            }
-            Err(e) => return Err(syathir_core::SyathirError::Database(e.to_string())),
-        }
-        if let Some(s) = subj {
-            let subj_key = format!("{}:s:{s}", self.prefix);
-            let _: () = conn.srem(&subj_key, &hashed).await.unwrap_or(());
-        }
-        Ok(())
+        let subj: Option<String> = self
+            .conn
+            .exec_with_retry(|mut conn| {
+                let tok_key = tok_key.clone();
+                async move { conn.get(&tok_key).await }
+            })
+            .await
+            .ok()
+            .flatten();
+        let prefix = self.prefix.clone();
+        self.conn
+            .exec_with_retry(|mut conn| {
+                let tok_key = tok_key.clone();
+                let subj = subj.clone();
+                let hashed = hashed.clone();
+                let prefix = prefix.clone();
+                async move {
+                    let _: () = conn.del(&tok_key).await?;
+                    if let Some(ref s) = subj {
+                        let subj_key = format!("{prefix}:s:{s}");
+                        let _: () = conn.srem(&subj_key, &hashed).await.unwrap_or(());
+                    }
+                    Ok(())
+                }
+            })
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))
     }
 
     async fn revoke_all_for_subject(&self, subject: &str) -> Result<usize> {
         use redis::AsyncCommands;
         let subj_key = format!("{}:s:{subject}", self.prefix);
-        let mut conn = self.conn().await?;
-        let hashes: Vec<String> = match conn.smembers(&subj_key).await {
-            Ok(h) => h,
-            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
-                self.reset_conn().await;
-                conn = self.conn().await?;
-                conn.smembers(&subj_key)
-                    .await
-                    .map_err(|err| syathir_core::SyathirError::Database(err.to_string()))?
-            }
-            Err(e) => return Err(syathir_core::SyathirError::Database(e.to_string())),
-        };
-        let count = hashes.len();
-        for h in &hashes {
-            let token_key = format!("{}:t:{h}", self.prefix);
-            let _: () = conn
-                .del(&token_key)
-                .await
-                .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
-        }
-        let _: () = conn.del(&subj_key).await.unwrap_or(());
-        Ok(count)
+        let prefix = self.prefix.clone();
+        self.conn
+            .exec_with_retry(|mut conn| {
+                let subj_key = subj_key.clone();
+                let prefix = prefix.clone();
+                async move {
+                    let hashes: Vec<String> = conn.smembers(&subj_key).await?;
+                    let count = hashes.len();
+                    for h in &hashes {
+                        let token_key = format!("{prefix}:t:{h}");
+                        let _: () = conn.del(&token_key).await?;
+                    }
+                    let _: () = conn.del(&subj_key).await.unwrap_or(());
+                    Ok(count)
+                }
+            })
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))
     }
 }
 

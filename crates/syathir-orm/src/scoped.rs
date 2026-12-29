@@ -1,4 +1,8 @@
-use crate::db::{apply_postgres_rls_scopes, validate_scope_pairs, Backend, Db};
+use crate::db::{
+    apply_postgres_rls_scopes, is_retryable_tx_error, validate_scope_pairs, Backend, Db,
+    IsolationLevel, TxOptions,
+};
+use std::time::Duration;
 use crate::driver::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, TransactionTrait,
 };
@@ -31,7 +35,7 @@ pub struct ScopedTx {
     string_scopes: Vec<String>,
 }
 
-fn scope_key_matches(stored: &str, candidate: &str) -> bool {
+pub(crate) fn scope_key_matches(stored: &str, candidate: &str) -> bool {
     stored.eq_ignore_ascii_case(candidate)
         || candidate
             .strip_suffix("_id")
@@ -195,6 +199,20 @@ impl ScopedDb {
             Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
         >,
     {
+        self.transaction_with_options(TxOptions::default(), f).await
+    }
+
+    /// Run a scoped transaction configured with [`TxOptions`] (isolation level, read-only,
+    /// deferrable, lock/statement timeouts on PostgreSQL) while enforcing active scopes on
+    /// [`ScopedTx`] and PostgreSQL `SET LOCAL` RLS.
+    pub async fn transaction_with_options<F, T>(&self, opts: TxOptions, f: F) -> Result<T>
+    where
+        F: for<'c> FnOnce(
+            &'c ScopedTx,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
+        >,
+    {
         let txn = self
             .conn
             .begin()
@@ -202,8 +220,29 @@ impl ScopedDb {
             .map_err(|e| SyathirError::Database(e.to_string()))?;
 
         if self.backend() == Backend::Postgres {
+            let sql = opts.postgres_set_transaction_sql();
+            txn.execute_unprepared(&sql)
+                .await
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+            for timeout_sql in opts.postgres_timeout_sqls() {
+                txn.execute_unprepared(&timeout_sql)
+                    .await
+                    .map_err(|e| SyathirError::Database(e.to_string()))?;
+            }
             apply_postgres_rls_scopes(&txn, &self.scopes).await?;
         } else {
+            if opts.read_only
+                || opts.isolation != IsolationLevel::ReadCommitted
+                || opts.lock_timeout.is_some()
+                || opts.statement_timeout.is_some()
+            {
+                tracing::warn!(
+                    backend = self.backend().as_str(),
+                    isolation = ?opts.isolation,
+                    read_only = opts.read_only,
+                    "TxOptions isolation/read_only/timeout settings are only enforced on PostgreSQL"
+                );
+            }
             crate::db::warn_rls_unsupported_once(self.backend());
         }
 
@@ -227,6 +266,63 @@ impl ScopedDb {
                 Err(err)
             }
         }
+    }
+
+    /// Run a scoped [`TxOptions`] transaction with automatic retry on transient `40001` /
+    /// serialization or deadlock conflicts.
+    pub async fn transaction_with_options_retry<F, T>(
+        &self,
+        opts: TxOptions,
+        max_attempts: u32,
+        base_delay: Duration,
+        f: F,
+    ) -> Result<T>
+    where
+        F: for<'c> Fn(
+            &'c ScopedTx,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
+        >,
+    {
+        let attempts = max_attempts.max(1);
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
+            match self.transaction_with_options(opts, &f).await {
+                Ok(v) => return Ok(v),
+                Err(err) if attempt < attempts && is_retryable_tx_error(&err) => {
+                    let delay = crate::db::retry_backoff_delay(base_delay, attempt);
+                    tracing::warn!(
+                        attempt,
+                        max_attempts = attempts,
+                        delay_ms = delay.as_millis() as u64,
+                        isolation = opts.isolation.as_sql(),
+                        error = %err,
+                        "transient scoped transaction conflict — retrying"
+                    );
+                    tokio::time::sleep(delay).await;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    /// Convenience wrapper for running a `SERIALIZABLE` scoped transaction with retry on `40001` / deadlock.
+    pub async fn transaction_serializable_retry<F, T>(
+        &self,
+        max_attempts: u32,
+        base_delay: Duration,
+        f: F,
+    ) -> Result<T>
+    where
+        F: for<'c> Fn(
+            &'c ScopedTx,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
+        >,
+    {
+        self.transaction_with_options_retry(TxOptions::serializable(), max_attempts, base_delay, f)
+            .await
     }
 }
 
@@ -284,6 +380,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ScopedDb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sql::SqlExt;
 
     #[test]
     fn parse_scope_value_preserves_leading_zeros() {
@@ -310,5 +407,216 @@ mod tests {
             parse_scope_value("tenant-abc"),
             crate::Value::String(Some(Box::new("tenant-abc".to_string())))
         );
+    }
+
+    #[tokio::test]
+    async fn scoped_db_transaction_with_options_enforces_scope_and_rollback() {
+        let db = Db::memory().await.unwrap();
+        db.exec(
+            "CREATE TABLE invoices (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, status TEXT NOT NULL, amount INTEGER NOT NULL)",
+            (),
+        )
+        .await
+        .unwrap();
+        db.table("invoices")
+            .insert_many(
+                &["tenant_id", "status", "amount"],
+                &[
+                    vec![1i64.into(), "open".into(), 100i64.into()],
+                    vec![2i64.into(), "open".into(), 999i64.into()],
+                ],
+            )
+            .await
+            .unwrap();
+
+        let t1 = db.for_tenant("1").unwrap();
+
+        // ScopedTx must reject cross-tenant / missing-tenant inserts (fail-closed),
+        // enforce tenant_id = 1 even when caller adds an OR predicate, and commit cleanly.
+        let count_seen = t1
+            .transaction_with_options(TxOptions::default(), |tx| {
+                Box::pin(async move {
+                    // Attempting to insert for tenant 2 inside tenant 1's ScopedTx must fail closed.
+                    let spoof = tx
+                        .table("invoices")
+                        .insert(&[
+                            ("tenant_id", 2i64.into()),
+                            ("status", "spoof".into()),
+                            ("amount", 1i64.into()),
+                        ])
+                        .await;
+                    assert!(
+                        matches!(spoof, Err(SyathirError::Forbidden)),
+                        "cross-tenant insert inside ScopedTx must fail closed with Forbidden"
+                    );
+
+                    tx.table("invoices")
+                        .insert(&[
+                            ("tenant_id", 1i64.into()),
+                            ("status", "draft".into()),
+                            ("amount", 250i64.into()),
+                        ])
+                        .await?;
+                    // Attempt OR-precedence bypass inside ScopedTx — locked GlobalScope must block tenant 2.
+                    let rows = tx
+                        .table("invoices")
+                        .where_eq("status", "open")
+                        .or_where_eq("status", "draft")
+                        .rows()
+                        .await?;
+                    Ok(rows.len())
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(count_seen, 2, "tenant 1 must see only its own 2 rows, never tenant 2");
+
+        // Returning Err from transaction_with_options must roll back all writes.
+        let rollback_res: Result<()> = t1
+            .transaction_with_options(TxOptions::default(), |tx| {
+                Box::pin(async move {
+                    tx.table("invoices")
+                        .insert(&[
+                            ("tenant_id", 1i64.into()),
+                            ("status", "should_rollback".into()),
+                            ("amount", 500i64.into()),
+                        ])
+                        .await?;
+                    Err(SyathirError::Validation("forced rollback".into()))
+                })
+            })
+            .await;
+        assert!(rollback_res.is_err());
+
+        let rolled_back = t1
+            .table("invoices")
+            .where_eq("status", "should_rollback")
+            .count()
+            .await
+            .unwrap();
+        assert_eq!(rolled_back, 0, "failed ScopedTx must roll back writes");
+
+        // Tenant 2's row must remain completely untouched.
+        let t2_rows = db.for_tenant("2").unwrap().table("invoices").count().await.unwrap();
+        assert_eq!(t2_rows, 1);
+    }
+
+    #[tokio::test]
+    async fn scoped_db_transaction_serializable_retry_retries_transient_and_aborts_non_retryable() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Arc;
+
+        let db = Db::memory().await.unwrap();
+        db.exec(
+            "CREATE TABLE ledger_entries (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, memo TEXT NOT NULL)",
+            (),
+        )
+        .await
+        .unwrap();
+
+        let scoped = db.for_tenant("7").unwrap();
+        let attempts = Arc::new(AtomicU32::new(0));
+        let attempts_c = attempts.clone();
+
+        let inserted_id = scoped
+            .transaction_serializable_retry(4, Duration::from_millis(1), move |tx| {
+                let attempts_c = attempts_c.clone();
+                Box::pin(async move {
+                    let n = attempts_c.fetch_add(1, Ordering::SeqCst) + 1;
+                    tx.table("ledger_entries")
+                        .insert(&[
+                            ("tenant_id", 7i64.into()),
+                            ("memo", format!("attempt-{n}").into()),
+                        ])
+                        .await?;
+                    if n < 3 {
+                        return Err(SyathirError::Database(
+                            "ERROR 40001: could not serialize access due to concurrent update"
+                                .into(),
+                        ));
+                    }
+                    Ok(n)
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(inserted_id, 3);
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+
+        // Only the final winning attempt's row should be committed (prior 2 rolled back).
+        let rows = scoped.table("ledger_entries").rows().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].try_get::<String>("", "memo").unwrap(), "attempt-3");
+
+        // Non-retryable error must NOT retry (executes exactly once).
+        let non_retry_attempts = Arc::new(AtomicU32::new(0));
+        let non_retry_c = non_retry_attempts.clone();
+        let err = scoped
+            .transaction_serializable_retry(4, Duration::from_millis(1), move |_tx| {
+                let non_retry_c = non_retry_c.clone();
+                Box::pin(async move {
+                    non_retry_c.fetch_add(1, Ordering::SeqCst);
+                    Err::<(), _>(SyathirError::Validation("bad journal balance".into()))
+                })
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SyathirError::Validation(_)));
+        assert_eq!(
+            non_retry_attempts.load(Ordering::SeqCst),
+            1,
+            "non-retryable error must abort immediately on first attempt"
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_db_with_string_scope_binds_numeric_string_and_overrides_existing() {
+        let db = Db::memory().await.unwrap();
+        db.exec(
+            "CREATE TABLE docs (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id TEXT NOT NULL, title TEXT NOT NULL)",
+            (),
+        )
+        .await
+        .unwrap();
+        let scoped = db
+            .for_tenant("12345")
+            .unwrap()
+            .with_string_scope("tenant_id", "12345")
+            .unwrap();
+
+        assert!(scoped.is_string_scope("tenant"));
+        assert!(scoped.is_string_scope("tenant_id"));
+        assert_eq!(scoped.scopes().len(), 1);
+        assert_eq!(scoped.scopes()[0], ("tenant_id".to_string(), "12345".to_string()));
+
+        // Numeric BigInt insert must fail closed because with_string_scope locked tenant_id as String.
+        let wrong_type = scoped
+            .table("docs")
+            .insert(&[("tenant_id", 12345i64.into()), ("title", "bad".into())])
+            .await;
+        assert!(
+            matches!(wrong_type, Err(SyathirError::Forbidden)),
+            "with_string_scope must reject BigInt scope value on insert"
+        );
+
+        scoped
+            .table("docs")
+            .insert(&[("tenant_id", "12345".into()), ("title", "hello".into())])
+            .await
+            .unwrap();
+        // Verify stored SQLite column type is TEXT (not INTEGER) and scoped lookup succeeds.
+        let rows = db
+            .table("docs")
+            .select_raw("typeof(tenant_id) AS ty")
+            .rows()
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].try_get::<String>("", "ty").unwrap(),
+            "text",
+            "with_string_scope must bind all-digit tenant values as SQL String, not BigInt"
+        );
+        assert_eq!(scoped.table("docs").count().await.unwrap(), 1);
     }
 }

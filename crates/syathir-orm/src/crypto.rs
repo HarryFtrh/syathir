@@ -198,12 +198,12 @@ pub fn decrypt_field_with_aad_strict(encoded: &str, aad: &str, secret: &str) -> 
 
 fn strip_versioned_prefix(encoded: &str) -> Option<(u32, &str)> {
     if let Some(after_v2k) = encoded.strip_prefix("enc:v2:k") {
-        let (ver_str, b64) = after_v2k.split_once(':')?;
-        if ver_str.is_empty() || !ver_str.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
+        if let Some((ver_str, b64)) = after_v2k.split_once(':') {
+            if !ver_str.is_empty() && ver_str.bytes().all(|b| b.is_ascii_digit()) {
+                let ver: u32 = ver_str.parse().ok()?;
+                return Some((ver, b64));
+            }
         }
-        let ver: u32 = ver_str.parse().ok()?;
-        return Some((ver, b64));
     }
     let rest = encoded.strip_prefix("enc:v")?;
     let (ver_str, b64) = rest.split_once(':')?;
@@ -275,7 +275,7 @@ impl EncryptionKeyring {
 
     pub fn with_previous_key(mut self, old_secret: impl Into<String>) -> Self {
         let s = old_secret.into();
-        if s.trim().len() >= 16 {
+        if validate_secret_material(&s, "Previous encryption key").is_ok() {
             self.previous_secrets.push((None, s));
         }
         self
@@ -287,7 +287,7 @@ impl EncryptionKeyring {
         old_secret: impl Into<String>,
     ) -> Self {
         let s = old_secret.into();
-        if s.trim().len() >= 16 {
+        if validate_secret_material(&s, "Previous encryption key").is_ok() {
             self.previous_secrets.push((Some(version), s));
         }
         self
@@ -431,11 +431,7 @@ pub fn is_encrypted_field(val: &str) -> bool {
 }
 
 pub fn blind_index(column_context: &str, plaintext: &str, secret: &str) -> Result<String> {
-    if secret.trim().len() < 16 {
-        return Err(SyathirError::Config(
-            "Blind index key must be at least 16 characters".into(),
-        ));
-    }
+    validate_secret_material(secret, "Blind index key")?;
     let normalized = plaintext.trim().to_ascii_lowercase();
     let prk = Zeroizing::new(syathir_core::derive_domain_key(
         secret,
@@ -722,5 +718,40 @@ mod tests {
             .decrypt_with_aad_strict(&upgraded, "other.col")
             .is_err());
         assert!(ring_v3.decrypt(&upgraded).is_err());
+    }
+
+    #[test]
+    fn strip_versioned_prefix_handles_k_prefixed_v2_base64() {
+        assert_eq!(
+            strip_versioned_prefix("enc:v2:kABCD1234"),
+            Some((2, "kABCD1234"))
+        );
+        assert_eq!(
+            strip_versioned_prefix("enc:v2:k3:ABCD1234"),
+            Some((3, "ABCD1234"))
+        );
+    }
+
+    #[test]
+    fn blind_index_and_previous_keys_validate_base64_secret_material() {
+        let short_b64 = format!("base64:{}", STANDARD.encode([1u8; 8]));
+        let invalid_b64 = "base64:not-valid-base64!!!";
+        let valid_b64 = format!("base64:{}", STANDARD.encode([7u8; 32]));
+
+        assert!(blind_index("users.email", "a@b.com", &short_b64).is_err());
+        assert!(blind_index("users.email", "a@b.com", invalid_b64).is_err());
+        assert!(blind_index("users.email", "a@b.com", &valid_b64).is_ok());
+
+        let ring = EncryptionKeyring::new(&valid_b64)
+            .unwrap()
+            .with_previous_key(&short_b64)
+            .with_versioned_previous_key(1, invalid_b64);
+        assert!(ring.previous_secrets.is_empty());
+
+        let ring_valid = EncryptionKeyring::new(&valid_b64)
+            .unwrap()
+            .with_previous_key(&valid_b64)
+            .with_versioned_previous_key(1, &valid_b64);
+        assert_eq!(ring_valid.previous_secrets.len(), 2);
     }
 }

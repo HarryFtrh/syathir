@@ -206,7 +206,11 @@ pub fn render_docs_shell(docs: &[DocItem], active_slug: &str) -> String {
 
     let safe_content = serde_json::to_string(&active_doc.content)
         .unwrap_or_else(|_| "\"\"".to_string())
-        .replace("</", "<\\/");
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
     let safe_title = esc(&active_doc.title);
 
     format!(
@@ -265,7 +269,7 @@ pub fn render_docs_shell(docs: &[DocItem], active_slug: &str) -> String {
         </div>
         <div class="header-actions">
             <input type="text" id="docSearch" placeholder="Filter in page..." onkeyup="filterContent()">
-            <a href="https://github.com/HarryFtrh/syathir" target="_blank" class="raw-link">GitHub &rarr;</a>
+            <a href="https://github.com/HarryFtrh/syathir" target="_blank" rel="noopener noreferrer" class="raw-link">GitHub &rarr;</a>
         </div>
     </header>
 
@@ -280,7 +284,7 @@ pub fn render_docs_shell(docs: &[DocItem], active_slug: &str) -> String {
             <div class="doc-container">
                 <div class="doc-topbar">
                     <span class="doc-slug">{}</span>
-                    <a href="/api/docs/{}" target="_blank" class="raw-link">View Raw Markdown</a>
+                    <a href="/api/docs/{}" target="_blank" rel="noopener noreferrer" class="raw-link">View Raw Markdown</a>
                 </div>
                 <div id="content" class="markdown-body"></div>
             </div>
@@ -440,5 +444,19 @@ mod tests {
         assert!(html.contains("renderMarkdownOffline"));
         assert!(!html.contains("cdn.tailwindcss.com"));
         assert!(!html.contains("cdn.jsdelivr.net"));
+        assert!(html.contains(r#"rel="noopener noreferrer""#));
+    }
+
+    #[test]
+    fn test_render_docs_shell_escapes_inline_script_json() {
+        let docs = vec![DocItem {
+            slug: "xss".to_string(),
+            title: "XSS Test".to_string(),
+            category: "Security".to_string(),
+            content: "</script><img src=x>&\u{2028}\u{2029}<!--".to_string(),
+        }];
+        let html = render_docs_shell(&docs, "xss");
+        assert!(!html.contains("</script><img"));
+        assert!(html.contains(r#"\u003c/script\u003e\u003cimg src=x\u003e\u0026\u2028\u2029\u003c!--"#));
     }
 }

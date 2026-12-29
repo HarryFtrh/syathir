@@ -20,11 +20,21 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --from)
-      START_FROM="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "Error: --from requires a crate name argument" >&2
+        echo "Usage: $0 [--dry-run] [--from <crate-name>] [--delay <seconds>]" >&2
+        exit 1
+      fi
+      START_FROM="$2"
       shift 2
       ;;
     --delay)
-      DELAY_SECS="${2:-10}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "Error: --delay requires a numeric seconds argument" >&2
+        echo "Usage: $0 [--dry-run] [--from <crate-name>] [--delay <seconds>]" >&2
+        exit 1
+      fi
+      DELAY_SECS="$2"
       shift 2
       ;;
     *)
@@ -98,5 +108,10 @@ for CRATE in "${CRATES[@]}"; do
     cleanup_cli_docs
   fi
 done
+
+if [[ "$STARTED" == "false" ]]; then
+  echo "Error: --from crate '$START_FROM' did not match any crate in CRATES." >&2
+  exit 1
+fi
 
 echo "Done! Processed $TOTAL Syathir workspace crates."

@@ -159,20 +159,19 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
         let expires_ms: Option<i64> = session.expires_at.map(|dt| dt.timestamp_millis());
 
         let backend = self.db.backend();
-        let ph = |i: usize| syathir_orm::sql_placeholder(backend, i);
-        let vals_placeholders = (1..=9).map(ph).collect::<Vec<_>>().join(", ");
-        let sql = match backend {
+        let raw_sql = match backend {
             syathir_orm::Backend::MySql => format!(
                 "INSERT INTO {table} (session_id, user_id, ip_address, user_agent, scopes_json, created_at_ms, last_used_at_ms, expires_at_ms, refresh_family_id, revoked_at_ms) \
-                 VALUES ({vals_placeholders}, NULL) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL) \
                  ON DUPLICATE KEY UPDATE ip_address = VALUES(ip_address), user_agent = VALUES(user_agent), scopes_json = VALUES(scopes_json), last_used_at_ms = VALUES(last_used_at_ms), expires_at_ms = VALUES(expires_at_ms), refresh_family_id = COALESCE(VALUES(refresh_family_id), refresh_family_id)"
             ),
             _ => format!(
                 "INSERT INTO {table} (session_id, user_id, ip_address, user_agent, scopes_json, created_at_ms, last_used_at_ms, expires_at_ms, refresh_family_id, revoked_at_ms) \
-                 VALUES ({vals_placeholders}, NULL) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL) \
                  ON CONFLICT (session_id) DO UPDATE SET ip_address = EXCLUDED.ip_address, user_agent = EXCLUDED.user_agent, scopes_json = EXCLUDED.scopes_json, last_used_at_ms = EXCLUDED.last_used_at_ms, expires_at_ms = EXCLUDED.expires_at_ms, refresh_family_id = COALESCE(EXCLUDED.refresh_family_id, {table}.refresh_family_id) WHERE {table}.revoked_at_ms IS NULL"
             ),
         };
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
         self.db
             .exec(
                 &sql,
@@ -197,12 +196,10 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.backend();
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let sql = format!(
-            "UPDATE {table} SET last_used_at_ms = {} WHERE session_id = {} AND revoked_at_ms IS NULL AND (expires_at_ms IS NULL OR expires_at_ms > {})",
-            syathir_orm::sql_placeholder(backend, 1),
-            syathir_orm::sql_placeholder(backend, 2),
-            syathir_orm::sql_placeholder(backend, 3),
+        let raw = format!(
+            "UPDATE {table} SET last_used_at_ms = ? WHERE session_id = ? AND revoked_at_ms IS NULL AND (expires_at_ms IS NULL OR expires_at_ms > ?)"
         );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw);
         let affected = self
             .db
             .exec(
@@ -218,12 +215,11 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.backend();
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let sql = format!(
+        let raw = format!(
             "SELECT session_id, user_id, ip_address, user_agent, scopes_json, created_at_ms, last_used_at_ms, expires_at_ms, refresh_family_id \
-             FROM {table} WHERE session_id = {} AND revoked_at_ms IS NULL AND (expires_at_ms IS NULL OR expires_at_ms > {})",
-            syathir_orm::sql_placeholder(backend, 1),
-            syathir_orm::sql_placeholder(backend, 2),
+             FROM {table} WHERE session_id = ? AND revoked_at_ms IS NULL AND (expires_at_ms IS NULL OR expires_at_ms > ?)"
         );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw);
         let row = self
             .db
             .query_one(&sql, syathir_orm::params![session_id.to_string(), now_ms])
@@ -235,11 +231,10 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
     async fn attach_refresh_family(&self, session_id: &str, family_id: &str) -> Result<bool> {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.backend();
-        let sql = format!(
-            "UPDATE {table} SET refresh_family_id = {} WHERE session_id = {} AND revoked_at_ms IS NULL",
-            syathir_orm::sql_placeholder(backend, 1),
-            syathir_orm::sql_placeholder(backend, 2),
+        let raw = format!(
+            "UPDATE {table} SET refresh_family_id = ? WHERE session_id = ? AND revoked_at_ms IS NULL"
         );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw);
         let affected = self
             .db
             .exec(
@@ -255,12 +250,11 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.backend();
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let sql = format!(
+        let raw = format!(
             "SELECT session_id, user_id, ip_address, user_agent, scopes_json, created_at_ms, last_used_at_ms, expires_at_ms, refresh_family_id \
-             FROM {table} WHERE user_id = {} AND revoked_at_ms IS NULL AND (expires_at_ms IS NULL OR expires_at_ms > {}) ORDER BY last_used_at_ms DESC",
-            syathir_orm::sql_placeholder(backend, 1),
-            syathir_orm::sql_placeholder(backend, 2),
+             FROM {table} WHERE user_id = ? AND revoked_at_ms IS NULL AND (expires_at_ms IS NULL OR expires_at_ms > ?) ORDER BY last_used_at_ms DESC"
         );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw);
         let rows = self
             .db
             .query_all(&sql, syathir_orm::params![user_id, now_ms])
@@ -273,11 +267,10 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.backend();
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let sql = format!(
-            "UPDATE {table} SET revoked_at_ms = {} WHERE session_id = {} AND revoked_at_ms IS NULL",
-            syathir_orm::sql_placeholder(backend, 1),
-            syathir_orm::sql_placeholder(backend, 2),
+        let raw = format!(
+            "UPDATE {table} SET revoked_at_ms = ? WHERE session_id = ? AND revoked_at_ms IS NULL"
         );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw);
         let affected = self
             .db
             .exec(&sql, syathir_orm::params![now_ms, session_id.to_string()])
@@ -290,12 +283,10 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.backend();
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let sql = format!(
-            "UPDATE {table} SET revoked_at_ms = {} WHERE user_id = {} AND session_id <> {} AND revoked_at_ms IS NULL",
-            syathir_orm::sql_placeholder(backend, 1),
-            syathir_orm::sql_placeholder(backend, 2),
-            syathir_orm::sql_placeholder(backend, 3),
+        let raw = format!(
+            "UPDATE {table} SET revoked_at_ms = ? WHERE user_id = ? AND session_id <> ? AND revoked_at_ms IS NULL"
         );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw);
         let affected = self
             .db
             .exec(
@@ -311,11 +302,10 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.backend();
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let sql = format!(
-            "UPDATE {table} SET revoked_at_ms = {} WHERE user_id = {} AND revoked_at_ms IS NULL",
-            syathir_orm::sql_placeholder(backend, 1),
-            syathir_orm::sql_placeholder(backend, 2),
+        let raw = format!(
+            "UPDATE {table} SET revoked_at_ms = ? WHERE user_id = ? AND revoked_at_ms IS NULL"
         );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw);
         let affected = self
             .db
             .exec(&sql, syathir_orm::params![now_ms, user_id])
@@ -381,32 +371,15 @@ impl RedisSessionRegistryStore {
         })
     }
 
-    async fn get_conn_with_epoch(&self) -> Result<(redis::aio::MultiplexedConnection, u64)> {
-        self.conn
-            .get_with_epoch()
-            .await
-            .map_err(|e| SyathirError::Database(format!("Redis session registry error: {e}")))
-    }
-
-    async fn with_redis_retry<T, F, Fut>(&self, context: &str, mut op: F) -> Result<T>
+    async fn with_redis_retry<T, F, Fut>(&self, context: &str, op: F) -> Result<T>
     where
-        F: FnMut(redis::aio::MultiplexedConnection) -> Fut,
+        F: Fn(redis::aio::MultiplexedConnection) -> Fut,
         Fut: std::future::Future<Output = std::result::Result<T, redis::RedisError>>,
     {
-        for attempt in 0..2 {
-            let (conn, epoch) = self.get_conn_with_epoch().await?;
-            match op(conn).await {
-                Ok(val) => return Ok(val),
-                Err(e) => {
-                    self.conn.invalidate_if_epoch(epoch).await;
-                    if attempt == 0 && (e.is_io_error() || e.is_connection_dropped()) {
-                        continue;
-                    }
-                    return Err(SyathirError::Database(format!("{context}: {e}")));
-                }
-            }
-        }
-        unreachable!("retry loop always returns on attempt 1")
+        self.conn
+            .exec_with_retry(op)
+            .await
+            .map_err(|e| SyathirError::Database(format!("{context}: {e}")))
     }
 
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {

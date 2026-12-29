@@ -8,6 +8,18 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::driver::{DbErr, QueryResult, TryGetable, Value};
 use crate::sql::IntoParam;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoundingMode {
+    /// Round ties away from zero (commercial rounding: `2.5 -> 3`, `-2.5 -> -3`).
+    HalfUp,
+    /// Round ties to the nearest even digit (Banker's rounding: `2.5 -> 2`, `3.5 -> 4`).
+    HalfEven,
+    /// Round toward negative infinity (`2.1 -> 2`, `-2.1 -> -3`).
+    Floor,
+    /// Round toward positive infinity (`2.1 -> 3`, `-2.1 -> -2`).
+    Ceil,
+}
+
 #[derive(Clone, Copy, Eq)]
 pub struct Decimal {
     mantissa: i128,
@@ -123,24 +135,67 @@ impl Decimal {
     }
 
     pub fn round(self, target_scale: u8) -> Self {
+        self.round_with(target_scale, RoundingMode::HalfUp)
+    }
+
+    /// Round this [`Decimal`] to `target_scale` fractional digits using the specified [`RoundingMode`].
+    pub fn round_with(self, target_scale: u8, mode: RoundingMode) -> Self {
         if target_scale >= self.scale {
             return self;
         }
         let diff = self.scale - target_scale;
         let Some(factor) = pow10(diff) else {
-            return Self::zero();
+            let mantissa = match mode {
+                RoundingMode::Floor if self.mantissa < 0 => -1,
+                RoundingMode::Ceil if self.mantissa > 0 => 1,
+                _ => 0,
+            };
+            return Self {
+                mantissa,
+                scale: target_scale,
+            };
         };
         let half = factor / 2;
         let q = self.mantissa / factor;
-        let r = (self.mantissa % factor).abs();
-        let adjusted = if r >= half {
-            if self.mantissa >= 0 {
-                q + 1
-            } else {
-                q - 1
+        let rem = self.mantissa % factor;
+        let r = rem.abs();
+        let adjusted = match mode {
+            RoundingMode::HalfUp => {
+                if r >= half {
+                    if self.mantissa >= 0 {
+                        q + 1
+                    } else {
+                        q - 1
+                    }
+                } else {
+                    q
+                }
             }
-        } else {
-            q
+            RoundingMode::HalfEven => {
+                if r > half || (r == half && q % 2 != 0) {
+                    if self.mantissa >= 0 {
+                        q + 1
+                    } else {
+                        q - 1
+                    }
+                } else {
+                    q
+                }
+            }
+            RoundingMode::Floor => {
+                if rem < 0 {
+                    q - 1
+                } else {
+                    q
+                }
+            }
+            RoundingMode::Ceil => {
+                if rem > 0 {
+                    q + 1
+                } else {
+                    q
+                }
+            }
         };
         Self {
             mantissa: adjusted,
@@ -793,5 +848,55 @@ mod tests {
         assert!(serde_json::from_str::<Decimal>("true").is_err());
         assert!(serde_json::from_str::<Decimal>("null").is_err());
         assert!(serde_json::from_str::<Decimal>("{}").is_err());
+    }
+
+    #[test]
+    fn rounding_modes_handle_ties_and_signed_values() {
+        let d25: Decimal = "2.5".parse().unwrap();
+        let d35: Decimal = "3.5".parse().unwrap();
+        let dm25: Decimal = "-2.5".parse().unwrap();
+        let d21: Decimal = "2.1".parse().unwrap();
+        let dm21: Decimal = "-2.1".parse().unwrap();
+
+        assert_eq!(d25.round_with(0, RoundingMode::HalfUp).to_string(), "3");
+        assert_eq!(dm25.round_with(0, RoundingMode::HalfUp).to_string(), "-3");
+
+        assert_eq!(d25.round_with(0, RoundingMode::HalfEven).to_string(), "2");
+        assert_eq!(d35.round_with(0, RoundingMode::HalfEven).to_string(), "4");
+        assert_eq!(dm25.round_with(0, RoundingMode::HalfEven).to_string(), "-2");
+
+        assert_eq!(d21.round_with(0, RoundingMode::Floor).to_string(), "2");
+        assert_eq!(dm21.round_with(0, RoundingMode::Floor).to_string(), "-3");
+
+        assert_eq!(d21.round_with(0, RoundingMode::Ceil).to_string(), "3");
+        assert_eq!(dm21.round_with(0, RoundingMode::Ceil).to_string(), "-2");
+
+        // Scale difference > 38 (where pow10(diff) overflows i128)
+        let neg_tiny = Decimal::new(-1, 45);
+        let pos_tiny = Decimal::new(1, 45);
+        assert_eq!(
+            neg_tiny.round_with(0, RoundingMode::Floor),
+            Decimal::new(-1, 0)
+        );
+        assert_eq!(
+            pos_tiny.round_with(0, RoundingMode::Ceil),
+            Decimal::new(1, 0)
+        );
+        assert_eq!(
+            pos_tiny.round_with(0, RoundingMode::Floor),
+            Decimal::new(0, 0)
+        );
+        assert_eq!(
+            neg_tiny.round_with(0, RoundingMode::Ceil),
+            Decimal::new(0, 0)
+        );
+        assert_eq!(
+            neg_tiny.round_with(2, RoundingMode::Floor),
+            Decimal::new(-1, 2)
+        );
+        assert_eq!(
+            pos_tiny.round_with(2, RoundingMode::Ceil),
+            Decimal::new(1, 2)
+        );
     }
 }

@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::Local;
-use cron::Schedule as CronSchedule;
 use syathir_core::{
     current_timestamp_ms, with_trace_context, Result, SyathirError, W3cBaggage, W3cTraceContext,
 };
@@ -37,8 +36,11 @@ pub type HookFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub type HookFn = Arc<dyn Fn() -> HookFuture + Send + Sync>;
 pub type ErrorHookFn = Arc<dyn Fn(String) -> HookFuture + Send + Sync>;
 
+mod cron_expr;
 mod locks;
 pub mod store;
+
+use cron_expr::CronSchedule;
 
 #[cfg(feature = "redis-schedule")]
 pub use locks::RedisScheduleLockDriver;

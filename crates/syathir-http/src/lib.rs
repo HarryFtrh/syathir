@@ -2,6 +2,8 @@
 
 pub mod acme;
 pub mod app;
+#[cfg(feature = "barcode")]
+pub mod barcode;
 pub mod cache_control;
 #[cfg(feature = "rfc-extras")]
 pub mod cache_status;
@@ -24,6 +26,8 @@ pub mod http_signatures;
 #[cfg(feature = "i18n")]
 pub mod i18n;
 pub mod idempotency;
+#[cfg(feature = "import")]
+pub mod import;
 pub mod limiter;
 pub mod maintenance;
 pub mod middleware;
@@ -87,9 +91,20 @@ pub use drain::{connection_drain_middleware, ConnectionDrainState};
 pub use early_data::{early_data_middleware, EarlyData, HEADER_EARLY_DATA};
 pub use embedded::EmbeddedAssets;
 pub use etag::{compute_etag, etag_middleware, matches_if_none_match};
-pub use export::csv::{csv_response, CsvBuilder};
+pub use export::csv::{csv_response, csv_stream, CsvBuilder, CsvStream};
 pub use export::document::{xlsx_response, PageSize, PrintDocument, XlsxBuilder, XlsxCell};
 pub use export::ndjson::{Ndjson, NdjsonStream, JSONLINES_MIME, NDJSON_MIME};
+#[cfg(all(feature = "pdf", feature = "client"))]
+pub use export::pdf::GotenbergPdfRenderer;
+#[cfg(feature = "pdf")]
+pub use export::pdf::{pdf_response, PdfDocument, PdfPageSize};
+#[cfg(feature = "barcode")]
+pub use barcode::{png_response, svg_response, Barcode, BarcodeKind, EcLevel, QrCode};
+#[cfg(feature = "import")]
+pub use import::{
+    parse_csv, parse_csv_bytes, parse_xlsx, CsvImportOptions, CsvSheet, XlsxImportOptions,
+    XlsxSheet, XlsxWorkbook,
+};
 pub use health::{
     comprehensive_health_handler, liveness_probe_handler, readiness_probe_handler, ComponentHealth,
     HealthCheckRegistry, HealthReport, HealthStatus, HEALTH_JSON_MIME,

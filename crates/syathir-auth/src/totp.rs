@@ -713,16 +713,13 @@ impl TotpStore for DatabaseTotpStore {
         use syathir_orm::{ConnectionTrait, DatabaseBackend, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table)?;
         let backend = self.db.get_database_backend();
-        let sel_sql = if backend == DatabaseBackend::Postgres {
-            format!("SELECT secret_base32 FROM {table} WHERE user_id = $1 LIMIT 1")
-        } else {
-            format!("SELECT secret_base32 FROM {table} WHERE user_id = ? LIMIT 1")
-        };
+        let sel_raw = format!("SELECT secret_base32 FROM {table} WHERE user_id = ? LIMIT 1");
+        let sel_sql = syathir_orm::rewrite_placeholders(backend, &sel_raw);
         let existing_unchanged = match self
             .db
             .query_one(Statement::from_sql_and_values(
                 backend,
-                &sel_sql,
+                sel_sql.as_ref(),
                 [user_id.into()],
             ))
             .await
@@ -782,19 +779,18 @@ impl TotpStore for DatabaseTotpStore {
     }
 
     async fn load(&self, user_id: i64) -> Result<Option<UserTotpState>> {
-        use syathir_orm::{ConnectionTrait, DatabaseBackend, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table)?;
         let backend = self.db.get_database_backend();
-        let sql = if backend == DatabaseBackend::Postgres {
-            format!("SELECT secret_base32, enabled, recovery_codes FROM {table} WHERE user_id = $1 LIMIT 1")
-        } else {
-            format!("SELECT secret_base32, enabled, recovery_codes FROM {table} WHERE user_id = ? LIMIT 1")
-        };
+        let raw = format!(
+            "SELECT secret_base32, enabled, recovery_codes FROM {table} WHERE user_id = ? LIMIT 1"
+        );
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw);
         let Some(row) = self
             .db
             .query_one(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [user_id.into()],
             ))
             .await
@@ -822,19 +818,16 @@ impl TotpStore for DatabaseTotpStore {
     }
 
     async fn delete(&self, user_id: i64) -> Result<bool> {
-        use syathir_orm::{ConnectionTrait, DatabaseBackend, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table)?;
         let backend = self.db.get_database_backend();
-        let sql = if backend == DatabaseBackend::Postgres {
-            format!("DELETE FROM {table} WHERE user_id = $1")
-        } else {
-            format!("DELETE FROM {table} WHERE user_id = ?")
-        };
+        let raw = format!("DELETE FROM {table} WHERE user_id = ?");
+        let sql = syathir_orm::rewrite_placeholders(backend, &raw);
         let res = self
             .db
             .execute(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                sql.as_ref(),
                 [user_id.into()],
             ))
             .await
@@ -843,25 +836,22 @@ impl TotpStore for DatabaseTotpStore {
     }
 
     async fn verify_and_record_totp(&self, user_id: i64, code: &str) -> Result<bool> {
-        use syathir_orm::{ConnectionTrait, DatabaseBackend, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table)?;
         let backend = self.db.get_database_backend();
-        let (sel_sql, upd_sql) = if backend == DatabaseBackend::Postgres {
-            (
-                format!("SELECT secret_base32, last_verified_step FROM {table} WHERE user_id = $1 LIMIT 1"),
-                format!("UPDATE {table} SET last_verified_step = $1 WHERE user_id = $2 AND (last_verified_step IS NULL OR last_verified_step < $1)"),
-            )
-        } else {
-            (
-                format!("SELECT secret_base32, last_verified_step FROM {table} WHERE user_id = ? LIMIT 1"),
-                format!("UPDATE {table} SET last_verified_step = ? WHERE user_id = ? AND (last_verified_step IS NULL OR last_verified_step < ?)"),
-            )
-        };
+        let sel_raw = format!(
+            "SELECT secret_base32, last_verified_step FROM {table} WHERE user_id = ? LIMIT 1"
+        );
+        let upd_raw = format!(
+            "UPDATE {table} SET last_verified_step = ? WHERE user_id = ? AND (last_verified_step IS NULL OR last_verified_step < ?)"
+        );
+        let sel_sql = syathir_orm::rewrite_placeholders(backend, &sel_raw);
+        let upd_sql = syathir_orm::rewrite_placeholders(backend, &upd_raw);
         let Some(row) = self
             .db
             .query_one(Statement::from_sql_and_values(
                 backend,
-                &sel_sql,
+                sel_sql.as_ref(),
                 [user_id.into()],
             ))
             .await
@@ -885,14 +875,13 @@ impl TotpStore for DatabaseTotpStore {
             return Ok(false);
         };
         let step_i64 = i64::try_from(matched_step).unwrap_or(i64::MAX);
-        let params: Vec<syathir_orm::Value> = if backend == DatabaseBackend::Postgres {
-            vec![step_i64.into(), user_id.into()]
-        } else {
-            vec![step_i64.into(), user_id.into(), step_i64.into()]
-        };
         let res = self
             .db
-            .execute(Statement::from_sql_and_values(backend, &upd_sql, params))
+            .execute(Statement::from_sql_and_values(
+                backend,
+                upd_sql.as_ref(),
+                [step_i64.into(), user_id.into(), step_i64.into()],
+            ))
             .await
             .map_err(|e| {
                 SyathirError::Database(format!("DatabaseTotpStore step update error: {e}"))
@@ -901,26 +890,22 @@ impl TotpStore for DatabaseTotpStore {
     }
 
     async fn consume_recovery_code(&self, user_id: i64, code: &str) -> Result<bool> {
-        use syathir_orm::{ConnectionTrait, DatabaseBackend, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table)?;
         let backend = self.db.get_database_backend();
-        let (sel_sql, upd_sql) = if backend == DatabaseBackend::Postgres {
-            (
-                format!("SELECT enabled, recovery_codes FROM {table} WHERE user_id = $1 LIMIT 1"),
-                format!("UPDATE {table} SET recovery_codes = $1 WHERE user_id = $2 AND recovery_codes = $3"),
-            )
-        } else {
-            (
-                format!("SELECT enabled, recovery_codes FROM {table} WHERE user_id = ? LIMIT 1"),
-                format!("UPDATE {table} SET recovery_codes = ? WHERE user_id = ? AND recovery_codes = ?"),
-            )
-        };
+        let sel_raw =
+            format!("SELECT enabled, recovery_codes FROM {table} WHERE user_id = ? LIMIT 1");
+        let upd_raw = format!(
+            "UPDATE {table} SET recovery_codes = ? WHERE user_id = ? AND recovery_codes = ?"
+        );
+        let sel_sql = syathir_orm::rewrite_placeholders(backend, &sel_raw);
+        let upd_sql = syathir_orm::rewrite_placeholders(backend, &upd_raw);
         for _ in 0..4 {
             let Some(row) = self
                 .db
                 .query_one(Statement::from_sql_and_values(
                     backend,
-                    &sel_sql,
+                    sel_sql.as_ref(),
                     [user_id.into()],
                 ))
                 .await
@@ -950,7 +935,7 @@ impl TotpStore for DatabaseTotpStore {
                 .db
                 .execute(Statement::from_sql_and_values(
                     backend,
-                    &upd_sql,
+                    upd_sql.as_ref(),
                     [next_json.into(), user_id.into(), prev_json.into()],
                 ))
                 .await

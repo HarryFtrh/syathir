@@ -30,14 +30,14 @@ pub(super) async fn boot_auth(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
 
-    #[cfg(all(feature = "database-auth", feature = "orm"))]
+    #[cfg(all(feature = "auth", feature = "orm"))]
     if let Some(ref db) = ctx.maybe_db {
         let rbac_tables = syathir_auth::RbacTables::default();
         let rbac_store = syathir_auth::DatabaseRbacStore::from_db(db).with_tables(rbac_tables);
         if auto_ensure_tables {
             rbac_store.ensure_tables().await?;
         }
-        #[cfg(feature = "redis-auth")]
+        #[cfg(feature = "redis")]
         let rbac_store = if let Some(ref rurl) = redis_url_opt {
             match rbac_store.clone().with_redis_url(rurl) {
                 Ok(store) => store,
@@ -57,7 +57,7 @@ pub(super) async fn boot_auth(
         app = app.with_extension(rbac_store);
     }
 
-    #[cfg(all(feature = "database-auth", feature = "orm"))]
+    #[cfg(all(feature = "auth", feature = "orm"))]
     if !auth_wired && auth_driver != "memory" {
         if let Some(ref db) = ctx.maybe_db {
             let auth = syathir_auth::Auth::from_database_with_options(
@@ -67,7 +67,7 @@ pub(super) async fn boot_auth(
             )
             .await?;
 
-            #[cfg(feature = "redis-auth")]
+            #[cfg(feature = "redis")]
             let auth = if let Some(ref rurl) = redis_url_opt {
                 let auth = match syathir_auth::LoginThrottler::redis(
                     rurl,
@@ -113,7 +113,7 @@ pub(super) async fn boot_auth(
             };
 
             let refresh_store = {
-                #[cfg(feature = "redis-auth")]
+                #[cfg(feature = "redis")]
                 let from_redis = if let Some(rurl) = redis_url_opt.as_deref() {
                     match syathir_auth::RefreshTokenStore::redis(rurl) {
                         Ok(rs) => Some(rs),
@@ -130,7 +130,7 @@ pub(super) async fn boot_auth(
                 } else {
                     None
                 };
-                #[cfg(not(feature = "redis-auth"))]
+                #[cfg(not(feature = "redis"))]
                 let from_redis: Option<syathir_auth::RefreshTokenStore> = None;
                 if let Some(rs) = from_redis {
                     rs
@@ -155,7 +155,7 @@ pub(super) async fn boot_auth(
                 }
             };
             let oauth_state_store = {
-                #[cfg(feature = "redis-auth")]
+                #[cfg(feature = "redis")]
                 let from_redis = if let Some(rurl) = redis_url_opt.as_deref() {
                     match syathir_auth::OAuthStateStore::redis(rurl) {
                         Ok(os) => Some(os),
@@ -172,7 +172,7 @@ pub(super) async fn boot_auth(
                 } else {
                     None
                 };
-                #[cfg(not(feature = "redis-auth"))]
+                #[cfg(not(feature = "redis"))]
                 let from_redis: Option<syathir_auth::OAuthStateStore> = None;
                 if let Some(os) = from_redis {
                     os
@@ -197,7 +197,7 @@ pub(super) async fn boot_auth(
                 }
             };
             let purpose_token_store: std::sync::Arc<dyn syathir_auth::PurposeTokenStore> = {
-                #[cfg(feature = "redis-auth")]
+                #[cfg(feature = "redis")]
                 let from_redis: Option<
                     std::sync::Arc<dyn syathir_auth::PurposeTokenStore>,
                 > = if let Some(rurl) = redis_url_opt.as_deref() {
@@ -216,7 +216,7 @@ pub(super) async fn boot_auth(
                 } else {
                     None
                 };
-                #[cfg(not(feature = "redis-auth"))]
+                #[cfg(not(feature = "redis"))]
                 let from_redis: Option<
                     std::sync::Arc<dyn syathir_auth::PurposeTokenStore>,
                 > = None;
@@ -259,7 +259,7 @@ pub(super) async fn boot_auth(
         }
     }
 
-    #[cfg(not(feature = "redis-auth"))]
+    #[cfg(not(feature = "redis"))]
     let _ = redis_url_opt;
 
     if !auth_wired {

@@ -75,8 +75,8 @@ pub use clickhouse::{
     ClickHouseMigrator, ClickHouseQuery, ClickHouseTableBuilder,
 };
 pub use db::{
-    is_retryable_tx_error, sql_placeholder, Backend, Db, DbManager, DbOptions, IsolationLevel,
-    TxOptions,
+    is_retryable_tx_error, rewrite_placeholders, sql_placeholder, Backend, Db, DbManager,
+    DbOptions, IsolationLevel, TxOptions,
 };
 pub use ddl_ext::{
     create_materialized_view_sql, create_range_partition, create_range_partition_sql,
@@ -84,7 +84,7 @@ pub use ddl_ext::{
     drop_partition_sql, lint_migration_sql, refresh_materialized_view,
     refresh_materialized_view_sql, MigrationWarning,
 };
-pub use decimal::Decimal;
+pub use decimal::{Decimal, RoundingMode};
 pub use migrate::{
     boot_database, boot_database_url, boot_sqlite, default_migrator, default_seeder, env_flag,
     resolve_database_url, MigrationFile, MigrationStatus, Migrator, SqlSeeder,

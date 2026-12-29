@@ -262,12 +262,12 @@ impl EagerSchema {
         self.with_dynamic_scope(table, "tenant", "tenant_id")
     }
 
-    fn apply_table_constraints<'a>(
+    fn apply_table_constraints<'a, E: DbExec>(
         &self,
         table: &str,
         mut qb: QueryBuilder<'a>,
         table_prefix: Option<&str>,
-        active_scopes: &[(String, String)],
+        exec: &E,
     ) -> Result<QueryBuilder<'a>> {
         if let Some(del_col) = self.soft_deletes.get(table) {
             let valid_col = validate_sql_ident(del_col)?;
@@ -288,8 +288,12 @@ impl EagerSchema {
             }
         }
         if let Some(dscopes) = self.dynamic_scopes.get(table) {
+            let active_scopes = exec.active_scopes();
             for (scope_name, col) in dscopes {
-                let Some((_, raw_val)) = active_scopes.iter().find(|(k, _)| k == scope_name) else {
+                let Some((matched_k, raw_val)) = active_scopes
+                    .iter()
+                    .find(|(k, _)| crate::scoped::scope_key_matches(k, scope_name))
+                else {
                     return Err(SyathirError::Forbidden);
                 };
                 if raw_val.trim().is_empty() {
@@ -300,7 +304,11 @@ impl EagerSchema {
                     Some(p) => format!("{p}.{valid_col}"),
                     None => valid_col.to_string(),
                 };
-                let val = crate::scoped::parse_scope_value(raw_val);
+                let val = if exec.is_string_scope(matched_k) || exec.is_string_scope(col) {
+                    Value::from(raw_val.trim().to_string())
+                } else {
+                    crate::scoped::parse_scope_value(raw_val)
+                };
                 qb = qb.where_eq(&expr, val);
             }
         }
@@ -487,7 +495,7 @@ fn resolve_level<'a, E: DbExec>(
                         let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
                             .where_in(fk, chunk.to_vec());
                         let mut batch = schema
-                            .apply_table_constraints(tt, qb, None, exec.active_scopes())?
+                            .apply_table_constraints(tt, qb, None, exec)?
                             .rows()
                             .await?;
                         child_rows.append(&mut batch);
@@ -535,7 +543,7 @@ fn resolve_level<'a, E: DbExec>(
                         let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
                             .where_in(fk, chunk.to_vec());
                         let mut batch = schema
-                            .apply_table_constraints(tt, qb, None, exec.active_scopes())?
+                            .apply_table_constraints(tt, qb, None, exec)?
                             .rows()
                             .await?;
                         child_rows.append(&mut batch);
@@ -583,7 +591,7 @@ fn resolve_level<'a, E: DbExec>(
                         let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
                             .where_in(tp, chunk.to_vec());
                         let mut batch = schema
-                            .apply_table_constraints(tt, qb, None, exec.active_scopes())?
+                            .apply_table_constraints(tt, qb, None, exec)?
                             .rows()
                             .await?;
                         parent_rows.append(&mut batch);
@@ -648,10 +656,10 @@ fn resolve_level<'a, E: DbExec>(
                                 tt,
                                 qb,
                                 Some(tt),
-                                exec.active_scopes(),
+                                exec,
                             )?;
                             let mut batch = schema
-                                .apply_table_constraints(pt, qb, Some(pt), exec.active_scopes())?
+                                .apply_table_constraints(pt, qb, Some(pt), exec)?
                                 .rows()
                                 .await?;
                             child_rows.append(&mut batch);
@@ -705,7 +713,7 @@ fn resolve_level<'a, E: DbExec>(
                             .where_eq(&type_col, parent_type.clone())
                             .where_in(&id_col, chunk.to_vec());
                         let mut batch = schema
-                            .apply_table_constraints(tt, qb, None, exec.active_scopes())?
+                            .apply_table_constraints(tt, qb, None, exec)?
                             .rows()
                             .await?;
                         child_rows.append(&mut batch);
@@ -784,5 +792,40 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, SyathirError::Validation(_)));
+    }
+
+    #[tokio::test]
+    async fn eager_schema_honors_string_scope_and_id_suffix_normalization() {
+        use crate::driver::ConnectionTrait;
+        let db = Db::memory().await.unwrap();
+        db.conn
+            .execute_unprepared(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+                 CREATE TABLE notes (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, tenant_id TEXT NOT NULL, body TEXT NOT NULL);
+                 INSERT INTO users (id, name) VALUES (1, 'Alice');
+                 INSERT INTO notes (id, user_id, tenant_id, body) VALUES
+                   (10, 1, '42', 'Scoped note'),
+                   (11, 1, '99', 'Other tenant');",
+            )
+            .await
+            .unwrap();
+
+        let scoped = db
+            .scoped(&[("tenant_id", "42")])
+            .unwrap()
+            .with_string_scope("tenant_id", "42")
+            .unwrap();
+
+        let schema = EagerSchema::new()
+            .has_many("users", "notes", "notes", "user_id", "id")
+            .with_tenant_scope("notes");
+
+        let roots = QueryBuilder::new(&db.conn, "users").rows().await.unwrap();
+        let loaded = resolve_eager_relations(&scoped, &schema, "users", roots, &["notes".into()])
+            .await
+            .unwrap();
+        let notes = loaded[0]["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0]["body"], "Scoped note");
     }
 }

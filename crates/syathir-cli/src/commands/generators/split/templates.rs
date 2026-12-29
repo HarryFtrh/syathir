@@ -784,7 +784,7 @@ FROM rust:1.94-slim-bookworm AS builder
 WORKDIR /app
 {protoc_install}COPY Cargo.toml Cargo.lock* ./
 COPY src ./src
-{proto_copy}RUN cargo build --release --locked 2>/dev/null || cargo build --release
+{proto_copy}RUN cargo build --release --locked
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
