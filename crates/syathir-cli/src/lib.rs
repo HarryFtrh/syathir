@@ -24,23 +24,25 @@ use commands::generators::*;
 use commands::queue_ops::*;
 use commands::runtime::*;
 use commands::schema_ops::*;
+#[cfg(test)]
 pub(crate) use scaffold::new_app;
 
 fn run_new_cmd(
     name: Option<String>,
     path: &std::path::Path,
     frontend: &str,
+    vexa_ui: bool,
     api: bool,
     interactive: bool,
 ) -> Result<()> {
     let effective_frontend = if api { "api" } else { frontend };
     match (interactive, name) {
         (false, Some(app_name)) => {
-            new_app(&app_name, path, effective_frontend)?;
+            scaffold::new_app_with_options(&app_name, path, effective_frontend, vexa_ui)?;
         }
         (_, maybe_name) => {
             let conf = wizard::prompt_wizard(maybe_name.as_deref(), path)?;
-            new_app(&conf.name, &conf.path, &conf.frontend)?;
+            scaffold::new_app_with_options(&conf.name, &conf.path, &conf.frontend, vexa_ui)?;
             if conf.flutter {
                 println!(
                     "\x1b[1;32m✓ Scaffolding Flutter client for `{}`...\x1b[0m",
@@ -235,9 +237,10 @@ pub fn run() -> Result<()> {
             name,
             path,
             frontend,
+            vexa_ui,
             api,
             interactive,
-        } => run_new_cmd(name, &path, &frontend, api, interactive)?,
+        } => run_new_cmd(name, &path, &frontend, vexa_ui, api, interactive)?,
         Commands::Add {
             kind,
             name,

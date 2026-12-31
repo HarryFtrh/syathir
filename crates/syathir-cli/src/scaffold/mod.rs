@@ -8,7 +8,45 @@ use anyhow::{bail, Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+struct RootCleanupGuard {
+    root: Option<PathBuf>,
+}
+
+impl RootCleanupGuard {
+    fn new(root: PathBuf) -> Self {
+        Self { root: Some(root) }
+    }
+
+    fn disarm(&mut self) {
+        self.root = None;
+    }
+}
+
+impl Drop for RootCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(ref root) = self.root {
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+}
+
+#[cfg(test)]
 pub fn new_app(name: &str, parent: &Path, frontend: &str) -> Result<()> {
+    new_app_with_options(name, parent, frontend, false)
+}
+
+pub fn new_app_with_options(
+    name: &str,
+    parent: &Path,
+    frontend: &str,
+    vexa_ui: bool,
+) -> Result<()> {
+    let vexa_ui_template = if vexa_ui {
+        Some(vexa::VexaTemplate::from_inertia_frontend(frontend)?)
+    } else {
+        None
+    };
+
     let input_path = Path::new(name);
     let (effective_parent, base_name) = if name.contains('/') || name.contains('\\') {
         let fname = input_path
@@ -38,6 +76,7 @@ pub fn new_app(name: &str, parent: &Path, frontend: &str) -> Result<()> {
 
     let src = root.join("src");
     fs::create_dir_all(&src).with_context(|| format!("create {}", src.display()))?;
+    let mut root_guard = RootCleanupGuard::new(root.clone());
 
     let is_api = frontend.eq_ignore_ascii_case("api") || frontend.eq_ignore_ascii_case("none");
     let vexa_template = vexa::VexaTemplate::from_frontend(frontend);
@@ -622,6 +661,9 @@ export default {
 
     if is_inertia {
         frontend::scaffold_frontend_pages(&root, is_svelte, is_react)?;
+        if let Some(ui_template) = vexa_ui_template {
+            vexa::pull_vexa_ui_into_inertia(ui_template, &root, &slug)?;
+        }
     }
 
     fs::create_dir_all(src.join("modules"))?;
@@ -828,6 +870,11 @@ model User {
             template.display_name(),
             template.branch()
         );
+    } else if let Some(ui_template) = vexa_ui_template {
+        println!(
+            " [✓] Pulled `{}` UI components & Tailwind v4 styles into `web/`",
+            ui_template.display_name()
+        );
     }
     println!();
     println!("Next steps:");
@@ -851,6 +898,7 @@ model User {
     println!(
         "  * Security check: run `syathir doctor` (checks .env git hygiene & cargo-audit CVEs).\n"
     );
+    root_guard.disarm();
     Ok(())
 }
 

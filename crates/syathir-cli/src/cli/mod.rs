@@ -70,6 +70,10 @@ pub(crate) enum Commands {
         #[arg(long, default_value = "vue")]
         frontend: String,
 
+        /// Pull Vexa UI components & styles selectively into Inertia `web/` (valid with `--frontend vue` or `svelte`)
+        #[arg(long)]
+        vexa_ui: bool,
+
         #[arg(long)]
         api: bool,
 

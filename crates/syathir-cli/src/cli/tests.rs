@@ -69,6 +69,7 @@ fn parse_new_dev_serve_and_maintenance_commands() {
         "my-app",
         "--frontend",
         "react",
+        "--vexa-ui",
         "--api",
         "-i",
         "--path",
@@ -80,12 +81,14 @@ fn parse_new_dev_serve_and_maintenance_commands() {
             name,
             path,
             frontend,
+            vexa_ui,
             api,
             interactive,
         } => {
             assert_eq!(name.as_deref(), Some("my-app"));
             assert_eq!(path, PathBuf::from("/tmp/ws"));
             assert_eq!(frontend, "react");
+            assert!(vexa_ui);
             assert!(api);
             assert!(interactive);
         }
