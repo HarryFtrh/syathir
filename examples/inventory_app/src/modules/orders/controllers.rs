@@ -1,7 +1,7 @@
 use syathir::prelude::*;
 use syathir::DistributedLock;
 
-use super::models::{CreateOrderInput, Order};
+use super::models::{CreateOrderInput, Order, OrderPlacedResponse};
 use super::services;
 
 fn extract_tenant_id(headers: &HeaderMap) -> syathir::Result<i64> {
@@ -27,7 +27,7 @@ pub async fn store(
     Extension(lock): Extension<DistributedLock>,
     Extension(outbox): Extension<DatabaseOutbox>,
     ValidatedJson(input): ValidatedJson<CreateOrderInput>,
-) -> std::result::Result<impl IntoResponse, ApiError> {
+) -> CreatedResult<OrderPlacedResponse> {
     let tenant_id = extract_tenant_id(&headers)?;
     let placed = services::place_order(&db, &lock, &outbox, tenant_id, &input).await?;
     created(placed)

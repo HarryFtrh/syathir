@@ -28,7 +28,7 @@ pub async fn store(
     headers: HeaderMap,
     Extension(db): Extension<Db>,
     ValidatedJson(input): ValidatedJson<CreateItemInput>,
-) -> std::result::Result<impl IntoResponse, ApiError> {
+) -> CreatedResult<InventoryItem> {
     let tenant_id = extract_tenant_id(&headers)?;
     let item = services::create_item(&db, tenant_id, &input).await?;
     created(item)

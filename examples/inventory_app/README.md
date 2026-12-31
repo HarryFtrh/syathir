@@ -37,9 +37,45 @@ curl -s -X POST http://127.0.0.1:3000/api/v1/inventory/adjustments \
   -d '{"sku":"SKU-100","delta":-100,"reason":"damaged_pallet","approvers":["mgr-1","mgr-2"]}'
 ```
 
-## Run Tests & Static Module Boundary Check
+## Run Tests, Schema Check, Boundary Check & gRPC Split
 
 ```bash
+# 1. Run end-to-end integration tests
 cargo test -p inventory_app
-cargo run -p syathir-cli -- check --path examples/inventory_app
+
+# 2. Validate declarative schema.syathir (scope tenant + 3 models)
+cd examples/inventory_app && cargo run -p syathir-cli --bin syathir -- schema check
+
+# 3. Verify static module boundaries, SQL drift, and ValidatedJson extractors
+cargo run -p syathir-cli --bin syathir -- check --path examples/inventory_app
+
+# 4. Extract the `inventory` module into a standalone gRPC service + .proto + monolith client.rs
+# (Run on a copy or inside examples/inventory_app when ready to extract)
+cd examples/inventory_app && cargo run -p syathir-cli --bin syathir -- split module inventory --grpc
+```
+
+Running `syathir split module inventory --grpc` parses `src/modules/inventory/api.rs` via `syn` AST and generates `services/inventory/proto/inventory.proto`:
+
+```protobuf
+syntax = "proto3";
+
+package syathir.inventory.v1;
+
+service InventoryService {
+  rpc HealthCheck (HealthRequest) returns (HealthReply);
+  rpc ReserveStock (ReserveStockRequest) returns (ReserveStockReply);
+}
+
+message StockReservation {
+  string sku = 1;
+  int64 reserved_qty = 2;
+  int64 remaining_on_hand = 3;
+  string outbox_event_id = 4;
+}
+
+message ReserveStockRequest {
+  int64 tenant_id = 1;
+  string sku = 2;
+  int64 qty = 3;
+}
 ```

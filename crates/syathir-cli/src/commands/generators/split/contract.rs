@@ -278,6 +278,18 @@ fn is_infra_param_type(ty: &syn::Type) -> bool {
                     | "ServiceContainer"
                     | "DbExec"
                     | "CallContext"
+                    | "DistributedLock"
+                    | "DatabaseOutbox"
+                    | "Cache"
+                    | "Queue"
+                    | "EventBus"
+                    | "Limiter"
+                    | "ServiceCircuitBreaker"
+                    | "EntitlementManager"
+                    | "Mail"
+                    | "Storage"
+                    | "Search"
+                    | "Feature"
             ) || (ident.len() == 1 && ident.chars().all(|c| c.is_ascii_uppercase()))
         }
         _ => false,
