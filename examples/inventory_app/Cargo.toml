@@ -9,8 +9,7 @@ default-run = "inventory_app"
 workspace = true
 
 [dependencies]
-# Batteries-included Syathir stack (with sqlite enabled for zero-setup local run)
-syathir = { path = "../../crates/syathir", features = ["sqlite"] }
+syathir = { path = "../../crates/syathir", features = ["inertia", "sqlite"] }
 async-trait = { workspace = true }
 chrono = { workspace = true }
 serde = { workspace = true }
@@ -19,4 +18,4 @@ tokio = { workspace = true }
 validator = { workspace = true }
 
 [dev-dependencies]
-syathir = { path = "../../crates/syathir", features = ["testing", "sqlite"] }
+syathir = { path = "../../crates/syathir", features = ["inertia", "testing", "sqlite"] }

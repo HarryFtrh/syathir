@@ -8,13 +8,25 @@ async fn main() -> Result<()> {
     let app = syathir::boot_with_config(cfg.app).await?;
 
     let app = app
-        .get("/", || async {
-            ok(json!({
-                "framework": "Syathir",
-                "mode": "api",
-                "status": "ok"
-            }))
+        .get("/login", |inertia: Inertia| async move {
+            inertia.render("Auth/Login", json!({ "canResetPassword": true }))
         })
+        .get(
+            "/dashboard",
+            |AuthUser(user): AuthUser, inertia: Inertia| async move {
+                inertia.render(
+                    "Dashboard",
+                    json!({
+                        "user": {
+                            "id": user.id,
+                            "name": user.name,
+                            "email": user.email,
+                            "role": user.role,
+                        }
+                    }),
+                )
+            },
+        )
         .routes(routes::api::routes());
 
     let app = app.modules(&[
