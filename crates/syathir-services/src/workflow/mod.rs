@@ -12,7 +12,7 @@ mod tests;
 
 #[cfg(feature = "cache")]
 pub use locks::CacheWorkflowLock;
-pub use locks::WorkflowLockDriver;
+pub use locks::{DistributedWorkflowLock, WorkflowLockDriver};
 pub use runner::{WorkflowContext, WorkflowRunner};
 #[cfg(feature = "database-queue")]
 pub use store::{DatabaseWorkflowStore, DEFAULT_WORKFLOW_TABLE};

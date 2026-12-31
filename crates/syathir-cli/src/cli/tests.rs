@@ -152,6 +152,20 @@ fn parse_new_dev_serve_and_maintenance_commands() {
 }
 
 #[test]
+fn parse_new_with_vexa_frontends() {
+    for fe in ["vexa-vue", "vexa-svelte"] {
+        let cmd = Cli::try_parse_from(["syathir", "new", "my_app", "--frontend", fe]).unwrap();
+        match cmd.command {
+            Commands::New { name, frontend, .. } => {
+                assert_eq!(name.as_deref(), Some("my_app"));
+                assert_eq!(frontend, fe);
+            }
+            _ => panic!("expected New for --frontend {fe}"),
+        }
+    }
+}
+
+#[test]
 fn parse_add_generate_split_and_stub_publish_commands() {
     let add = Cli::try_parse_from([
         "syathir",

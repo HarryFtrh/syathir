@@ -10,7 +10,7 @@ use tokio::sync::RwLock;
 
 #[cfg(feature = "cache")]
 use super::locks::CacheWorkflowLock;
-use super::locks::WorkflowLockDriver;
+use super::locks::{DistributedWorkflowLock, WorkflowLockDriver};
 #[cfg(feature = "database-queue")]
 use super::store::DatabaseWorkflowStore;
 use super::store::{MemoryWorkflowStore, WorkflowStore};
@@ -247,6 +247,12 @@ impl WorkflowRunner {
     #[cfg(feature = "cache")]
     pub fn with_cache_lock(mut self, cache: crate::cache::Cache) -> Self {
         self.distributed_lock = Some(Arc::new(CacheWorkflowLock::new(cache)));
+        self
+    }
+
+    /// Attach the canonical [`crate::lock::DistributedLock`] as the distributed workflow lock.
+    pub fn with_distributed_lock(mut self, lock: crate::lock::DistributedLock) -> Self {
+        self.distributed_lock = Some(Arc::new(DistributedWorkflowLock::new(lock)));
         self
     }
 

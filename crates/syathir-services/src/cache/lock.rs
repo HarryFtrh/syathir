@@ -7,7 +7,12 @@ use uuid::Uuid;
 
 use crate::cache::driver::CacheDriver;
 
-/// `Lock` type for lock.
+/// Cache-scoped lock helper built directly on a [`CacheDriver`].
+///
+/// This type is retained as a convenience adapter for [`crate::cache::Cache::lock`].
+/// For general application-level distributed locking (with automatic heartbeat lease renewal,
+/// RAII [`crate::lock::LockGuard`], and pluggable backends), prefer the canonical
+/// [`crate::lock::DistributedLock`] (e.g., [`crate::lock::DistributedLock::from_cache`]).
 pub struct Lock {
     driver: Arc<dyn CacheDriver>,
     name: String,

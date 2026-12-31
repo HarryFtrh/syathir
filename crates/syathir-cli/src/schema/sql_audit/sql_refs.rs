@@ -35,7 +35,7 @@ pub(super) fn audit_sql_statement(
         }
         if !catalog.tables.contains_key(tbl) {
             report.errors.push(format!(
-                "Raw SQL drift in `{rel}` (line {line_no}): table `{tbl}` does not exist in `db/migrations/*.sql`."
+                "Raw SQL drift in `{rel}` (line {line_no}): table `{tbl}` does not exist in `db/migrations/`."
             ));
         }
     }
@@ -52,7 +52,7 @@ pub(super) fn audit_sql_statement(
         if let Some(cols) = catalog.tables.get(resolved_table) {
             if !cols.contains(col) {
                 report.errors.push(format!(
-                    "Raw SQL drift in `{rel}` (line {line_no}): column `{resolved_table}.{col}` does not exist in `db/migrations/*.sql`."
+                    "Raw SQL drift in `{rel}` (line {line_no}): column `{resolved_table}.{col}` does not exist in `db/migrations/`."
                 ));
             }
         }
@@ -74,7 +74,7 @@ pub(super) fn audit_sql_statement(
                 }
                 if !cols.contains(col) {
                     report.errors.push(format!(
-                        "Raw SQL drift in `{rel}` (line {line_no}): column `{tbl}.{col}` does not exist in `db/migrations/*.sql`."
+                        "Raw SQL drift in `{rel}` (line {line_no}): column `{tbl}.{col}` does not exist in `db/migrations/`."
                     ));
                 }
             }

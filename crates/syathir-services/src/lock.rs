@@ -1,3 +1,20 @@
+//! Canonical application-level distributed locking facade for `syathir-services`.
+//!
+//! [`DistributedLock`] (backed by [`LockBackend`]) is the primary lock API for application
+//! business logic and cross-subsystem coordination. It provides:
+//! - Per-acquisition owner tokens (and optional strictly monotonic fencing tokens via [`LockLease`]),
+//! - RAII [`LockGuard`] cleanup on drop or explicit [`LockGuard::release`],
+//! - Automatic background heartbeat lease renewal via [`DistributedLock::with_lease`] and
+//!   [`DistributedLock::try_with_lease`], and
+//! - Built-in adapters for in-memory ([`MemoryLockBackend`]), cache ([`CacheLockBackend`] via
+//!   [`DistributedLock::from_cache`]), and schedule drivers ([`ScheduleLockAdapter`] via
+//!   [`DistributedLock::from_schedule_driver`]).
+//!
+//! Subsystem-specific traits and helpers such as [`crate::cache::Lock`],
+//! [`crate::schedule::ScheduleLockDriver`], and [`crate::workflow::WorkflowLockDriver`] exist as
+//! driver traits or convenience adapters for their respective subsystems and bridge cleanly to
+//! [`DistributedLock`].
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
@@ -39,6 +56,7 @@ struct MemoryLockState {
     locks: HashMap<String, (String, Instant)>,
     next_fence: u64,
     last_prune: Instant,
+    last_prune_was_full: bool,
 }
 
 /// Process-local fencing-token lock backend for development, testing, and single-node apps.
@@ -61,6 +79,7 @@ impl MemoryLockBackend {
                 locks: HashMap::new(),
                 next_fence: 0,
                 last_prune: Instant::now(),
+                last_prune_was_full: false,
             })),
             max_entries: 65_536,
         }
@@ -96,9 +115,12 @@ impl LockBackend for MemoryLockBackend {
             }
             st.locks.remove(key);
         }
-        if st.last_prune.elapsed() >= Duration::from_secs(1) {
+        let should_prune = st.last_prune.elapsed() >= Duration::from_secs(1)
+            || (st.locks.len() >= self.max_entries && !st.last_prune_was_full);
+        if should_prune {
             st.locks.retain(|_, (_, exp)| *exp > now);
             st.last_prune = now;
+            st.last_prune_was_full = st.locks.len() >= self.max_entries;
         }
         if st.locks.len() >= self.max_entries {
             return Err(SyathirError::Internal(
@@ -135,6 +157,46 @@ impl LockBackend for MemoryLockBackend {
         if st.locks.get(key).is_some_and(|(owner, _)| owner == token) {
             st.locks.remove(key);
         }
+        Ok(())
+    }
+}
+
+/// Adapter exposing any [`crate::cache::Cache`] (Memory, Redis, or Database cache driver)
+/// as a [`LockBackend`] for [`DistributedLock`].
+#[cfg(feature = "cache")]
+#[derive(Clone)]
+pub struct CacheLockBackend {
+    cache: crate::cache::Cache,
+}
+
+#[cfg(feature = "cache")]
+impl CacheLockBackend {
+    pub fn new(cache: crate::cache::Cache) -> Self {
+        Self { cache }
+    }
+}
+
+#[cfg(feature = "cache")]
+#[async_trait]
+impl LockBackend for CacheLockBackend {
+    async fn acquire(&self, key: &str, ttl: Duration) -> Result<Option<String>> {
+        let token = uuid::Uuid::new_v4().to_string();
+        let full_key = self.cache.prefixed_key(key);
+        if self.cache.driver().add(&full_key, &token, ttl).await? {
+            Ok(Some(token))
+        } else {
+            Ok(None)
+        }
+    }
+
+    async fn extend(&self, key: &str, token: &str, ttl: Duration) -> Result<bool> {
+        let full_key = self.cache.prefixed_key(key);
+        self.cache.driver().extend_lock(&full_key, token, ttl).await
+    }
+
+    async fn release(&self, key: &str, token: &str) -> Result<()> {
+        let full_key = self.cache.prefixed_key(key);
+        let _ = self.cache.driver().release_lock(&full_key, token).await?;
         Ok(())
     }
 }
@@ -232,8 +294,13 @@ impl Drop for LockGuard {
     }
 }
 
-/// High-level distributed lock primitive for application business logic
+/// Canonical high-level distributed lock primitive for application business logic
 /// (e.g., preventing inventory oversell, wallet double-spend, or duplicate invoice generation).
+///
+/// Prefer [`DistributedLock`] over subsystem-specific lock helpers (`cache::Lock`,
+/// `schedule::ScheduleLockDriver`, `workflow::WorkflowLockDriver`) in application code.
+/// Existing cache and schedule backends plug directly into [`DistributedLock`] via
+/// [`Self::from_cache`] and [`Self::from_schedule_driver`].
 #[derive(Clone)]
 pub struct DistributedLock {
     backend: Arc<dyn LockBackend>,
@@ -252,6 +319,13 @@ impl DistributedLock {
         }
     }
 
+    /// Construct a [`DistributedLock`] backed by a [`crate::cache::Cache`]
+    /// (Memory, Redis, or Database cache driver).
+    #[cfg(feature = "cache")]
+    pub fn from_cache(cache: crate::cache::Cache) -> Self {
+        Self::new(Arc::new(CacheLockBackend::new(cache)))
+    }
+
     #[cfg(feature = "schedule")]
     pub fn from_schedule_driver(driver: Arc<dyn crate::schedule::ScheduleLockDriver>) -> Self {
         Self::new(Arc::new(ScheduleLockAdapter::new(driver)))
@@ -264,6 +338,30 @@ impl DistributedLock {
 
     fn full_key(&self, key: &str) -> String {
         format!("{}{key}", self.prefix)
+    }
+
+    #[cfg(feature = "queue")]
+    pub(crate) async fn acquire_lease_raw(
+        &self,
+        key: &str,
+        ttl: Duration,
+    ) -> Result<Option<LockLease>> {
+        let ttl = ttl.max(Duration::from_millis(50));
+        let full_key = self.full_key(key);
+        self.backend.acquire_lease(&full_key, ttl).await
+    }
+
+    #[cfg(feature = "queue")]
+    pub(crate) async fn extend_raw(&self, key: &str, token: &str, ttl: Duration) -> Result<bool> {
+        let ttl = ttl.max(Duration::from_millis(50));
+        let full_key = self.full_key(key);
+        self.backend.extend(&full_key, token, ttl).await
+    }
+
+    #[cfg(feature = "queue")]
+    pub(crate) async fn release_raw(&self, key: &str, token: &str) -> Result<()> {
+        let full_key = self.full_key(key);
+        self.backend.release(&full_key, token).await
     }
 
     /// Attempts to acquire a lock once without waiting.
@@ -424,5 +522,47 @@ mod tests {
             .unwrap();
         assert!(g_max.extend(Duration::MAX).await.unwrap());
         g_max.release().await.unwrap();
+    }
+
+    #[cfg(feature = "cache")]
+    #[tokio::test]
+    async fn distributed_lock_from_cache_enforces_exclusivity_extend_and_release() {
+        let cache = crate::cache::Cache::memory().with_prefix("tenant-a");
+        let lock = DistributedLock::from_cache(cache);
+
+        let guard = lock
+            .acquire("invoice:1001", Duration::from_secs(5))
+            .await
+            .unwrap()
+            .expect("first cache-backed acquire must succeed");
+
+        // Second concurrent acquire must return None.
+        assert!(lock
+            .acquire("invoice:1001", Duration::from_secs(5))
+            .await
+            .unwrap()
+            .is_none());
+
+        // Extending with the active guard's owner token succeeds.
+        assert!(guard.extend(Duration::from_secs(10)).await.unwrap());
+
+        // Releasing frees the lock for subsequent callers.
+        guard.release().await.unwrap();
+
+        let result = lock
+            .with_lease("invoice:1001", Duration::from_millis(90), |_tok| async {
+                tokio::time::sleep(Duration::from_millis(140)).await;
+                Ok::<_, SyathirError>("paid")
+            })
+            .await
+            .unwrap();
+        assert_eq!(result, "paid");
+
+        // Lock is released after with_lease completes.
+        assert!(lock
+            .acquire("invoice:1001", Duration::from_secs(1))
+            .await
+            .unwrap()
+            .is_some());
     }
 }

@@ -1,5 +1,6 @@
 mod frontend;
 mod ui_kit;
+mod vexa;
 mod vue_kit;
 
 use crate::commands::runtime::to_snake;
@@ -413,10 +414,13 @@ async fn main() -> Result<()> {{
         fs::write(public_dir.join("robots.txt"), "User-agent: *\nAllow: /\n")?;
     }
 
-    let is_svelte = !is_api && frontend.eq_ignore_ascii_case("svelte");
-    let is_react = !is_api && frontend.eq_ignore_ascii_case("react");
+    let vexa_template = vexa::VexaTemplate::from_frontend(frontend);
+    let is_svelte = !is_api && vexa_template.is_none() && frontend.eq_ignore_ascii_case("svelte");
+    let is_react = !is_api && vexa_template.is_none() && frontend.eq_ignore_ascii_case("react");
 
     if is_api {
+    } else if let Some(template) = vexa_template {
+        vexa::clone_vexa_template(template, &root.join("web"))?;
     } else if is_svelte {
         fs::write(
             root.join("package.json"),
@@ -615,7 +619,7 @@ export default {
         )?;
     }
 
-    if !is_api {
+    if !is_api && vexa_template.is_none() {
         frontend::scaffold_frontend_pages(&root, is_svelte, is_react)?;
     }
 
@@ -761,7 +765,15 @@ model User {
         slug,
         root.display()
     );
-    println!(" [✓] Initialized `config/default.toml`, `src/config.rs`, `src/modules/`, and `schema.syathir`\n");
+    println!(" [✓] Initialized `config/default.toml`, `src/config.rs`, `src/modules/`, and `schema.syathir`");
+    if let Some(template) = vexa_template {
+        println!(
+            " [✓] Cloned `{}` (`{}` branch) into `web/`",
+            template.display_name(),
+            template.branch()
+        );
+    }
+    println!();
     println!("Next steps:");
     println!("  1. cd {slug}");
     println!(
@@ -769,7 +781,10 @@ model User {
     );
     println!("  3. syathir db setup                   # Apply SQL migrations & seeders");
     println!("  4. syathir auth create-admin          # Create first admin account (Argon2id)");
-    if !is_api {
+    if vexa_template.is_some() {
+        println!("  5. cd web && npm install && npm run dev  # Start Vexa frontend dev server");
+        println!("  6. cargo run                             # Launch HTTP server");
+    } else if !is_api {
         println!(
             "  5. npm install && npm run build       # Build frontend assets into public/build/"
         );

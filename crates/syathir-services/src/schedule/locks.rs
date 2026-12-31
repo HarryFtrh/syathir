@@ -17,7 +17,11 @@ fn next_fencing_token(owner_id: &str) -> String {
     format!("{prefix}:{nonce}")
 }
 
-/// Trait defining `ScheduleLockDriver` behavior for locks.
+/// Subsystem driver trait for the task scheduler's overlap-prevention and leader-election locks.
+///
+/// For general application-level distributed locking, prefer the canonical
+/// [`crate::lock::DistributedLock`] facade, which can wrap any `ScheduleLockDriver` via
+/// [`crate::lock::DistributedLock::from_schedule_driver`] / [`crate::lock::ScheduleLockAdapter`].
 #[async_trait]
 pub trait ScheduleLockDriver: Send + Sync {
     async fn acquire(&self, key: &str, ttl: Duration) -> Result<bool>;
@@ -56,11 +60,16 @@ pub trait ScheduleLockDriver: Send + Sync {
     }
 }
 
-/// Storage or driver implementation `InMemoryScheduleLockDriver` for locks.
+struct InMemoryScheduleLockState {
+    locks: HashMap<String, (String, Instant)>,
+    last_prune: Instant,
+}
+
+/// In-memory [`ScheduleLockDriver`] implementation for development, testing, and single-node apps.
 #[derive(Clone)]
 pub struct InMemoryScheduleLockDriver {
     owner_id: String,
-    locks: Arc<Mutex<HashMap<String, (String, Instant)>>>,
+    state: Arc<Mutex<InMemoryScheduleLockState>>,
 }
 
 impl Default for InMemoryScheduleLockDriver {
@@ -73,7 +82,10 @@ impl InMemoryScheduleLockDriver {
     pub fn new() -> Self {
         Self {
             owner_id: uuid::Uuid::new_v4().to_string(),
-            locks: Arc::new(Mutex::new(HashMap::new())),
+            state: Arc::new(Mutex::new(InMemoryScheduleLockState {
+                locks: HashMap::new(),
+                last_prune: Instant::now(),
+            })),
         }
     }
 
@@ -83,26 +95,31 @@ impl InMemoryScheduleLockDriver {
     }
 
     async fn acquire_with_owner(&self, key: &str, owner: &str, ttl: Duration) -> Result<bool> {
-        let mut map = self.locks.lock().await;
+        let mut st = self.state.lock().await;
         let now = Instant::now();
-        map.retain(|_, (_, exp)| *exp > now);
-        if let Some((_, exp)) = map.get(key) {
+        if let Some((_, exp)) = st.locks.get(key) {
             if now < *exp {
                 return Ok(false);
             }
+            st.locks.remove(key);
+        }
+        if st.last_prune.elapsed() >= Duration::from_secs(1) {
+            st.locks.retain(|_, (_, exp)| *exp > now);
+            st.last_prune = now;
         }
         let expires_at = now.checked_add(ttl).unwrap_or_else(|| {
             now.checked_add(Duration::from_secs(315_360_000))
                 .unwrap_or(now)
         });
-        map.insert(key.to_string(), (owner.to_string(), expires_at));
+        st.locks
+            .insert(key.to_string(), (owner.to_string(), expires_at));
         Ok(true)
     }
 
     async fn extend_with_owner(&self, key: &str, owner: &str, ttl: Duration) -> Result<bool> {
-        let mut map = self.locks.lock().await;
+        let mut st = self.state.lock().await;
         let now = Instant::now();
-        if let Some((current_owner, exp)) = map.get_mut(key) {
+        if let Some((current_owner, exp)) = st.locks.get_mut(key) {
             if *exp > now && current_owner == owner {
                 *exp = now.checked_add(ttl).unwrap_or_else(|| {
                     now.checked_add(Duration::from_secs(315_360_000))
@@ -115,10 +132,10 @@ impl InMemoryScheduleLockDriver {
     }
 
     async fn release_with_owner(&self, key: &str, owner: &str) -> Result<()> {
-        let mut map = self.locks.lock().await;
-        if let Some((current_owner, _)) = map.get(key) {
+        let mut st = self.state.lock().await;
+        if let Some((current_owner, _)) = st.locks.get(key) {
             if current_owner == owner {
-                map.remove(key);
+                st.locks.remove(key);
             }
         }
         Ok(())

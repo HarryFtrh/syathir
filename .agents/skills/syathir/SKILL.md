@@ -75,7 +75,7 @@ Whenever auditing, reviewing, or building features on Syathir, verify **all 15 c
 ### Mandatory Post-Feature Review Rule (Never Skip for Newly Added Code)
 
 A prior codebase audit **never** covers newly written modules. Whenever adding new files, features, or refactors:
-1. Run an **independent line-by-line review** (separate auditor pass / sub-agent) on every newly added or rewritten file against all 14 classes above before committing or claiming completion.
+1. Run an **independent line-by-line review** (separate auditor pass / sub-agent) on every newly added or rewritten file against all 15 classes above before committing or claiming completion.
 2. Explicitly test **cross-engine & boundary edge cases** — not just the happy path: PostgreSQL native `UUID` & `TIMESTAMPTZ` vs SQLite/MySQL `YYYY-MM-DD HH:MM:SS`, `HTTP_PRE_DRAIN_DELAY_MS > 0` accept-loop behavior, whitespace-padded tokens/IDs (`trim()` before dedup/compare), zero-amount/empty-input map exhaustion, and `--all-targets --all-features` + `--no-default-features` compilation.
 
 ## Known Framework Boundaries (What Is NOT Built-In — Plan Explicitly)
@@ -90,7 +90,7 @@ Do not pretend Syathir ships everything out-of-the-box. When an application requ
 ## Exact API & DX Signatures (Never Guess)
 
 - **Always CLI-First & Schema-First (Never Hand-Write Boilerplate or Raw SQL Migrations)**:
-  - Scaffold new apps with `syathir new <name> [--api]` and generate bounded modules, PostgreSQL RLS migrations (`db/migrations/*.sql`), SQL seeders (`db/seeders/*.sql`), and Inertia Vue/Svelte/React pages from `schema.syathir` via `syathir schema generate [--inertia] [--modular]`.
+  - Scaffold new apps with `syathir new <name> [--api | --frontend vue|svelte|react|vexa-vue|vexa-svelte]` (`vexa-vue` / `vexa-svelte` clone directly from the Vexa GitHub `starter` branch into `web/` with zero hardcoded assets) and generate bounded modules, migrations (`db/migrations/*.sql` or Laravel-style timestamped `db/migrations/YYYY_MM_DD_HHMMSS_*.rs` using `migration!` + `Schema::create` + `t.rls_tenant("tenant_id")`), SQL seeders (`db/seeders/*.sql`), and Inertia pages from `schema.syathir` via `syathir schema generate [--inertia] [--modular]`. Both `.sql` and Blueprint `.rs` migrations are audited by `syathir check`.
   - For zero-raw-SQL cross-engine migrations in Rust, use `Schema::create("table", |t| { t.id(); t.big_integer("tenant_id").index(); t.string_len("sku", 64); }).run(db).await` with `Migration` + `RustMigrator::new().add(...).up(&db).await` (works across Postgres, SQLite, and MySQL).
   - For SQL migration tests, use `syathir::testing::refresh_database("db/migrations").await?` (or `Migrator::new(dir).up(&db).await`).
 - **Booting `App`**: `App::new()` and `App::with_config(cfg)` are **synchronous**; `syathir::boot().await?` and `App::boot().await?` are **async**. Resolve registered services via `app.require::<Db>()` / `app.resolve::<T>()` (not `app.state().db()`).

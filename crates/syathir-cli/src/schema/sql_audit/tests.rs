@@ -317,4 +317,169 @@ CREATE TABLE invoices (
         let on_cols = catalog.tables.get("on").expect("on table");
         assert!(on_cols.contains("flag"));
     }
+
+    #[test]
+    fn parses_rust_blueprint_migrations_and_excludes_mod_rs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mig_dir = dir.path().join("db/migrations");
+        fs::create_dir_all(&mig_dir).unwrap();
+
+        fs::write(
+            mig_dir.join("mod.rs"),
+            r#"
+// mod.rs must be ignored even if it mentions Schema::create
+pub fn dummy() {
+    let _ = Schema::create("ignored_mod_table", |t| { t.id(); });
+}
+"#,
+        )
+        .unwrap();
+
+        fs::write(
+            mig_dir.join("2027_01_01_000001_create_users_table.rs"),
+            r#"
+use syathir::prelude::*;
+
+migration!(
+    CreateUsersTable,
+    "2027_01_01_000001_create_users_table",
+    up(db) {
+        Schema::create("users", |t| {
+            t.id();
+            t.uuid("external_id").unique();
+            t.big_integer("tenant_id").index();
+            t.rls_tenant("tenant_id");
+            t.string("email").unique();
+            t.string_len("role", 64).default_str("User");
+            t.boolean("is_active").default("true");
+            t.foreign_id("org_id").references("orgs").cascade_delete();
+            t.decimal("balance", 12, 2);
+            t.text("bio").nullable();
+            t.timestamps();
+            t.soft_deletes();
+            t.unique_index(&["tenant_id", "email"]);
+        })
+        .run(db)
+        .await
+    },
+    down(db) {
+        Schema::drop_if_exists("users").run(db).await
+    }
+);
+"#,
+        )
+        .unwrap();
+
+        fs::write(
+            mig_dir.join("2027_01_01_000002_alter_users_table.rs"),
+            r#"
+use syathir::prelude::*;
+
+migration!(
+    AlterUsersTable,
+    "2027_01_01_000002_alter_users_table",
+    up(db) {
+        Schema::table("users", |bp: &mut Blueprint| {
+            bp.integer("login_count").default("0");
+            bp.drop_column("bio");
+            bp.rename_column("email", "primary_email");
+        })
+        .run(db)
+        .await
+    },
+    down(db) {
+        Schema::table("users", |bp| {
+            bp.drop_column("login_count");
+        })
+        .run(db)
+        .await
+    }
+);
+"#,
+        )
+        .unwrap();
+
+        let catalog = parse_migrations_dir(dir.path());
+        assert!(!catalog.tables.contains_key("ignored_mod_table"));
+        let cols = catalog.tables.get("users").expect("users table");
+
+        for expected in [
+            "id",
+            "external_id",
+            "tenant_id",
+            "primary_email",
+            "role",
+            "is_active",
+            "org_id",
+            "balance",
+            "login_count",
+            "created_at",
+            "updated_at",
+            "deleted_at",
+        ] {
+            assert!(
+                cols.contains(expected),
+                "expected column `{expected}` in {cols:?}"
+            );
+        }
+        assert!(!cols.contains("email"), "renamed column should be removed");
+        assert!(!cols.contains("bio"), "dropped column should be removed");
+    }
+
+    #[test]
+    fn parses_mixed_sql_and_rust_migrations_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let mig_dir = dir.path().join("db/migrations");
+        fs::create_dir_all(&mig_dir).unwrap();
+
+        fs::write(
+            mig_dir.join("001_init.sql"),
+            "-- migrate:up\nCREATE TABLE accounts (id BIGINT PRIMARY KEY, name TEXT NOT NULL);\n",
+        )
+        .unwrap();
+
+        fs::write(
+            mig_dir.join("002_alter_accounts.rs"),
+            r#"
+migration!(
+    AlterAccounts,
+    "002_alter_accounts",
+    up(db) {
+        Schema::table("accounts", |t| {
+            t.boolean("verified").default("false");
+            t.timestamps();
+        })
+        .run(db)
+        .await?;
+        Schema::create("audit_logs", |t| {
+            t.id();
+            t.foreign_id("account_id");
+            t.json("payload");
+        })
+        .run(db)
+        .await
+    },
+    down(db) {
+        Schema::drop_if_exists("audit_logs").run(db).await
+    }
+);
+"#,
+        )
+        .unwrap();
+
+        let catalog = parse_migrations_dir(dir.path());
+        assert_eq!(catalog.tables.len(), 2);
+
+        let accounts = catalog.tables.get("accounts").expect("accounts table");
+        assert!(accounts.contains("id"));
+        assert!(accounts.contains("name"));
+        assert!(accounts.contains("verified"));
+        assert!(accounts.contains("created_at"));
+        assert!(accounts.contains("updated_at"));
+
+        let logs = catalog.tables.get("audit_logs").expect("audit_logs table");
+        assert!(logs.contains("id"));
+        assert!(logs.contains("account_id"));
+        assert!(logs.contains("payload"));
+    }
 }

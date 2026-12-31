@@ -1,3 +1,30 @@
+//! Embedded operational dashboard (`GET /`, `GET /snapshot`, `POST /dlq/retry`) for live
+//! queue depth, dead-letter queue retry, circuit-breaker state, and feature flags.
+//!
+//! Unlike [`crate::ops::ops_router`] — which serves core runtime actuator endpoints
+//! (`/ui`, `/info`, `/env`, `/health`, `/routes`) — [`ops_dashboard_router`] is backed by an
+//! application-supplied [`OpsDashboardProvider`] for live operational telemetry and actions.
+//!
+//! The two routers compose cleanly without overlapping by mounting them under distinct prefixes
+//! and sharing credentials via [`OpsDashboardConfig::from_ops_config`]:
+//!
+//! ```rust,ignore
+//! use std::sync::Arc;
+//! use syathir_http::{ops_dashboard_router, ops_router, OpsConfig, OpsDashboardConfig, Router};
+//!
+//! let ops_cfg = OpsConfig::new().with_bearer_token("secret");
+//! let app = Router::new()
+//!     .nest("/_ops", ops_router(ops_cfg.clone()))
+//!     .nest(
+//!         "/_ops/dashboard",
+//!         ops_dashboard_router(OpsDashboardConfig::from_ops_config(&ops_cfg), provider),
+//!     );
+//! ```
+//!
+//! Authentication and defensive security headers (`Cache-Control: no-store`,
+//! `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`) are shared directly with
+//! [`crate::ops`].
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -8,6 +35,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use syathir_core::Result;
+
+use crate::ops::{ops_security_headers, verify_ops_bearer_token, OpsConfig};
 
 /// Point-in-time snapshot rendered by the embedded Syathir Ops Dashboard.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -62,9 +91,23 @@ impl OpsDashboardConfig {
         }
     }
 
+    /// Creates an [`OpsDashboardConfig`] reusing the bearer token configured on an [`OpsConfig`].
+    ///
+    /// When `cfg.bearer_token` is `None`, the resulting dashboard config uses an empty token and
+    /// fails closed (`401 Unauthorized`).
+    pub fn from_ops_config(cfg: &OpsConfig) -> Self {
+        Self::new(cfg.bearer_token.as_deref().unwrap_or_default())
+    }
+
     pub fn with_title(mut self, title: impl Into<String>) -> Self {
         self.title = title.into();
         self
+    }
+}
+
+impl From<&OpsConfig> for OpsDashboardConfig {
+    fn from(cfg: &OpsConfig) -> Self {
+        Self::from_ops_config(cfg)
     }
 }
 
@@ -74,41 +117,8 @@ struct OpsUiState {
     provider: Arc<dyn OpsDashboardProvider>,
 }
 
-fn verify_bearer(headers: &HeaderMap, expected: &str) -> bool {
-    use sha2::{Digest, Sha256};
-    let expected = expected.trim();
-    if expected.is_empty() {
-        return false;
-    }
-    let Some(raw) = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-    else {
-        return false;
-    };
-    let Some(token) = raw.strip_prefix("Bearer ").map(str::trim) else {
-        return false;
-    };
-    // Compare fixed 32-byte SHA-256 digests in constant time to prevent length timing leaks.
-    let a = Sha256::digest(token.as_bytes());
-    let b = Sha256::digest(expected.as_bytes());
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-fn ops_security_headers() -> [(axum::http::header::HeaderName, &'static str); 3] {
-    [
-        (axum::http::header::CACHE_CONTROL, "no-store"),
-        (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (axum::http::header::X_FRAME_OPTIONS, "DENY"),
-    ]
-}
-
 async fn ui_index(State(st): State<OpsUiState>, headers: HeaderMap) -> impl IntoResponse {
-    if !verify_bearer(&headers, &st.config.bearer_token) {
+    if !verify_ops_bearer_token(&headers, Some(st.config.bearer_token.as_str())) {
         return (
             StatusCode::UNAUTHORIZED,
             ops_security_headers(),
@@ -140,7 +150,7 @@ h1{{margin:0 0 8px 0;font-size:1.4rem}} h2{{margin:0 0 8px 0;font-size:1rem;colo
 }
 
 async fn ui_snapshot(State(st): State<OpsUiState>, headers: HeaderMap) -> impl IntoResponse {
-    if !verify_bearer(&headers, &st.config.bearer_token) {
+    if !verify_ops_bearer_token(&headers, Some(st.config.bearer_token.as_str())) {
         return (
             StatusCode::UNAUTHORIZED,
             ops_security_headers(),
@@ -163,7 +173,7 @@ async fn ui_snapshot(State(st): State<OpsUiState>, headers: HeaderMap) -> impl I
 }
 
 async fn ui_retry_dlq(State(st): State<OpsUiState>, headers: HeaderMap) -> impl IntoResponse {
-    if !verify_bearer(&headers, &st.config.bearer_token) {
+    if !verify_ops_bearer_token(&headers, Some(st.config.bearer_token.as_str())) {
         return (
             StatusCode::UNAUTHORIZED,
             ops_security_headers(),
@@ -191,6 +201,10 @@ async fn ui_retry_dlq(State(st): State<OpsUiState>, headers: HeaderMap) -> impl 
 }
 
 /// Mounts the protected embedded Ops Dashboard (`GET /`, `GET /snapshot`, `POST /dlq/retry`).
+///
+/// Composes alongside [`crate::ops::ops_router`] without route overlap when mounted under its own
+/// prefix (e.g. `/_ops/dashboard`). Use [`OpsDashboardConfig::from_ops_config`] to share the same
+/// bearer token as [`OpsConfig`].
 pub fn ops_dashboard_router(
     config: OpsDashboardConfig,
     provider: Arc<dyn OpsDashboardProvider>,
@@ -238,6 +252,35 @@ mod tests {
         }
     }
 
+    struct FailingProvider;
+    #[async_trait]
+    impl OpsDashboardProvider for FailingProvider {
+        async fn snapshot(&self) -> Result<OpsDashboardSnapshot> {
+            Err(syathir_core::SyathirError::Internal("snapshot boom".into()))
+        }
+
+        async fn retry_failed_jobs(&self) -> Result<u64> {
+            Err(syathir_core::SyathirError::Internal("retry boom".into()))
+        }
+    }
+
+    fn assert_security_headers(headers: &HeaderMap) {
+        assert_eq!(
+            headers.get(axum::http::header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        assert_eq!(
+            headers
+                .get(axum::http::header::X_CONTENT_TYPE_OPTIONS)
+                .unwrap(),
+            "nosniff"
+        );
+        assert_eq!(
+            headers.get(axum::http::header::X_FRAME_OPTIONS).unwrap(),
+            "DENY"
+        );
+    }
+
     #[tokio::test]
     async fn ops_dashboard_fails_closed_without_valid_bearer_and_serves_snapshot() {
         let router = ops_dashboard_router(
@@ -257,16 +300,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r0.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(
-            r0.headers().get(axum::http::header::CACHE_CONTROL).unwrap(),
-            "no-store"
-        );
-        assert_eq!(
-            r0.headers()
-                .get(axum::http::header::X_FRAME_OPTIONS)
-                .unwrap(),
-            "DENY"
-        );
+        assert_security_headers(r0.headers());
 
         // Whitespace-padded expected token in config must still match trimmed Bearer token.
         let padded_router = ops_dashboard_router(
@@ -277,15 +311,16 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/snapshot")
-                    .header("authorization", "Bearer super-secret-ops-token")
+                    .header("authorization", "Bearer   super-secret-ops-token  ")
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(r_pad.status(), StatusCode::OK);
+        assert_security_headers(r_pad.headers());
 
-        // Wrong token -> 401.
+        // Wrong token -> 401 with security headers.
         let r1 = router
             .clone()
             .oneshot(
@@ -298,8 +333,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r1.status(), StatusCode::UNAUTHORIZED);
+        assert_security_headers(r1.headers());
 
-        // Valid token -> 200 JSON snapshot.
+        // Valid token -> 200 HTML index with security headers.
+        let r_idx = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header("authorization", "Bearer super-secret-ops-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_idx.status(), StatusCode::OK);
+        assert_security_headers(r_idx.headers());
+
+        // Valid token -> 200 JSON snapshot with security headers.
         let r2 = router
             .clone()
             .oneshot(
@@ -312,8 +363,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r2.status(), StatusCode::OK);
+        assert_security_headers(r2.headers());
 
-        // POST /dlq/retry -> 200 with retried count.
+        // POST /dlq/retry -> 200 with retried count and security headers.
         let r3 = router
             .oneshot(
                 Request::builder()
@@ -326,5 +378,100 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r3.status(), StatusCode::OK);
+        assert_security_headers(r3.headers());
+    }
+
+    #[tokio::test]
+    async fn ops_dashboard_applies_security_headers_on_500() {
+        let router = ops_dashboard_router(
+            OpsDashboardConfig::new("super-secret-ops-token"),
+            Arc::new(FailingProvider),
+        );
+
+        let snap_err = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/snapshot")
+                    .header("authorization", "Bearer super-secret-ops-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(snap_err.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_security_headers(snap_err.headers());
+
+        let retry_err = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/dlq/retry")
+                    .header("authorization", "Bearer super-secret-ops-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(retry_err.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_security_headers(retry_err.headers());
+    }
+
+    #[tokio::test]
+    async fn ops_dashboard_composes_with_ops_router_via_from_ops_config() {
+        let ops_cfg = OpsConfig::new().with_bearer_token("  shared-ops-token\n");
+        let dash_cfg = OpsDashboardConfig::from(&ops_cfg);
+        let app = Router::new()
+            .nest("/_ops", crate::ops::ops_router(ops_cfg))
+            .nest(
+                "/_ops/dashboard",
+                ops_dashboard_router(dash_cfg, Arc::new(DummyProvider)),
+            );
+
+        let info_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/_ops/info")
+                    .header("authorization", "Bearer shared-ops-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(info_res.status(), StatusCode::OK);
+        assert_security_headers(info_res.headers());
+
+        let dash_res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/_ops/dashboard/snapshot")
+                    .header("authorization", "Bearer shared-ops-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dash_res.status(), StatusCode::OK);
+        assert_security_headers(dash_res.headers());
+
+        // Empty OpsConfig bearer_token fails closed in OpsDashboardConfig::from_ops_config.
+        let mut empty_ops = OpsConfig::new();
+        empty_ops.bearer_token = None;
+        let closed_dash = ops_dashboard_router(
+            OpsDashboardConfig::from_ops_config(&empty_ops),
+            Arc::new(DummyProvider),
+        );
+        let closed_res = closed_dash
+            .oneshot(
+                Request::builder()
+                    .uri("/snapshot")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(closed_res.status(), StatusCode::UNAUTHORIZED);
+        assert_security_headers(closed_res.headers());
     }
 }

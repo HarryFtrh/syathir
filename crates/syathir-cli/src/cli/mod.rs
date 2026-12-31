@@ -66,6 +66,7 @@ pub(crate) enum Commands {
         #[arg(long, default_value = ".")]
         path: PathBuf,
 
+        /// Frontend stack: vue, svelte, react, vexa-vue, vexa-svelte, or api/none
         #[arg(long, default_value = "vue")]
         frontend: String,
 

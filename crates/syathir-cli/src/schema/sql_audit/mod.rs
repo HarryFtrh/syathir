@@ -94,7 +94,9 @@ pub fn validate_sql_drift_and_handlers(
     }
 }
 
-/// Parses `-- migrate:up` SQL blocks from `db/migrations/*.sql` into table->columns.
+/// Parses `-- migrate:up` SQL blocks from `db/migrations/*.sql` and Laravel-style
+/// Rust Blueprint migrations from `db/migrations/*.rs` (excluding `mod.rs`) into
+/// table->columns.
 pub fn parse_migrations_dir(app_root: &Path) -> MigrationCatalog {
     let mut catalog = MigrationCatalog::default();
     let mig_dir = app_root.join("db/migrations");
@@ -102,20 +104,36 @@ pub fn parse_migrations_dir(app_root: &Path) -> MigrationCatalog {
         return catalog;
     }
 
-    let mut sql_files: Vec<_> = fs::read_dir(&mig_dir)
+    let mut migration_files: Vec<_> = fs::read_dir(&mig_dir)
         .ok()
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("sql"))
+        .filter(|p| {
+            let ext = p.extension().and_then(|e| e.to_str());
+            match ext {
+                Some("sql") => true,
+                Some("rs") => p.file_name().and_then(|n| n.to_str()) != Some("mod.rs"),
+                _ => false,
+            }
+        })
         .collect();
-    sql_files.sort();
+    migration_files.sort();
 
-    for path in sql_files {
-        if let Ok(content) = fs::read_to_string(&path) {
-            let up_sql = content.split("-- migrate:down").next().unwrap_or(&content);
-            apply_migration_sql(up_sql, &mut catalog);
+    for path in migration_files {
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("sql") => {
+                let up_sql = content.split("-- migrate:down").next().unwrap_or(&content);
+                apply_migration_sql(up_sql, &mut catalog);
+            }
+            Some("rs") => {
+                rust_migrations::apply_rust_migration(&content, &mut catalog);
+            }
+            _ => {}
         }
     }
 
@@ -329,7 +347,7 @@ fn check_schema_migration_parity(
         let table = to_snake_plural(&model.name);
         let Some(mig_cols) = catalog.tables.get(&table) else {
             report.errors.push(format!(
-                "Schema/migration drift: model `{}` expects table `{table}`, but it is missing from `db/migrations/*.sql` (run `syathir schema generate`).",
+                "Schema/migration drift: model `{}` expects table `{table}`, but it is missing from `db/migrations/` (run `syathir schema generate`).",
                 model.name
             ));
             continue;
@@ -339,7 +357,7 @@ fn check_schema_migration_parity(
             let col = field.name.to_ascii_lowercase();
             if !mig_cols.contains(&col) {
                 report.errors.push(format!(
-                    "Schema/migration drift: column `{table}.{col}` declared on model `{}` is missing from `db/migrations/*.sql`.",
+                    "Schema/migration drift: column `{table}.{col}` declared on model `{}` is missing from `db/migrations/`.",
                     model.name
                 ));
             }
@@ -348,7 +366,7 @@ fn check_schema_migration_parity(
             for ts_col in ["created_at", "updated_at"] {
                 if !mig_cols.contains(ts_col) {
                     report.errors.push(format!(
-                        "Schema/migration drift: timestamp column `{table}.{ts_col}` for model `{}` is missing from `db/migrations/*.sql`.",
+                        "Schema/migration drift: timestamp column `{table}.{ts_col}` for model `{}` is missing from `db/migrations/`.",
                         model.name
                     ));
                 }
@@ -356,7 +374,7 @@ fn check_schema_migration_parity(
         }
         if model.is_soft_deletes && !mig_cols.contains("deleted_at") {
             report.errors.push(format!(
-                "Schema/migration drift: soft-delete column `{table}.deleted_at` for model `{}` is missing from `db/migrations/*.sql`.",
+                "Schema/migration drift: soft-delete column `{table}.deleted_at` for model `{}` is missing from `db/migrations/`.",
                 model.name
             ));
         }
@@ -419,6 +437,7 @@ fn extract_pub_struct_name(line: &str) -> Option<String> {
 }
 
 mod lexers;
+mod rust_migrations;
 mod sql_refs;
 
 use lexers::*;
