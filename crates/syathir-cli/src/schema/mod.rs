@@ -560,48 +560,32 @@ pub fn generate_from_schema(
         }
     }
 
-    // Also generate Laravel-style Rust migrations (`Schema::create` + `Blueprint` + `RustMigrator`)
-    // and idempotent database seeder (`users` admin + resource permissions) under `src/database/`.
+    // Generate an idempotent SQL seeder under `db/seeders/` (executed by `syathir db seed`
+    // and `syathir db setup`) if no seeder exists yet.
     if !ordered_models.is_empty() {
-        let rust_mig_dir = project_root.join("src/database/migrations");
-        fs::create_dir_all(&rust_mig_dir)?;
-        for (idx, model) in ordered_models.iter().enumerate() {
-            let mig_rs = codegen::rust_migration::generate_rust_migration_rs(model, idx);
-            let filename = codegen::rust_migration::migration_module_filename(model, idx);
-            let mig_path = rust_mig_dir.join(filename);
-            fs::write(&mig_path, mig_rs)?;
-            generated.push(mig_path);
-        }
-        let mig_mod_path = rust_mig_dir.join("mod.rs");
-        fs::write(
-            &mig_mod_path,
-            codegen::rust_migration::generate_rust_migrator_mod_rs(&ordered_models),
-        )?;
-        generated.push(mig_mod_path);
-
-        let seeder_path = project_root.join("src/database/seeders.rs");
-        fs::write(
-            &seeder_path,
-            codegen::rust_migration::generate_seeder_rs(&ordered_models),
-        )?;
-        generated.push(seeder_path);
-
-        let db_mod_path = project_root.join("src/database/mod.rs");
-        fs::write(
-            &db_mod_path,
-            "//! Auto-generated Laravel-style Rust migrations & seeders.\n\npub mod migrations;\npub mod seeders;\n",
-        )?;
-        generated.push(db_mod_path);
-
-        let lib_rs_path = project_root.join("src/lib.rs");
-        if lib_rs_path.exists() {
-            if let Ok(lib_src) = fs::read_to_string(&lib_rs_path) {
-                if !lib_src.contains("pub mod database;") {
-                    let mut updated = lib_src.trim_end().to_string();
-                    updated.push_str("\npub mod database;\n");
-                    fs::write(&lib_rs_path, updated)?;
+        let seeders_dir = project_root.join("db/seeders");
+        fs::create_dir_all(&seeders_dir)?;
+        let initial_seeder = seeders_dir.join("0001_initial_seed.sql");
+        if !initial_seeder.exists() {
+            let mut perms = Vec::new();
+            for model in &ordered_models {
+                let plural = codegen::sql::to_snake_plural(&model.name);
+                for action in ["read", "create", "update", "delete"] {
+                    perms.push(format!("--   {plural}:{action}"));
                 }
             }
+            let seeder_sql = format!(
+                "-- seeder: 0001_initial_seed\n\
+                 -- Run with: syathir db seed (or syathir db setup)\n\
+                 -- Create the first Argon2id admin account with: syathir auth create-admin\n\
+                 --\n\
+                 -- Generated RBAC permissions for your schema models:\n\
+                 {}\n\
+                 SELECT 1;\n",
+                perms.join("\n")
+            );
+            fs::write(&initial_seeder, seeder_sql)?;
+            generated.push(initial_seeder);
         }
     }
 

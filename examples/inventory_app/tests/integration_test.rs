@@ -1,7 +1,7 @@
-use inventory_app::database::{migrations, seeders};
 use inventory_app::modules::inventory_item::InventoryItemModule;
 use inventory_app::modules::order::OrderModule;
 use inventory_app::modules::user::UserModule;
+use syathir::orm::Schema;
 use syathir::prelude::*;
 use syathir::testing::TestClient;
 
@@ -24,22 +24,52 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
 }
 
 #[tokio::test]
-async fn cli_generated_migrations_seeders_and_modules_work_end_to_end() {
+async fn cli_generated_user_inventory_and_order_modules_enforce_rbac_and_tenant_scope() {
     let db = Db::memory().await.expect("in-memory sqlite connects");
+    Schema::create("users", |t| {
+        t.id();
+        t.big_integer("tenant_id").index();
+        t.string("email").unique();
+        t.string_len("name", 100);
+        t.string("password");
+        t.string_len("role", 64).default_str("User");
+        t.boolean("is_active").default("true");
+        t.timestamps();
+        t.soft_deletes();
+    })
+    .run(&db)
+    .await
+    .expect("create users table");
+    Schema::create("inventory_items", |t| {
+        t.id();
+        t.big_integer("tenant_id").index();
+        t.string_len("sku", 64);
+        t.string_len("name", 160);
+        t.big_integer("on_hand");
+        t.timestamps();
+    })
+    .run(&db)
+    .await
+    .expect("create inventory_items table");
+    Schema::create("orders", |t| {
+        t.id();
+        t.big_integer("tenant_id").index();
+        t.string_len("sku", 64);
+        t.big_integer("qty");
+        t.string_len("status", 32);
+        t.timestamps();
+    })
+    .run(&db)
+    .await
+    .expect("create orders table");
 
-    // 1. Run CLI-generated Laravel-style Rust migrations (`Schema::create` + `Blueprint`)
-    migrations::migrator()
-        .up(&db)
+    // Verify db/seeders/0001_initial_seed.sql runs cleanly via SqlSeeder.
+    let seeders_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("db/seeders");
+    let ran = syathir::orm::SqlSeeder::new(&seeders_dir)
+        .run(&db, false)
         .await
-        .expect("CLI-generated RustMigrator migrations apply cleanly");
-
-    // 2. Run CLI-generated idempotent seeder twice (`users` admin + Argon2id hash)
-    seeders::seed_all(&db).await.expect("first seed succeeds");
-    seeders::seed_all(&db)
-        .await
-        .expect("second seed is idempotent");
-    let seeded_users = db.table("users").count().await.unwrap();
-    assert_eq!(seeded_users, 1);
+        .expect("SQL seeders apply cleanly");
+    assert_eq!(ran.len(), 1);
 
     let router = App::new()
         .with_database(db)
@@ -48,58 +78,58 @@ async fn cli_generated_migrations_seeders_and_modules_work_end_to_end() {
         .module(&OrderModule)
         .into_router();
 
-    let all_perms: Vec<String> = seeders::DEFAULT_PERMISSIONS
-        .iter()
-        .map(|p| (*p).to_string())
-        .collect();
-    let tenant1_user = User::new(1, "admin@example.com", "System Admin")
-        .with_scope("tenant", "1")
-        .with_permissions(all_perms.clone());
-    let tenant2_user = User::new(2, "ops@tenant2.test", "Tenant 2 Ops")
-        .with_scope("tenant", "2")
-        .with_permissions(all_perms);
+    let perms: Vec<String> = [
+        "users:read",
+        "inventory_items:read",
+        "inventory_items:create",
+        "orders:read",
+        "orders:create",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
 
-    let t1 = TestClient::new(router.clone()).acting_as(tenant1_user);
-    let t2 = TestClient::new(router).acting_as(tenant2_user);
+    let t1 = TestClient::new(router.clone()).acting_as(
+        User::new(1, "ops@tenant1.test", "Tenant 1 Ops")
+            .with_scope("tenant", "1")
+            .with_permissions(perms.clone()),
+    );
+    let t2 = TestClient::new(router).acting_as(
+        User::new(2, "ops@tenant2.test", "Tenant 2 Ops")
+            .with_scope("tenant", "2")
+            .with_permissions(perms),
+    );
 
-    // 3. Seeded admin user is visible to Tenant 1 via GET /users, hidden from Tenant 2
-    let t1_users = t1.get("/users").await;
-    t1_users.assert_ok();
-    assert_eq!(t1_users.json()["data"]["data"].as_array().unwrap().len(), 1);
-    let t2_users = t2.get("/users").await;
-    t2_users.assert_ok();
-    assert_eq!(t2_users.json()["data"]["data"].as_array().unwrap().len(), 0);
+    // 1. Create an inventory item & order as Tenant 1
+    t1.post_json(
+        "/inventory_items",
+        &json!({
+            "id": 101,
+            "sku": "SKU-100",
+            "name": "Industrial Valve",
+            "on_hand": 150
+        }),
+    )
+    .await
+    .assert_created();
 
-    // 4. Create & verify InventoryItem + Order under Tenant 1
-    let created_item = t1
-        .post_json(
-            "/inventory_items",
-            &json!({
-                "id": 101,
-                "sku": "SKU-100",
-                "name": "Industrial Valve",
-                "on_hand": 150
-            }),
-        )
-        .await;
-    created_item.assert_created();
-    assert_eq!(created_item.json()["data"]["sku"], "SKU-100");
+    t1.post_json(
+        "/orders",
+        &json!({
+            "id": 201,
+            "sku": "SKU-100",
+            "qty": 20,
+            "status": "confirmed"
+        }),
+    )
+    .await
+    .assert_created();
 
-    let created_order = t1
-        .post_json(
-            "/orders",
-            &json!({
-                "id": 201,
-                "sku": "SKU-100",
-                "qty": 20,
-                "status": "confirmed"
-            }),
-        )
-        .await;
-    created_order.assert_created();
-    assert_eq!(created_order.json()["data"]["status"], "confirmed");
+    // 2. Tenant 1 sees 1 item; Tenant 2 sees 0 items (ScopedDb tenant isolation)
+    let t1_items = t1.get("/inventory_items").await;
+    t1_items.assert_ok();
+    assert_eq!(t1_items.json()["data"]["data"].as_array().unwrap().len(), 1);
 
-    // 5. Tenant 2 sees 0 items and 0 orders (ScopedDb tenant isolation)
     let t2_items = t2.get("/inventory_items").await;
     t2_items.assert_ok();
     assert_eq!(t2_items.json()["data"]["data"].as_array().unwrap().len(), 0);

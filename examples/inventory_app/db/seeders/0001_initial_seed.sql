@@ -1,0 +1,18 @@
+-- seeder: 0001_initial_seed
+-- Run with: syathir db seed (or syathir db setup)
+-- Create the first Argon2id admin account with: syathir auth create-admin
+--
+-- Generated RBAC permissions for your schema models:
+--   users:read
+--   users:create
+--   users:update
+--   users:delete
+--   inventory_items:read
+--   inventory_items:create
+--   inventory_items:update
+--   inventory_items:delete
+--   orders:read
+--   orders:create
+--   orders:update
+--   orders:delete
+SELECT 1;
