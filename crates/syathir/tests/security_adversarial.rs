@@ -713,8 +713,10 @@ async fn auth_default_role_ddl_injection_and_cookie_crlf_rejected() {
         "DatabaseUserProvider::ensure_table must reject invalid default_role characters"
     );
 
-    let mut cfg = syathir::core::config::AuthConfig::default();
-    cfg.cookie_path = "/; HttpOnly\r\nSet-Cookie: evil=1".to_string();
+    let cfg = syathir::core::config::AuthConfig {
+        cookie_path: "/; HttpOnly\r\nSet-Cookie: evil=1".to_string(),
+        ..Default::default()
+    };
     let header = syathir::auth::session::build_session_cookie_with_config(
         &cfg,
         "tok\r\nInjected: bad; Path=/evil",
