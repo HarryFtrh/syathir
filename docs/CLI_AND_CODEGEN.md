@@ -6,7 +6,7 @@
 
 ## English
 
-All Syathir v3.0 CLI commands use clean, **space-separated subcommands** (legacy colon syntax has been removed).
+All Syathir v3.2 CLI commands use clean, **space-separated subcommands** (legacy colon syntax has been removed).
 
 ### 1. Project & Development Commands
 
@@ -88,7 +88,7 @@ syathir split module billing --grpc
 
 ## Bahasa Indonesia
 
-Semua perintah CLI Syathir v3.0 menggunakan **subcommand dipisah spasi** (format lama pakai titik dua sudah dihapus).
+Semua perintah CLI Syathir v3.2 menggunakan **subcommand dipisah spasi** (format lama pakai titik dua sudah dihapus).
 
 ### 1. Project & Development
 

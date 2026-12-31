@@ -7,17 +7,37 @@ use async_trait::async_trait;
 use syathir_core::{Result, SyathirError};
 use tokio::sync::Mutex;
 
-/// Pluggable backend for [`DistributedLock`] with mandatory fencing tokens so a stale
-/// holder whose lease expired can never extend or release a newer holder's lock.
+/// Acquired lease metadata returned by [`LockBackend::acquire_lease`].
+///
+/// - `token`: unique lease-owner token used to guard `extend`/`release` so an expired holder
+///   can never extend or release a newer holder's lease.
+/// - `fencing_token`: optional strictly monotonic `u64` counter (`1, 2, 3, ...`) issued by
+///   backends that support true fencing tokens (e.g., [`MemoryLockBackend`] or a Redis `INCR`
+///   / DB sequence backend) so downstream storage can reject stale writes via `WHERE fence < $1`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockLease {
+    pub token: String,
+    pub fencing_token: Option<u64>,
+}
+
+/// Pluggable backend for [`DistributedLock`] with per-acquisition owner tokens (and optional
+/// strictly monotonic fencing tokens via [`Self::acquire_lease`]).
 #[async_trait]
 pub trait LockBackend: Send + Sync {
     async fn acquire(&self, key: &str, ttl: Duration) -> Result<Option<String>>;
+    async fn acquire_lease(&self, key: &str, ttl: Duration) -> Result<Option<LockLease>> {
+        Ok(self.acquire(key, ttl).await?.map(|token| LockLease {
+            token,
+            fencing_token: None,
+        }))
+    }
     async fn extend(&self, key: &str, token: &str, ttl: Duration) -> Result<bool>;
     async fn release(&self, key: &str, token: &str) -> Result<()>;
 }
 
 struct MemoryLockState {
     locks: HashMap<String, (String, Instant)>,
+    next_fence: u64,
     last_prune: Instant,
 }
 
@@ -39,6 +59,7 @@ impl MemoryLockBackend {
         Self {
             state: Arc::new(Mutex::new(MemoryLockState {
                 locks: HashMap::new(),
+                next_fence: 0,
                 last_prune: Instant::now(),
             })),
             max_entries: 65_536,
@@ -54,6 +75,10 @@ impl MemoryLockBackend {
 #[async_trait]
 impl LockBackend for MemoryLockBackend {
     async fn acquire(&self, key: &str, ttl: Duration) -> Result<Option<String>> {
+        Ok(self.acquire_lease(key, ttl).await?.map(|l| l.token))
+    }
+
+    async fn acquire_lease(&self, key: &str, ttl: Duration) -> Result<Option<LockLease>> {
         let mut st = self.state.lock().await;
         let now = Instant::now();
         if let Some((_, exp)) = st.locks.get(key) {
@@ -71,9 +96,16 @@ impl LockBackend for MemoryLockBackend {
                 "MemoryLockBackend capacity limit reached".into(),
             ));
         }
-        let token = uuid::Uuid::new_v4().to_string();
+        st.next_fence = st.next_fence.checked_add(1).ok_or_else(|| {
+            SyathirError::Internal("MemoryLockBackend fencing token overflow".into())
+        })?;
+        let fencing_token = st.next_fence;
+        let token = format!("{fencing_token}:{}", uuid::Uuid::new_v4());
         st.locks.insert(key.to_string(), (token.clone(), now + ttl));
-        Ok(Some(token))
+        Ok(Some(LockLease {
+            token,
+            fencing_token: Some(fencing_token),
+        }))
     }
 
     async fn extend(&self, key: &str, token: &str, ttl: Duration) -> Result<bool> {
@@ -129,11 +161,12 @@ impl LockBackend for ScheduleLockAdapter {
 }
 
 /// RAII guard for an acquired [`DistributedLock`]. Automatically releases the lock on drop
-/// (or cleanly via [`Self::release`]) using the fencing token.
+/// (or cleanly via [`Self::release`]) using the lease owner token.
 pub struct LockGuard {
     backend: Arc<dyn LockBackend>,
     key: String,
     token: String,
+    fencing_token: Option<u64>,
     heartbeat: Option<tokio::task::JoinHandle<()>>,
     released: bool,
 }
@@ -143,8 +176,17 @@ impl LockGuard {
         &self.key
     }
 
+    /// Unique lease-owner token used to guard `extend`/`release`.
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    /// Strictly monotonic fencing token (`1, 2, 3, ...`) when issued by the backend.
+    ///
+    /// Pass this to downstream storage (`WHERE last_fence < $fence`) to reject writes
+    /// from expired lease holders. Returns `None` for backends that only issue opaque owner tokens.
+    pub fn fencing_token(&self) -> Option<u64> {
+        self.fencing_token
     }
 
     pub async fn extend(&self, ttl: Duration) -> Result<bool> {
@@ -214,17 +256,18 @@ impl DistributedLock {
         format!("{}{key}", self.prefix)
     }
 
-    /// Attempts to acquire a fenced lock once without waiting.
+    /// Attempts to acquire a lock once without waiting.
     pub async fn acquire(&self, key: &str, ttl: Duration) -> Result<Option<LockGuard>> {
         let ttl = ttl.max(Duration::from_millis(50));
         let full_key = self.full_key(key);
-        let Some(token) = self.backend.acquire(&full_key, ttl).await? else {
+        let Some(lease) = self.backend.acquire_lease(&full_key, ttl).await? else {
             return Ok(None);
         };
         Ok(Some(LockGuard {
             backend: self.backend.clone(),
             key: full_key,
-            token,
+            token: lease.token,
+            fencing_token: lease.fencing_token,
             heartbeat: None,
             released: false,
         }))
@@ -337,5 +380,30 @@ mod tests {
             .await
             .unwrap()
             .is_some());
+    }
+
+    #[tokio::test]
+    async fn memory_lock_backend_issues_strictly_monotonic_fencing_tokens() {
+        let lock = DistributedLock::memory();
+        let g1 = lock
+            .acquire("ledger:acct-1", Duration::from_secs(5))
+            .await
+            .unwrap()
+            .unwrap();
+        let f1 = g1.fencing_token().expect("monotonic fencing token");
+        g1.release().await.unwrap();
+
+        let g2 = lock
+            .acquire("ledger:acct-1", Duration::from_secs(5))
+            .await
+            .unwrap()
+            .unwrap();
+        let f2 = g2.fencing_token().expect("monotonic fencing token");
+        g2.release().await.unwrap();
+
+        assert!(
+            f2 > f1,
+            "expected strictly increasing fencing token: {f1} -> {f2}"
+        );
     }
 }

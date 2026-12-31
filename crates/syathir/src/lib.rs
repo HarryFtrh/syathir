@@ -273,7 +273,9 @@ pub use syathir_services::entitlement::{
     PaymentWebhookVerifier, Plan, QuotaLimit, UsageReport,
 };
 #[cfg(feature = "services")]
-pub use syathir_services::lock::{DistributedLock, LockBackend, LockGuard, MemoryLockBackend};
+pub use syathir_services::lock::{
+    DistributedLock, LockBackend, LockGuard, LockLease, MemoryLockBackend,
+};
 #[cfg(all(feature = "services", feature = "orm"))]
 pub use syathir_services::retention::{RetentionReport, RetentionRule, RetentionRunner};
 #[cfg(feature = "services")]

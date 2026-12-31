@@ -123,7 +123,7 @@ csrf_header_name = "csrf-token"
 
 ### 6. Cargo Feature Flags (Batteries-Included Default + Driver Opt-In)
 
-Syathir v3.0 ships **batteries-included by default** (`syathir = "3.1.0"`): HTTP, Postgres ORM, Auth/RBAC, Services (Cache, Limiter, Queue, Schedule, Event, Storage + `ImageEditor`, Mail, Notify, Search, Feature Flags), Documents (PDF, CSV/XLSX Import, QR/Barcode), Telemetry, Validation, and Macros.
+Syathir v3.2 ships **batteries-included by default** (`syathir = "3.2.0"`): HTTP, Postgres ORM, Auth/RBAC, Services (Cache, Limiter, Queue, Schedule, Event, Storage + `ImageEditor`, Mail, Notify, Search, Feature Flags), Documents (PDF, CSV/XLSX Import, QR/Barcode), Telemetry, Validation, and Macros.
 
 Add only the external drivers or optional heavy subsystems your app actually needs:
 
@@ -143,10 +143,10 @@ Example `Cargo.toml`:
 ```toml
 [dependencies]
 # API / ERP with Redis, S3/R2, and SMTP:
-syathir = { version = "3.1.0", features = ["redis", "s3", "smtp"] }
+syathir = { version = "3.2.0", features = ["redis", "s3", "smtp"] }
 
 [dev-dependencies]
-syathir = { version = "3.1.0", features = ["testing", "sqlite"] }
+syathir = { version = "3.2.0", features = ["testing", "sqlite"] }
 ```
 
 ---
@@ -253,7 +253,7 @@ Urutan prioritas konfigurasi (paling atas menang):
 
 ### 6. Cargo Feature Flags (Default Siap Pakai + Driver Opt-In)
 
-Syathir v3.0 hadir **siap pakai secara default** (`syathir = "3.1.0"`): HTTP, ORM PostgreSQL, Auth/RBAC, Services (Cache, Limiter, Queue, Schedule, Event, Storage + `ImageEditor`, Mail, Notify, Search, Feature Flags), Documents (PDF, CSV/XLSX Import, QR/Barcode), Telemetry, Validation, dan Macros.
+Syathir v3.2 hadir **siap pakai secara default** (`syathir = "3.2.0"`): HTTP, ORM PostgreSQL, Auth/RBAC, Services (Cache, Limiter, Queue, Schedule, Event, Storage + `ImageEditor`, Mail, Notify, Search, Feature Flags), Documents (PDF, CSV/XLSX Import, QR/Barcode), Telemetry, Validation, dan Macros.
 
 Tambahkan hanya driver eksternal atau subsistem berat yang benar-benar dipakai:
 
@@ -272,8 +272,8 @@ Contoh `Cargo.toml`:
 
 ```toml
 [dependencies]
-syathir = { version = "3.1.0", features = ["redis", "s3", "smtp"] }
+syathir = { version = "3.2.0", features = ["redis", "s3", "smtp"] }
 
 [dev-dependencies]
-syathir = { version = "3.1.0", features = ["testing", "sqlite"] }
+syathir = { version = "3.2.0", features = ["testing", "sqlite"] }
 ```
