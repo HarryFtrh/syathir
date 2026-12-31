@@ -653,7 +653,7 @@ fn test_add_module_vertical_slice_standard_api_and_inertia() {
     assert!(vue_entry.contains("./pages/**/*.vue"));
     assert!(!vue_entry.contains("../src/modules/*/pages"));
 
-    // Vexa layout (`web/package.json`) should also be detected by `add_module`.
+    // Vexa SPA layout (`web/package.json` without `@inertiajs/*`) must NOT get stray Inertia pages.
     let vexa_root = dir.path().join("vexa_mod_app");
     fs::create_dir_all(vexa_root.join("web")).unwrap();
     fs::write(
@@ -663,7 +663,7 @@ fn test_add_module_vertical_slice_standard_api_and_inertia() {
     .unwrap();
     add_module("Inventory", &vexa_root).unwrap();
     assert!(!vexa_root.join("src/modules/inventory/pages").exists());
-    assert!(vexa_root.join("web/pages/Inventory/Index.svelte").exists());
+    assert!(!vexa_root.join("web/pages").exists());
 }
 
 #[test]

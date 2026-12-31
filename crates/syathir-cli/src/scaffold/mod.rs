@@ -40,6 +40,8 @@ pub fn new_app(name: &str, parent: &Path, frontend: &str) -> Result<()> {
     fs::create_dir_all(&src).with_context(|| format!("create {}", src.display()))?;
 
     let is_api = frontend.eq_ignore_ascii_case("api") || frontend.eq_ignore_ascii_case("none");
+    let vexa_template = vexa::VexaTemplate::from_frontend(frontend);
+    let is_inertia = !is_api && vexa_template.is_none();
 
     let (syathir_dep, syathir_dev_dep) = {
         let local_opt = std::env::var("SYATHIR_LOCAL_PATH")
@@ -69,7 +71,7 @@ pub fn new_app(name: &str, parent: &Path, frontend: &str) -> Result<()> {
             let abs = path.canonicalize().unwrap_or(path);
             let s = abs.to_string_lossy();
             let clean = s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/");
-            let main_dep = if is_api {
+            let main_dep = if !is_inertia {
                 format!(
                     r#"# Batteries-included PostgreSQL-first API / ERP stack (Auth, Services, Documents)
 syathir = {{ path = "{clean}" }}
@@ -88,7 +90,7 @@ syathir = {{ path = "{clean}" }}
             (main_dep, dev_dep)
         } else {
             let ver = env!("CARGO_PKG_VERSION");
-            let main_dep = if is_api {
+            let main_dep = if !is_inertia {
                 format!(
                     r#"# Batteries-included PostgreSQL-first API / ERP stack (Auth, Services, Documents)
 syathir = "{ver}"
@@ -151,7 +153,7 @@ codegen-units = 1
         ),
     )?;
 
-    let welcome_env = if is_api { "false" } else { "true" };
+    let welcome_env = if is_inertia { "true" } else { "false" };
     let pg_pass = generate_secret_hex(16)?;
     let redis_pass = generate_secret_hex(16)?;
     let mut app_key_bytes = [0u8; 32];
@@ -326,7 +328,7 @@ async fn status() -> ApiResult {
         "pub mod config;\n#[path = \"../db/migrations/mod.rs\"]\npub mod migrations;\npub mod modules;\npub mod routes;\n",
     )?;
 
-    if is_api {
+    if !is_inertia {
         fs::write(
             src.join("main.rs"),
             format!(
@@ -393,7 +395,7 @@ async fn main() -> Result<()> {{
         )?;
     }
 
-    if !is_api {
+    if is_inertia {
         let public_dir = root.join("public");
         fs::create_dir_all(&public_dir)?;
         fs::write(
@@ -414,9 +416,8 @@ async fn main() -> Result<()> {{
         fs::write(public_dir.join("robots.txt"), "User-agent: *\nAllow: /\n")?;
     }
 
-    let vexa_template = vexa::VexaTemplate::from_frontend(frontend);
-    let is_svelte = !is_api && vexa_template.is_none() && frontend.eq_ignore_ascii_case("svelte");
-    let is_react = !is_api && vexa_template.is_none() && frontend.eq_ignore_ascii_case("react");
+    let is_svelte = is_inertia && frontend.eq_ignore_ascii_case("svelte");
+    let is_react = is_inertia && frontend.eq_ignore_ascii_case("react");
 
     if is_api {
     } else if let Some(template) = vexa_template {
@@ -619,7 +620,7 @@ export default {
         )?;
     }
 
-    if !is_api && vexa_template.is_none() {
+    if is_inertia {
         frontend::scaffold_frontend_pages(&root, is_svelte, is_react)?;
     }
 
@@ -712,7 +713,7 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
 }
 "#,
     )?;
-    if !is_api {
+    if is_inertia {
         fs::create_dir_all(root.join("public"))?;
         fs::write(root.join("public/.gitkeep"), "")?;
     }

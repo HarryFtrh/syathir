@@ -1,21 +1,16 @@
 use super::*;
 
 fn detect_inertia_frontend(root: &Path) -> Option<&'static str> {
-    for candidate in [root.join("package.json"), root.join("web/package.json")] {
-        let Ok(pkg) = fs::read_to_string(&candidate) else {
-            continue;
-        };
-        if pkg.contains("@inertiajs/vue3") || pkg.contains("\"vue\"") {
-            return Some("vue");
-        }
-        if pkg.contains("@inertiajs/svelte") || pkg.contains("\"svelte\"") {
-            return Some("svelte");
-        }
-        if pkg.contains("@inertiajs/react") || pkg.contains("\"react\"") {
-            return Some("react");
-        }
+    let pkg = fs::read_to_string(root.join("package.json")).ok()?;
+    if pkg.contains("@inertiajs/vue3") {
+        Some("vue")
+    } else if pkg.contains("@inertiajs/svelte") {
+        Some("svelte")
+    } else if pkg.contains("@inertiajs/react") {
+        Some("react")
+    } else {
+        None
     }
-    None
 }
 
 pub(crate) fn add_module(name: &str, root: &Path) -> Result<()> {

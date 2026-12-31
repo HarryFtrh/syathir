@@ -288,6 +288,20 @@ mod tests {
             !app_root.join("tailwind.config.js").exists(),
             "root tailwind.config.js must not be created for vexa-vue"
         );
+        assert!(
+            !app_root.join("public").exists(),
+            "root public/ must not be created for vexa-vue SPA"
+        );
+        let cargo_toml = fs::read_to_string(app_root.join("Cargo.toml")).unwrap();
+        assert!(
+            !cargo_toml.contains(r#"features = ["inertia"]"#),
+            "vexa-vue backend should be pure API without inertia feature"
+        );
+        let main_rs = fs::read_to_string(app_root.join("src/main.rs")).unwrap();
+        assert!(
+            !main_rs.contains("inertia.render"),
+            "vexa-vue backend main.rs should be pure API without inertia.render"
+        );
     }
 
     #[test]
