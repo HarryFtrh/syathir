@@ -1,7 +1,8 @@
+use inventory_app::migrations;
 use inventory_app::modules::inventory_item::InventoryItemModule;
 use inventory_app::modules::order::OrderModule;
 use syathir::prelude::*;
-use syathir::testing::{refresh_database, TestClient};
+use syathir::testing::TestClient;
 
 #[tokio::test]
 async fn http_health_and_csrf_cookie_middleware_smoke() {
@@ -23,9 +24,11 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
 
 #[tokio::test]
 async fn cli_generated_inventory_and_order_modules_enforce_rbac_and_tenant_scope() {
-    let db = refresh_database(concat!(env!("CARGO_MANIFEST_DIR"), "/db/migrations"))
+    let db = Db::memory().await.expect("in-memory sqlite connects");
+    migrations::migrator()
+        .up(&db)
         .await
-        .expect("CLI-generated migrations apply cleanly");
+        .expect("RustMigrator Schema::create migrations apply cleanly");
 
     let router = App::new()
         .with_database(db)
