@@ -9,5 +9,7 @@ CREATE TABLE IF NOT EXISTS orders (
     status VARCHAR(32) NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_orders_tenant_id ON orders (tenant_id);
+
 -- migrate:down
 DROP TABLE IF EXISTS orders;

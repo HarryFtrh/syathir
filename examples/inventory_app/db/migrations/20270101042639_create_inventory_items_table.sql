@@ -9,5 +9,7 @@ CREATE TABLE IF NOT EXISTS inventory_items (
     on_hand INTEGER NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_inventory_items_tenant_id ON inventory_items (tenant_id);
+
 -- migrate:down
 DROP TABLE IF EXISTS inventory_items;

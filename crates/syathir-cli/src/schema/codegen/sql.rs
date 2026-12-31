@@ -322,7 +322,7 @@ pub(super) fn build_create_table_ddl(
                     "    UNIQUE INDEX idx_{table_name}_{} ({})",
                     field.name, field.name
                 ));
-            } else if field.is_indexed && !is_pk_field {
+            } else if (field.is_indexed || field.scope.is_some()) && !is_pk_field {
                 elements.push(format!(
                     "    INDEX idx_{table_name}_{} ({})",
                     field.name, field.name
@@ -504,7 +504,8 @@ pub fn generate_migration_sql_with_models(
 
     if dialect.name() != "mysql" {
         for field in &model.fields {
-            if field.is_indexed {
+            let is_pk_field = model.primary_keys.contains(&field.name) || field.is_primary;
+            if field.is_indexed || (field.scope.is_some() && !is_pk_field && !field.is_unique) {
                 indexes.push(format!(
                     "CREATE INDEX IF NOT EXISTS idx_{table_name}_{} ON {table_name} ({});",
                     field.name, field.name
