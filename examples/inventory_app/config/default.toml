@@ -1,6 +1,19 @@
-# Layered base configuration (overridden by config/<APP_ENV>.toml and .env / OS env).
-APP_NAME = "inventory_app"
-APP_ENV = "development"
-APP_HOST = "127.0.0.1"
-APP_PORT = "3000"
-DATABASE_URL = "sqlite:./data/inventory.sqlite?mode=rwc"
+# Layered base configuration (overridden by config/{APP_ENV}.toml and .env / OS env).
+[server]
+name = "inventory_app"
+host = "127.0.0.1"
+port = 8000
+log_level = "info,syathir=debug"
+
+[database]
+max_connections = 10
+min_connections = 1
+connect_timeout = 8
+
+[security]
+csrf_cookie_name = "_syathir_csrf"
+csrf_header_name = "csrf-token"
+
+[cache]
+driver = "memory"
+prefix = "inventory_app_cache"

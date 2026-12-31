@@ -374,7 +374,19 @@ pub fn generate_resource_rs(model: &Model, manager: &StubManager, modular: bool)
             continue;
         }
         let f_name = &f.name;
-        puts.push(format!(r#"            .put("{f_name}", &model.{f_name})"#));
+        let is_copy = matches!(
+            f.field_type,
+            ResolvedType::Id
+                | ResolvedType::Int
+                | ResolvedType::BigInt
+                | ResolvedType::Double
+                | ResolvedType::Boolean
+        );
+        if is_copy {
+            puts.push(format!(r#"            .put("{f_name}", model.{f_name})"#));
+        } else {
+            puts.push(format!(r#"            .put("{f_name}", &model.{f_name})"#));
+        }
     }
     let puts_str = puts.join("\n");
 

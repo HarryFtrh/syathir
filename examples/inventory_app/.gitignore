@@ -1,0 +1,13 @@
+/target
+.env
+.env.*
+!.env.example
+!.env.enc
+!.env.encrypted
+node_modules/
+public/build/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+storage/logs/
+storage/app/

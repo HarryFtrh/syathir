@@ -3,16 +3,20 @@ name = "inventory_app"
 version = "0.1.0"
 edition = "2021"
 publish = false
+default-run = "inventory_app"
 
 [lints]
 workspace = true
 
 [dependencies]
+# Batteries-included Syathir stack (with sqlite enabled for zero-setup local run)
 syathir = { path = "../../crates/syathir", features = ["sqlite"] }
+async-trait = { workspace = true }
+chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 validator = { workspace = true }
 
 [dev-dependencies]
-syathir = { path = "../../crates/syathir", features = ["sqlite", "testing"] }
+syathir = { path = "../../crates/syathir", features = ["testing", "sqlite"] }

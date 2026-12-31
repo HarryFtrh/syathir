@@ -1,2 +1,8 @@
-pub mod inventory;
-pub mod orders;
+//! Auto-generated domain modules.
+
+// Bounded contexts — `syathir schema generate` or `syathir add module <name>`
+// Cross-module imports: only `crate::modules::<name>::api`.
+pub mod inventory_item;
+pub use inventory_item::InventoryItemModule;
+pub mod order;
+pub use order::OrderModule;
