@@ -76,7 +76,8 @@ struct OpsUiState {
 
 fn verify_bearer(headers: &HeaderMap, expected: &str) -> bool {
     use sha2::{Digest, Sha256};
-    if expected.trim().is_empty() {
+    let expected = expected.trim();
+    if expected.is_empty() {
         return false;
     }
     let Some(raw) = headers
@@ -108,7 +109,12 @@ fn ops_security_headers() -> [(axum::http::header::HeaderName, &'static str); 3]
 
 async fn ui_index(State(st): State<OpsUiState>, headers: HeaderMap) -> impl IntoResponse {
     if !verify_bearer(&headers, &st.config.bearer_token) {
-        return (StatusCode::UNAUTHORIZED, Html("Unauthorized".to_string())).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            ops_security_headers(),
+            Html("Unauthorized".to_string()),
+        )
+            .into_response();
     }
     let title = st
         .config
@@ -137,17 +143,22 @@ async fn ui_snapshot(State(st): State<OpsUiState>, headers: HeaderMap) -> impl I
     if !verify_bearer(&headers, &st.config.bearer_token) {
         return (
             StatusCode::UNAUTHORIZED,
+            ops_security_headers(),
             Json(serde_json::json!({ "error": "unauthorized" })),
         )
             .into_response();
     }
     match st.provider.snapshot().await {
         Ok(snap) => (StatusCode::OK, ops_security_headers(), Json(snap)).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(e) => {
+            tracing::error!(error = %e, "OpsDashboardProvider::snapshot failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ops_security_headers(),
+                Json(serde_json::json!({ "error": "internal server error" })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -155,6 +166,7 @@ async fn ui_retry_dlq(State(st): State<OpsUiState>, headers: HeaderMap) -> impl 
     if !verify_bearer(&headers, &st.config.bearer_token) {
         return (
             StatusCode::UNAUTHORIZED,
+            ops_security_headers(),
             Json(serde_json::json!({ "error": "unauthorized" })),
         )
             .into_response();
@@ -166,11 +178,15 @@ async fn ui_retry_dlq(State(st): State<OpsUiState>, headers: HeaderMap) -> impl 
             Json(serde_json::json!({ "retried": retried })),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(e) => {
+            tracing::error!(error = %e, "OpsDashboardProvider::retry_failed_jobs failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ops_security_headers(),
+                Json(serde_json::json!({ "error": "internal server error" })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -229,7 +245,7 @@ mod tests {
             Arc::new(DummyProvider),
         );
 
-        // Missing header -> 401.
+        // Missing header -> 401 with security headers.
         let r0 = router
             .clone()
             .oneshot(
@@ -241,6 +257,33 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r0.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            r0.headers().get(axum::http::header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        assert_eq!(
+            r0.headers()
+                .get(axum::http::header::X_FRAME_OPTIONS)
+                .unwrap(),
+            "DENY"
+        );
+
+        // Whitespace-padded expected token in config must still match trimmed Bearer token.
+        let padded_router = ops_dashboard_router(
+            OpsDashboardConfig::new("  super-secret-ops-token\n"),
+            Arc::new(DummyProvider),
+        );
+        let r_pad = padded_router
+            .oneshot(
+                Request::builder()
+                    .uri("/snapshot")
+                    .header("authorization", "Bearer super-secret-ops-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_pad.status(), StatusCode::OK);
 
         // Wrong token -> 401.
         let r1 = router

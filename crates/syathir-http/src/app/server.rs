@@ -117,12 +117,17 @@ async fn run_graceful_server(
     }
 
     let conn_tasks = syathir_core::BackgroundTasks::new();
+    let conn_cancel_token = conn_tasks.token();
     let shutdown_fut = shutdown_signal();
     tokio::pin!(shutdown_fut);
 
+    let mut draining = false;
+    let pre_drain_sleep = tokio::time::sleep(Duration::from_millis(pre_drain_delay_ms));
+    tokio::pin!(pre_drain_sleep);
+
     loop {
         tokio::select! {
-            _ = &mut shutdown_fut => {
+            _ = &mut shutdown_fut, if !draining => {
                 if let Some(ref ds) = drain_state {
                     ds.start_draining();
                     info!(
@@ -131,9 +136,17 @@ async fn run_graceful_server(
                         pre_drain_delay_ms
                     );
                 }
-                if pre_drain_delay_ms > 0 {
-                    tokio::time::sleep(Duration::from_millis(pre_drain_delay_ms)).await;
+                if pre_drain_delay_ms == 0 {
+                    break;
                 }
+                // Keep accepting connections (including readiness probes & in-flight LB traffic)
+                // during the K8s pre-drain window instead of stalling TCP backlog until drop(listener).
+                draining = true;
+                pre_drain_sleep
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + Duration::from_millis(pre_drain_delay_ms));
+            }
+            _ = &mut pre_drain_sleep, if draining => {
                 break;
             }
             accepted = listener.accept() => {
@@ -179,7 +192,7 @@ async fn run_graceful_server(
 
                 let io = hyper_util::rt::TokioIo::new(stream);
                 let conn = builder.serve_connection(io, hyper_svc).with_upgrades();
-                let cancel = conn_tasks.token();
+                let cancel = conn_cancel_token.clone();
                 conn_tasks.spawn(async move {
                     let _permit = permit;
                     tokio::pin!(conn);

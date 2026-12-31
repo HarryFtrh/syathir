@@ -154,12 +154,21 @@ impl EntitlementStore for MemoryEntitlementStore {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let key = (tenant_id.to_string(), metric.to_string());
+        let current = g.usage.get(&key).copied().unwrap_or(0);
+        if amount == 0 {
+            if let QuotaLimit::Hard(cap) = limit {
+                if current > cap {
+                    return Ok(None);
+                }
+            }
+            // Do not insert a new entry for 0-amount probes (prevents map exhaustion).
+            return Ok(Some(current));
+        }
         if !g.usage.contains_key(&key) && g.usage.len() >= self.max_entries {
             return Err(SyathirError::Internal(
                 "MemoryEntitlementStore usage capacity reached".into(),
             ));
         }
-        let current = g.usage.get(&key).copied().unwrap_or(0);
         let Some(next) = current.checked_add(amount) else {
             return Ok(None);
         };
@@ -365,5 +374,16 @@ mod tests {
         let r2 = mgr.consume("t1", "seats", 50).await.unwrap();
         assert_eq!(r2.used, 52);
         assert_eq!(r2.remaining, None);
+
+        // Zero-amount probe on random metrics must not exhaust max_entries.
+        let tiny_store = Arc::new(MemoryEntitlementStore::new().with_max_entries(2));
+        let mgr2 = EntitlementManager::new(tiny_store);
+        mgr2.register_plan(Plan::new("free", "Free").with_quota("seats", QuotaLimit::Hard(5)));
+        mgr2.assign_plan("t1", "free").await.unwrap();
+        for i in 0..20 {
+            let _ = mgr2.consume("t1", &format!("probe_{i}"), 0).await;
+        }
+        // Legitimate consumption must still succeed (map not filled by 0-amount probes).
+        assert_eq!(mgr2.consume("t1", "seats", 1).await.unwrap().used, 1);
     }
 }

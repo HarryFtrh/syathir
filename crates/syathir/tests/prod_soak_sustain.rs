@@ -534,11 +534,18 @@ async fn prod_4_mixed_workload_sustained_soak_rss_fd_latency() {
 
     let router = App::new().merge(api).into_router();
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = probe.local_addr().unwrap();
+    drop(probe);
     let server_handle = tokio::spawn(async move {
-        let _ = syathir::http::axum::serve(listener, router).await;
+        let _ = syathir::http::serve_router("soak".to_string(), addr, router).await;
     });
+    for _ in 0..80 {
+        if TcpStream::connect(addr).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 
     let fd_before = count_open_fds();
     let base_url = format!("http://{addr}");

@@ -19,6 +19,10 @@ pub struct RetentionRule {
     pub batch_size: usize,
     pub max_batches_per_run: usize,
     pub archive_prefix: Option<String>,
+    /// Optional explicit list of columns to serialize into each NDJSON archival record.
+    /// On PostgreSQL, when empty, `row_to_json(<table>)` automatically captures the full row.
+    /// On SQLite/MySQL, specify the columns to archive (otherwise `pk_column` and `timestamp_column` are archived).
+    pub archive_columns: Vec<String>,
 }
 
 impl RetentionRule {
@@ -36,6 +40,7 @@ impl RetentionRule {
             batch_size: 1_000,
             max_batches_per_run: 50,
             archive_prefix: None,
+            archive_columns: Vec::new(),
         }
     }
 
@@ -61,6 +66,17 @@ impl RetentionRule {
 
     pub fn archive_to(mut self, prefix: impl Into<String>) -> Self {
         self.archive_prefix = Some(prefix.into());
+        self
+    }
+
+    /// Specifies the columns to include in NDJSON archive snapshots (useful on SQLite/MySQL
+    /// or to project a subset of columns on PostgreSQL).
+    pub fn archive_columns<I, S>(mut self, cols: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.archive_columns = cols.into_iter().map(Into::into).collect();
         self
     }
 }
@@ -122,8 +138,42 @@ impl RetentionRunner {
                 .unwrap_or_else(|_| chrono::Duration::days(1));
         let cutoff_val: syathir_orm::Value = if rule.timestamp_is_epoch_ms {
             cutoff.timestamp_millis().into()
-        } else {
+        } else if backend == DatabaseBackend::Postgres {
             cutoff.to_rfc3339().into()
+        } else {
+            // SQLite and MySQL CURRENT_TIMESTAMP / DATETIME use space separator (`YYYY-MM-DD HH:MM:SS`).
+            // Using RFC3339 'T' (0x54 > 0x20) would prematurely match same-day rows by up to 24h.
+            cutoff.format("%Y-%m-%d %H:%M:%S").to_string().into()
+        };
+
+        let mut validated_archive_cols: Vec<String> =
+            Vec::with_capacity(rule.archive_columns.len());
+        for c in &rule.archive_columns {
+            validated_archive_cols.push(syathir_orm::validate_sql_ident(c)?.to_string());
+        }
+        let wants_archive = rule.archive_prefix.is_some();
+        let use_pg_row_to_json = wants_archive
+            && backend == DatabaseBackend::Postgres
+            && validated_archive_cols.is_empty();
+
+        let select_projection = if use_pg_row_to_json {
+            format!("{pk_col}, row_to_json({table})::text AS _syathir_row_json")
+        } else if wants_archive {
+            let mut cols: Vec<String> = vec![pk_col.to_string()];
+            if validated_archive_cols.is_empty() {
+                if ts_col != pk_col {
+                    cols.push(ts_col.to_string());
+                }
+            } else {
+                for c in &validated_archive_cols {
+                    if !cols.iter().any(|existing| existing == c) {
+                        cols.push(c.clone());
+                    }
+                }
+            }
+            cols.join(", ")
+        } else {
+            pk_col.to_string()
         };
 
         let mut deleted_rows = 0u64;
@@ -141,7 +191,7 @@ impl RetentionRunner {
 
         for batch_idx in 0..rule.max_batches_per_run {
             let select_sql = format!(
-                "SELECT {pk_col} FROM {table} WHERE {ts_col} < {p1_expr} ORDER BY {ts_col} ASC LIMIT {p2}"
+                "SELECT {select_projection} FROM {table} WHERE {ts_col} < {p1_expr} ORDER BY {ts_col} ASC LIMIT {p2}"
             );
             let rows = self
                 .db
@@ -158,20 +208,76 @@ impl RetentionRunner {
             }
 
             let mut ids: Vec<syathir_orm::Value> = Vec::with_capacity(rows.len());
-            let mut id_strings: Vec<String> = Vec::with_capacity(rows.len());
+            let mut archive_records: Vec<serde_json::Value> = Vec::with_capacity(rows.len());
             for row in &rows {
-                if let Ok(v) = row.try_get::<i64>("", pk_col) {
-                    id_strings.push(v.to_string());
+                let pk_str = if let Ok(v) = row.try_get::<i64>("", pk_col) {
                     ids.push(v.into());
+                    v.to_string()
                 } else if let Ok(v) = row.try_get::<i32>("", pk_col) {
-                    id_strings.push(v.to_string());
                     ids.push(i64::from(v).into());
+                    v.to_string()
                 } else if let Ok(v) = row.try_get::<String>("", pk_col) {
-                    id_strings.push(v.clone());
-                    ids.push(v.into());
+                    ids.push(v.clone().into());
+                    v
                 } else if let Ok(v) = row.try_get::<uuid::Uuid>("", pk_col) {
-                    id_strings.push(v.to_string());
-                    ids.push(v.to_string().into());
+                    // Preserve native UUID parameter type so PostgreSQL `WHERE id IN ($1, ...)` succeeds.
+                    ids.push(syathir_orm::Value::Uuid(Some(v)));
+                    v.to_string()
+                } else {
+                    continue;
+                };
+
+                if wants_archive {
+                    let row_data = if use_pg_row_to_json {
+                        row.try_get::<String>("", "_syathir_row_json")
+                            .ok()
+                            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                            .unwrap_or_else(|| serde_json::json!({ pk_col: pk_str }))
+                    } else {
+                        let mut obj = serde_json::Map::new();
+                        let col_list: Vec<&str> = if validated_archive_cols.is_empty() {
+                            if ts_col == pk_col {
+                                vec![pk_col]
+                            } else {
+                                vec![pk_col, ts_col]
+                            }
+                        } else {
+                            validated_archive_cols.iter().map(String::as_str).collect()
+                        };
+                        for col in col_list {
+                            let val = row
+                                .try_get::<serde_json::Value>("", col)
+                                .or_else(|_| {
+                                    row.try_get::<String>("", col)
+                                        .map(serde_json::Value::String)
+                                })
+                                .or_else(|_| {
+                                    row.try_get::<i64>("", col).map(|n| serde_json::json!(n))
+                                })
+                                .or_else(|_| {
+                                    row.try_get::<i32>("", col).map(|n| serde_json::json!(n))
+                                })
+                                .or_else(|_| {
+                                    row.try_get::<f64>("", col).map(|n| serde_json::json!(n))
+                                })
+                                .or_else(|_| {
+                                    row.try_get::<bool>("", col).map(serde_json::Value::Bool)
+                                })
+                                .or_else(|_| {
+                                    row.try_get::<uuid::Uuid>("", col)
+                                        .map(|u| serde_json::Value::String(u.to_string()))
+                                })
+                                .unwrap_or(serde_json::Value::Null);
+                            obj.insert(col.to_string(), val);
+                        }
+                        serde_json::Value::Object(obj)
+                    };
+                    archive_records.push(serde_json::json!({
+                        "table": table,
+                        "pk": pk_str,
+                        "row": row_data,
+                        "archived_at": chrono::Utc::now().to_rfc3339(),
+                    }));
                 }
             }
             if ids.is_empty() {
@@ -181,13 +287,8 @@ impl RetentionRunner {
             #[cfg(feature = "storage")]
             if let (Some(disk), Some(prefix)) = (&self.archive_disk, &rule.archive_prefix) {
                 let mut ndjson = String::new();
-                for id_str in &id_strings {
-                    let line = serde_json::json!({
-                        "table": table,
-                        "pk": id_str,
-                        "archived_at": chrono::Utc::now().to_rfc3339(),
-                    });
-                    ndjson.push_str(&line.to_string());
+                for record in &archive_records {
+                    ndjson.push_str(&record.to_string());
                     ndjson.push('\n');
                 }
                 let path = format!(
@@ -204,7 +305,7 @@ impl RetentionRunner {
             #[cfg(not(feature = "storage"))]
             let _ = (
                 batch_idx,
-                &id_strings,
+                &archive_records,
                 &mut archived_batches,
                 &mut archive_paths,
             );
@@ -275,7 +376,8 @@ mod tests {
         )
         .epoch_ms()
         .batch_size(4)
-        .archive_to("archives/audit");
+        .archive_to("archives/audit")
+        .archive_columns(["id", "created_at_ms"]);
 
         #[cfg(feature = "storage")]
         let disk = Arc::new(crate::storage::MemoryDisk::default());
@@ -293,10 +395,20 @@ mod tests {
         {
             assert_eq!(reports[0].archived_batches, 3); // 4 + 4 + 2
             assert_eq!(reports[0].archive_paths.len(), 3);
-            assert!(
-                crate::storage::Driver::exists(disk.as_ref(), &reports[0].archive_paths[0])
+            let archived_bytes =
+                crate::storage::Driver::get(disk.as_ref(), &reports[0].archive_paths[0])
                     .await
-                    .unwrap()
+                    .unwrap();
+            let first_line = String::from_utf8(archived_bytes)
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap()
+                .to_string();
+            let parsed: serde_json::Value = serde_json::from_str(&first_line).unwrap();
+            assert!(
+                parsed["row"]["created_at_ms"].is_number(),
+                "archive NDJSON must include full row columns, got: {parsed}"
             );
         }
 

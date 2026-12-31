@@ -236,8 +236,8 @@ impl ApprovalChain {
         if !actor_role.eq_ignore_ascii_case(&step.required_role) {
             return Err(SyathirError::Forbidden);
         }
-        let actor_id = actor_id.into();
-        if actor_id.trim().is_empty() {
+        let actor_id = actor_id.into().trim().to_string();
+        if actor_id.is_empty() {
             return Err(SyathirError::Validation(
                 "Approval actor_id must not be empty".into(),
             ));
@@ -356,9 +356,12 @@ mod tests {
                 .unwrap(),
             ApprovalStatus::Pending
         );
-        // Same manager cannot double-approve.
+        // Same manager cannot double-approve (even with surrounding whitespace).
         assert!(chain
             .decide("mgr-1", "manager", ApprovalDecision::Approve, None)
+            .is_err());
+        assert!(chain
+            .decide(" mgr-1 ", "manager", ApprovalDecision::Approve, None)
             .is_err());
 
         // Second manager completes quorum -> advances to Finance step.

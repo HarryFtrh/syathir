@@ -107,7 +107,8 @@ pub use export::pdf::GotenbergPdfRenderer;
 pub use export::pdf::{pdf_response, PdfDocument, PdfPageSize};
 #[cfg(feature = "graphql")]
 pub use graphql::{
-    apply_graphql_limits, async_graphql, async_graphql_axum, graphql_router, GraphQlConfig,
+    apply_graphql_limits, async_graphql, async_graphql_axum, build_graphql_router, graphql_router,
+    GraphQlConfig,
 };
 #[cfg(feature = "grpc")]
 pub use grpc::{

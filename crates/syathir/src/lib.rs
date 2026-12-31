@@ -251,7 +251,8 @@ pub use syathir_http::i18n::{
 
 #[cfg(feature = "graphql")]
 pub use syathir_http::graphql::{
-    apply_graphql_limits, async_graphql, async_graphql_axum, graphql_router, GraphQlConfig,
+    apply_graphql_limits, async_graphql, async_graphql_axum, build_graphql_router, graphql_router,
+    GraphQlConfig,
 };
 #[cfg(feature = "grpc")]
 pub use syathir_http::grpc::{

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -67,7 +67,6 @@ pub struct ServiceCircuitBreaker {
     total_calls: Arc<AtomicU64>,
     total_rejected: Arc<AtomicU64>,
     total_failures: Arc<AtomicU64>,
-    half_open_gate: Arc<AtomicBool>,
     failure_threshold: u32,
     success_threshold: u32,
 }
@@ -93,7 +92,6 @@ impl ServiceCircuitBreaker {
             total_calls: Arc::new(AtomicU64::new(0)),
             total_rejected: Arc::new(AtomicU64::new(0)),
             total_failures: Arc::new(AtomicU64::new(0)),
-            half_open_gate: Arc::new(AtomicBool::new(false)),
             failure_threshold,
             success_threshold,
         }
@@ -140,7 +138,6 @@ impl ServiceCircuitBreaker {
         g.consecutive_failures = 0;
         g.consecutive_successes = 0;
         g.half_open_in_flight = false;
-        self.half_open_gate.store(false, Ordering::Release);
     }
 
     fn refresh_state_locked(&self, g: &mut BreakerInner) {
@@ -150,7 +147,6 @@ impl ServiceCircuitBreaker {
                     g.state = ServiceCircuitState::HalfOpen;
                     g.consecutive_successes = 0;
                     g.half_open_in_flight = false;
-                    self.half_open_gate.store(false, Ordering::Release);
                 }
             }
         }
@@ -181,7 +177,6 @@ impl ServiceCircuitBreaker {
                     )))
                 } else {
                     g.half_open_in_flight = true;
-                    self.half_open_gate.store(true, Ordering::Release);
                     Ok(true)
                 }
             }
@@ -196,7 +191,6 @@ impl ServiceCircuitBreaker {
         g.consecutive_failures = 0;
         if was_half_open {
             g.half_open_in_flight = false;
-            self.half_open_gate.store(false, Ordering::Release);
         }
         if g.state == ServiceCircuitState::HalfOpen {
             g.consecutive_successes = g.consecutive_successes.saturating_add(1);
@@ -216,7 +210,6 @@ impl ServiceCircuitBreaker {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if was_half_open {
             g.half_open_in_flight = false;
-            self.half_open_gate.store(false, Ordering::Release);
         }
         g.consecutive_successes = 0;
         g.consecutive_failures = g.consecutive_failures.saturating_add(1);
@@ -251,7 +244,6 @@ impl ServiceCircuitBreaker {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     g.half_open_in_flight = false;
-                    self.breaker.half_open_gate.store(false, Ordering::Release);
                 }
             }
         }
@@ -281,7 +273,6 @@ pub struct CircuitBreakerRegistry {
     breakers: Arc<RwLock<HashMap<String, ServiceCircuitBreaker>>>,
     default_config: CircuitBreakerConfig,
     max_entries: usize,
-    created_count: Arc<AtomicU32>,
 }
 
 impl Default for CircuitBreakerRegistry {
@@ -296,7 +287,6 @@ impl CircuitBreakerRegistry {
             breakers: Arc::new(RwLock::new(HashMap::new())),
             default_config,
             max_entries: 1_024,
-            created_count: Arc::new(AtomicU32::new(0)),
         }
     }
 
@@ -330,17 +320,25 @@ impl CircuitBreakerRegistry {
             );
             return ServiceCircuitBreaker::new(name, self.default_config);
         }
-        self.created_count.fetch_add(1, Ordering::Relaxed);
         let cb = ServiceCircuitBreaker::new(name, self.default_config);
         map.insert(name.to_string(), cb.clone());
         cb
     }
 
     pub fn register(&self, breaker: ServiceCircuitBreaker) {
-        self.breakers
+        let mut map = self
+            .breakers
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(breaker.name().to_string(), breaker);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !map.contains_key(breaker.name()) && map.len() >= self.max_entries {
+            tracing::warn!(
+                breaker = breaker.name(),
+                max_entries = self.max_entries,
+                "CircuitBreakerRegistry capacity reached; ignoring register()"
+            );
+            return;
+        }
+        map.insert(breaker.name().to_string(), breaker);
     }
 
     pub fn snapshots(&self) -> Vec<CircuitBreakerSnapshot> {
@@ -359,6 +357,7 @@ impl CircuitBreakerRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
 
     #[tokio::test]
     async fn circuit_breaker_transitions_closed_open_half_open_closed() {
@@ -418,5 +417,17 @@ mod tests {
         assert_eq!(snaps.len(), 2);
         assert_eq!(snaps[0].name, "jne");
         assert_eq!(snaps[1].name, "midtrans");
+
+        // register() must respect max_entries cap.
+        let capped = CircuitBreakerRegistry::default().with_max_entries(1);
+        capped.register(ServiceCircuitBreaker::new(
+            "first",
+            CircuitBreakerConfig::default(),
+        ));
+        capped.register(ServiceCircuitBreaker::new(
+            "second",
+            CircuitBreakerConfig::default(),
+        ));
+        assert_eq!(capped.snapshots().len(), 1);
     }
 }

@@ -154,7 +154,26 @@ async fn graphql_playground<Q, M, S>(State(st): State<GraphQlState<Q, M, S>>) ->
         .into_response()
 }
 
+/// Builds an Axum [`Router`] directly from an [`async_graphql::SchemaBuilder`],
+/// automatically applying all fail-closed limits (`max_depth`, `max_complexity`,
+/// `introspection_enabled`) from `config` so limits cannot be accidentally bypassed.
+pub fn build_graphql_router<Q, M, S>(
+    builder: SchemaBuilder<Q, M, S>,
+    config: GraphQlConfig,
+) -> Router
+where
+    Q: ObjectType + 'static,
+    M: ObjectType + 'static,
+    S: SubscriptionType + 'static,
+{
+    let schema = apply_graphql_limits(builder, &config).finish();
+    graphql_router(schema, config)
+}
+
 /// Builds an Axum [`Router`] serving GraphQL on `/` (mount via `.nest("/graphql", ...)`).
+///
+/// Prefer [`build_graphql_router`] (or call [`apply_graphql_limits`] on your `SchemaBuilder`
+/// before `.finish()`) so `max_depth`, `max_complexity`, and `introspection_enabled` are enforced.
 ///
 /// Enforces `max_body_bytes`, sets `Cache-Control: no-store`, propagates Syathir
 /// [`IsolationScopes`] into GraphQL resolver context (`ctx.data_opt::<IsolationScopes>()`),
