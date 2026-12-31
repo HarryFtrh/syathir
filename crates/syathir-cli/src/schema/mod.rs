@@ -31,6 +31,7 @@ pub struct GeneratorOptions {
     pub api_only: bool,
     pub modular: bool,
     pub flutter: bool,
+    pub sql_migrations: bool,
     pub stubs_dir: Option<PathBuf>,
 }
 
@@ -43,6 +44,7 @@ impl Default for GeneratorOptions {
             api_only: false,
             modular: true,
             flutter: false,
+            sql_migrations: false,
             stubs_dir: None,
         }
     }
@@ -96,7 +98,8 @@ pub fn generate_from_schema(
     let migrations_dir = project_root.join("db/migrations");
     fs::create_dir_all(&migrations_dir)?;
 
-    let base_time = chrono::Local::now();
+    let mut existing_migrations = list_existing_migration_names(&migrations_dir);
+    let base_time = chrono::Utc::now();
     let ordered_models = order_models_by_fk(&schema.models);
 
     let stub_manager = StubManager::new(project_root, options.stubs_dir.clone());
@@ -128,20 +131,39 @@ pub fn generate_from_schema(
         }
 
         for (idx, model) in ordered_models.iter().enumerate() {
-            let stamp = (base_time + chrono::Duration::seconds(idx as i64)).format("%Y%m%d%H%M%S");
+            let stamp = (base_time + chrono::Duration::seconds(idx as i64))
+                .format("%Y_%m_%d_%H%M%S")
+                .to_string();
             let snake = codegen::rust::to_snake(&model.name);
             let plural = codegen::sql::to_snake_plural(&model.name);
             let domain_dir = modules_dir.join(&snake);
             fs::create_dir_all(&domain_dir)?;
 
-            let sql = codegen::sql::generate_migration_sql_with_models(
-                model,
-                &schema.models,
-                dialect.as_ref(),
-            );
-            let mig_path = migrations_dir.join(format!("{stamp}_create_{plural}_table.sql"));
-            fs::write(&mig_path, sql)?;
-            generated.push(mig_path);
+            if !has_existing_table_migration(&existing_migrations, &plural) {
+                if options.sql_migrations {
+                    let sql = codegen::sql::generate_migration_sql_with_models(
+                        model,
+                        &schema.models,
+                        dialect.as_ref(),
+                    );
+                    let file_name = format!("{stamp}_create_{plural}_table.sql");
+                    let mig_path = migrations_dir.join(&file_name);
+                    fs::write(&mig_path, sql)?;
+                    existing_migrations.insert(file_name);
+                    generated.push(mig_path);
+                } else {
+                    let bp = codegen::blueprint::generate_blueprint_migration(
+                        model,
+                        &schema.models,
+                        &stamp,
+                    );
+                    let file_name = format!("{stamp}_create_{plural}_table.rs");
+                    let mig_path = migrations_dir.join(&file_name);
+                    fs::write(&mig_path, bp)?;
+                    existing_migrations.insert(file_name);
+                    generated.push(mig_path);
+                }
+            }
 
             let model_rs = codegen::rust::generate_model_rs(model, &stub_manager, true);
             let model_path = domain_dir.join("models.rs");
@@ -261,18 +283,37 @@ pub fn generate_from_schema(
         }
 
         for (idx, model) in ordered_models.iter().enumerate() {
-            let stamp = (base_time + chrono::Duration::seconds(idx as i64)).format("%Y%m%d%H%M%S");
+            let stamp = (base_time + chrono::Duration::seconds(idx as i64))
+                .format("%Y_%m_%d_%H%M%S")
+                .to_string();
             let snake = codegen::rust::to_snake(&model.name);
             let plural = codegen::sql::to_snake_plural(&model.name);
 
-            let sql = codegen::sql::generate_migration_sql_with_models(
-                model,
-                &schema.models,
-                dialect.as_ref(),
-            );
-            let mig_path = migrations_dir.join(format!("{stamp}_create_{plural}_table.sql"));
-            fs::write(&mig_path, sql)?;
-            generated.push(mig_path);
+            if !has_existing_table_migration(&existing_migrations, &plural) {
+                if options.sql_migrations {
+                    let sql = codegen::sql::generate_migration_sql_with_models(
+                        model,
+                        &schema.models,
+                        dialect.as_ref(),
+                    );
+                    let file_name = format!("{stamp}_create_{plural}_table.sql");
+                    let mig_path = migrations_dir.join(&file_name);
+                    fs::write(&mig_path, sql)?;
+                    existing_migrations.insert(file_name);
+                    generated.push(mig_path);
+                } else {
+                    let bp = codegen::blueprint::generate_blueprint_migration(
+                        model,
+                        &schema.models,
+                        &stamp,
+                    );
+                    let file_name = format!("{stamp}_create_{plural}_table.rs");
+                    let mig_path = migrations_dir.join(&file_name);
+                    fs::write(&mig_path, bp)?;
+                    existing_migrations.insert(file_name);
+                    generated.push(mig_path);
+                }
+            }
 
             let model_rs = codegen::rust::generate_model_rs(model, &stub_manager, false);
             let model_path = models_dir.join(format!("{snake}.rs"));
@@ -421,6 +462,12 @@ pub fn generate_from_schema(
                 }
             }
         }
+    }
+
+    if !options.sql_migrations {
+        let mod_rs = codegen::blueprint::write_migrations_mod_rs(&migrations_dir)?;
+        generated.push(mod_rs);
+        let _ = codegen::blueprint::ensure_migrations_mounted_in_lib_rs(project_root)?;
     }
 
     if should_generate_frontend {
@@ -592,24 +639,46 @@ pub fn generate_from_schema(
     Ok(generated)
 }
 
-pub fn is_svelte_project(project_root: &Path) -> bool {
-    let pkg_path = project_root.join("package.json");
-    if let Ok(content) = fs::read_to_string(pkg_path) {
-        let lower = content.to_ascii_lowercase();
-        lower.contains("\"svelte\"") || lower.contains("@inertiajs/svelte")
-    } else {
-        false
+fn list_existing_migration_names(migrations_dir: &Path) -> std::collections::HashSet<String> {
+    fs::read_dir(migrations_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+fn has_existing_table_migration(
+    existing: &std::collections::HashSet<String>,
+    plural: &str,
+) -> bool {
+    let rs_suffix = format!("_create_{plural}_table.rs");
+    let sql_suffix = format!("_create_{plural}_table.sql");
+    existing
+        .iter()
+        .any(|s| s.ends_with(&rs_suffix) || s.ends_with(&sql_suffix))
+}
+
+fn any_package_json_contains(project_root: &Path, needles: &[&str]) -> bool {
+    for rel in ["package.json", "web/package.json"] {
+        let pkg_path = project_root.join(rel);
+        if let Ok(content) = fs::read_to_string(pkg_path) {
+            let lower = content.to_ascii_lowercase();
+            if needles.iter().any(|needle| lower.contains(needle)) {
+                return true;
+            }
+        }
     }
+    false
+}
+
+pub fn is_svelte_project(project_root: &Path) -> bool {
+    any_package_json_contains(project_root, &["\"svelte\"", "@inertiajs/svelte"])
 }
 
 pub fn is_react_project(project_root: &Path) -> bool {
-    let pkg_path = project_root.join("package.json");
-    if let Ok(content) = fs::read_to_string(pkg_path) {
-        let lower = content.to_ascii_lowercase();
-        lower.contains("\"react\"") || lower.contains("@inertiajs/react")
-    } else {
-        false
-    }
+    any_package_json_contains(project_root, &["\"react\"", "@inertiajs/react"])
 }
 
 pub fn is_flutter_project(project_root: &Path) -> bool {
@@ -686,7 +755,7 @@ pub fn generate_migration_diff(
     let migrations_dir = project_root.join("db/migrations");
     fs::create_dir_all(&migrations_dir)?;
 
-    let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
+    let stamp = chrono::Utc::now().format("%Y_%m_%d_%H%M%S");
     let file_name = format!("{stamp}_{name}.sql");
     let file_path = migrations_dir.join(&file_name);
 

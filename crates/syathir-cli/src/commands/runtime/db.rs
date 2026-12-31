@@ -141,12 +141,12 @@ pub(crate) fn db_init_system_cmd(path: &Path) -> Result<PathBuf> {
         }
     }
 
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let ts = chrono::Utc::now().format("%Y_%m_%d_%H%M%S");
     let filename = format!("{ts}_init_syathir_system_tables.sql");
     let file_path = mig_dir.join(&filename);
+
+    let users_managed_externally =
+        has_user_model_in_schema(&root) || has_users_table_migration(&mig_dir);
 
     let _ = dotenvy::from_path(root.join(".env"));
     let raw_cache_table = std::env::var("CACHE_TABLE")
@@ -157,14 +157,10 @@ pub(crate) fn db_init_system_cmd(path: &Path) -> Result<PathBuf> {
     let cache_table = syathir_orm::validate_sql_ident(&raw_cache_table)
         .map_err(|e| anyhow::anyhow!("Invalid CACHE_TABLE identifier `{raw_cache_table}`: {e}"))?;
 
-    let ddl = format!(
-        r#"-- migration: init_syathir_system_tables
--- dialect: postgres
--- Official Syathir system tables (PostgreSQL-first, exact schema match with all framework stores).
--- Recommended for production with DB_AUTO_ENSURE_TABLES=false.
-
--- migrate:up
-CREATE TABLE IF NOT EXISTS users (
+    let users_up_ddl = if users_managed_externally {
+        "-- users table is managed by schema.syathir / create_users_table migration"
+    } else {
+        r"CREATE TABLE IF NOT EXISTS users (
     id BIGSERIAL PRIMARY KEY,
     email VARCHAR(255) NOT NULL UNIQUE,
     name VARCHAR(255) NOT NULL,
@@ -172,7 +168,23 @@ CREATE TABLE IF NOT EXISTS users (
     role VARCHAR(64) NOT NULL DEFAULT 'user',
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     email_verified_at TIMESTAMPTZ NULL
-);
+);"
+    };
+
+    let users_down_ddl = if users_managed_externally {
+        "-- users table is managed by schema.syathir / create_users_table migration"
+    } else {
+        "DROP TABLE IF EXISTS users;"
+    };
+
+    let ddl = format!(
+        r#"-- migration: init_syathir_system_tables
+-- dialect: postgres
+-- Official Syathir system tables (PostgreSQL-first, exact schema match with all framework stores).
+-- Recommended for production with DB_AUTO_ENSURE_TABLES=false.
+
+-- migrate:up
+{users_up_ddl}
 
 CREATE TABLE IF NOT EXISTS _syathir_auth_tokens (
     token_hash VARCHAR(64) PRIMARY KEY,
@@ -223,6 +235,8 @@ CREATE TABLE IF NOT EXISTS role_permissions (
     permission_id BIGINT NOT NULL REFERENCES permissions(id) ON DELETE CASCADE,
     PRIMARY KEY (role_id, permission_id)
 );
+CREATE INDEX IF NOT EXISTS idx_role_permissions_role_id ON role_permissions (role_id);
+CREATE INDEX IF NOT EXISTS idx_role_permissions_permission_id ON role_permissions (permission_id);
 
 CREATE TABLE IF NOT EXISTS user_roles (
     user_id BIGINT NOT NULL,
@@ -231,6 +245,7 @@ CREATE TABLE IF NOT EXISTS user_roles (
     scope_id VARCHAR(128) NOT NULL DEFAULT '',
     PRIMARY KEY (user_id, role_id, scope_type, scope_id)
 );
+CREATE INDEX IF NOT EXISTS idx_user_roles_role_id ON user_roles (role_id);
 
 CREATE TABLE IF NOT EXISTS user_permissions (
     user_id BIGINT NOT NULL,
@@ -240,6 +255,7 @@ CREATE TABLE IF NOT EXISTS user_permissions (
     scope_id VARCHAR(128) NOT NULL DEFAULT '',
     PRIMARY KEY (user_id, permission_id, scope_type, scope_id)
 );
+CREATE INDEX IF NOT EXISTS idx_user_permissions_permission_id ON user_permissions (permission_id);
 
 CREATE TABLE IF NOT EXISTS _syathir_jobs (
     id VARCHAR(64) PRIMARY KEY,
@@ -302,7 +318,7 @@ DROP TABLE IF EXISTS roles;
 DROP TABLE IF EXISTS _syathir_auth_throttles;
 DROP TABLE IF EXISTS auth_device_sessions;
 DROP TABLE IF EXISTS _syathir_auth_tokens;
-DROP TABLE IF EXISTS users;
+{users_down_ddl}
 "#
     );
 
@@ -313,6 +329,38 @@ DROP TABLE IF EXISTS users;
     );
     println!("  Run 'syathir db migrate' (or 'syathir db setup') to apply.");
     Ok(file_path)
+}
+
+fn has_user_model_in_schema(root: &Path) -> bool {
+    let schema_path = root.join("schema.syathir");
+    let Ok(content) = fs::read_to_string(schema_path) else {
+        return false;
+    };
+    content.lines().any(|line| {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("model") {
+            let rest = rest.trim_start();
+            if let Some(after) = rest.strip_prefix("User") {
+                return after.is_empty()
+                    || after.starts_with('{')
+                    || after.starts_with(char::is_whitespace);
+            }
+        }
+        false
+    })
+}
+
+fn has_users_table_migration(mig_dir: &Path) -> bool {
+    fs::read_dir(mig_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            s.ends_with("_create_users_table.rs") || s.ends_with("_create_users_table.sql")
+        })
 }
 
 pub(crate) async fn db_wipe_cmd(path: PathBuf, force: bool) -> Result<()> {

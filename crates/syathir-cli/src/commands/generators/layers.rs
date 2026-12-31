@@ -697,7 +697,7 @@ impl {type_name} {{
 pub(crate) fn add_seeder(name: &str, root: &Path) -> Result<()> {
     let dir = root.join("db/seeders");
     fs::create_dir_all(&dir)?;
-    let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
+    let stamp = chrono::Utc::now().format("%Y_%m_%d_%H%M%S");
     let slug = to_snake(name);
     let path = dir.join(format!("{stamp}_{slug}.sql"));
     if path.exists() {

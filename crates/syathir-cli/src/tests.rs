@@ -16,9 +16,24 @@ fn test_new_app_creates_all_bins() {
     assert!(app_dir.join("src/main.rs").exists());
     assert!(app_dir.join("src/config.rs").exists());
     assert!(app_dir.join("src/modules/mod.rs").exists());
-    assert!(app_dir.join("db/migrations/.gitkeep").exists());
+    let lib_rs = fs::read_to_string(app_dir.join("src/lib.rs")).unwrap();
+    assert!(lib_rs.contains("#[path = \"../db/migrations/mod.rs\"]"));
+    assert!(lib_rs.contains("pub mod migrations;"));
+    assert!(app_dir.join("db/migrations/mod.rs").exists());
+    let has_users_mig = fs::read_dir(app_dir.join("db/migrations"))
+        .unwrap()
+        .flatten()
+        .any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .ends_with("_create_users_table.rs")
+        });
+    assert!(
+        has_users_mig,
+        "expected initial Rust Blueprint users migration in db/migrations/"
+    );
     assert!(!app_dir.join("database/fixtures").exists());
-    assert!(app_dir.join("db/seeders/.gitkeep").exists());
+    assert!(app_dir.join("db/seeders/0001_initial_seed.sql").exists());
     assert!(app_dir.join("public/.gitkeep").exists());
     assert!(app_dir.join("schema.syathir").exists());
     assert!(app_dir.join("package.json").exists());
@@ -62,6 +77,7 @@ fn test_new_app_creates_all_bins() {
             api_only: false,
             modular: true,
             flutter: false,
+            sql_migrations: false,
             stubs_dir: None,
         },
     )
@@ -447,7 +463,14 @@ fn test_add_migration_modular_postgres_autodetect() {
     )
     .unwrap();
 
-    add_migration_with_opts("create_invoices_table", dir.path(), Some("sales"), None).unwrap();
+    add_migration_with_opts(
+        "create_invoices_table",
+        dir.path(),
+        Some("sales"),
+        None,
+        true,
+    )
+    .unwrap();
 
     let mod_mig = dir.path().join("src/modules/sales/migrations");
     let entries: Vec<_> = fs::read_dir(&mod_mig).unwrap().flatten().collect();
@@ -469,9 +492,9 @@ fn test_new_api_app_has_no_inertia_or_postcss_junk() {
     assert!(app_dir.join("src/main.rs").exists());
     assert!(app_dir.join("src/config.rs").exists());
     assert!(app_dir.join("src/modules/mod.rs").exists());
-    assert!(app_dir.join("db/migrations/.gitkeep").exists());
+    assert!(app_dir.join("db/migrations/mod.rs").exists());
     assert!(!app_dir.join("database/fixtures").exists());
-    assert!(app_dir.join("db/seeders/.gitkeep").exists());
+    assert!(app_dir.join("db/seeders/0001_initial_seed.sql").exists());
     assert!(
         !app_dir.join("resources").exists(),
         "--api must not create resources/"
@@ -624,11 +647,23 @@ fn test_add_module_vertical_slice_standard_api_and_inertia() {
     assert!(vue_root.join("src/modules/billing/controllers.rs").exists());
     assert!(vue_root.join("src/modules/billing/requests.rs").exists());
     assert!(vue_root.join("src/modules/billing/resources.rs").exists());
-    assert!(vue_root
-        .join("src/modules/billing/pages/Index.vue")
-        .exists());
+    assert!(!vue_root.join("src/modules/billing/pages").exists());
+    assert!(vue_root.join("web/pages/Billing/Index.vue").exists());
     let vue_entry = fs::read_to_string(vue_root.join("web/app.js")).unwrap();
-    assert!(vue_entry.contains("../src/modules/*/pages/**/*.vue"));
+    assert!(vue_entry.contains("./pages/**/*.vue"));
+    assert!(!vue_entry.contains("../src/modules/*/pages"));
+
+    // Vexa layout (`web/package.json`) should also be detected by `add_module`.
+    let vexa_root = dir.path().join("vexa_mod_app");
+    fs::create_dir_all(vexa_root.join("web")).unwrap();
+    fs::write(
+        vexa_root.join("web/package.json"),
+        r#"{"name":"vexa-svelte-starter","dependencies":{"svelte":"^5.0.0"}}"#,
+    )
+    .unwrap();
+    add_module("Inventory", &vexa_root).unwrap();
+    assert!(!vexa_root.join("src/modules/inventory/pages").exists());
+    assert!(vexa_root.join("web/pages/Inventory/Index.svelte").exists());
 }
 
 #[test]
@@ -711,6 +746,53 @@ fn test_db_init_system_generates_postgres_ddl_and_is_idempotent() {
         first, second,
         "db init-system should not duplicate existing system migration"
     );
+
+    // Timestamp format must be YYYY_MM_DD_HHMMSS_init_syathir_system_tables.sql
+    let fname = first.file_name().unwrap().to_string_lossy();
+    assert!(
+        fname.len() > "2026_01_01_000000_".len()
+            && fname.as_bytes()[4] == b'_'
+            && fname.as_bytes()[7] == b'_'
+            && fname.as_bytes()[10] == b'_'
+            && fname.as_bytes()[17] == b'_',
+        "unexpected timestamp format in {fname}"
+    );
+}
+
+#[test]
+fn test_db_init_system_skips_users_table_when_managed_by_schema_or_migration() {
+    // Case 1: schema.syathir defines `model User`
+    let dir1 = tempfile::tempdir().unwrap();
+    fs::write(
+        dir1.path().join("schema.syathir"),
+        "model User {\n    id\n    @tenant\n    email string @unique\n}\n",
+    )
+    .unwrap();
+    let mig1 = db_init_system_cmd(dir1.path()).unwrap();
+    let sql1 = fs::read_to_string(&mig1).unwrap();
+    assert!(
+        !sql1.contains("CREATE TABLE IF NOT EXISTS users"),
+        "must omit users table when schema.syathir defines model User"
+    );
+    assert!(sql1.contains("users table is managed by schema.syathir"));
+    assert!(!sql1.contains("DROP TABLE IF EXISTS users;"));
+
+    // Case 2: db/migrations already has *_create_users_table.rs
+    let dir2 = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir2.path().join("db/migrations")).unwrap();
+    fs::write(
+        dir2.path()
+            .join("db/migrations/2027_01_01_000000_create_users_table.rs"),
+        "// blueprint migration\n",
+    )
+    .unwrap();
+    let mig2 = db_init_system_cmd(dir2.path()).unwrap();
+    let sql2 = fs::read_to_string(&mig2).unwrap();
+    assert!(
+        !sql2.contains("CREATE TABLE IF NOT EXISTS users"),
+        "must omit users table when create_users_table.rs exists"
+    );
+    assert!(sql2.contains("users table is managed by schema.syathir"));
 }
 
 #[test]

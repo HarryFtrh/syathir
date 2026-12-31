@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod blueprint;
 pub mod factory;
 pub mod flutter;
 pub mod migration;

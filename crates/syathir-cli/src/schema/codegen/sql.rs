@@ -693,6 +693,16 @@ pub fn generate_column_def_with_composite(
             " DEFAULT {}",
             format_default_clause(def_val, dialect)
         ));
+    } else if !field.optional
+        && !field.is_primary
+        && !is_composite_pk
+        && super::is_sensitive_secret_field(&field.name)
+        && matches!(
+            field.field_type,
+            ResolvedType::String(_) | ResolvedType::Text
+        )
+    {
+        def.push_str(" DEFAULT ''");
     }
 
     if let ResolvedType::Enum { variants, .. } = &field.field_type {

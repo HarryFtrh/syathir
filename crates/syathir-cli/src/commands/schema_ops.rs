@@ -32,7 +32,7 @@ pub(crate) fn detect_migration_dialect(root: &Path, explicit: Option<&str>) -> &
 }
 
 pub(crate) fn add_migration(name: &str, root: &Path) -> Result<()> {
-    add_migration_with_opts(name, root, None, None)
+    add_migration_with_opts(name, root, None, None, false)
 }
 
 pub(crate) fn add_migration_with_opts(
@@ -40,9 +40,11 @@ pub(crate) fn add_migration_with_opts(
     root: &Path,
     module: Option<&str>,
     dialect: Option<&str>,
+    sql: bool,
 ) -> Result<()> {
-    let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
+    let stamp = chrono::Utc::now().format("%Y_%m_%d_%H%M%S").to_string();
     let slug = to_snake(name);
+    let is_root_db_migrations = module.is_none();
     let dir = match module {
         Some(m) if !m.trim().is_empty() => root
             .join("src")
@@ -60,6 +62,21 @@ pub(crate) fn add_migration_with_opts(
         }
     };
     fs::create_dir_all(&dir)?;
+
+    let use_sql = sql || dialect.is_some();
+    if !use_sql {
+        let path = dir.join(format!("{stamp}_{slug}.rs"));
+        let template =
+            schema::codegen::blueprint::generate_empty_blueprint_migration(&slug, &stamp);
+        fs::write(&path, template)?;
+        let _ = schema::codegen::blueprint::write_migrations_mod_rs(&dir)?;
+        if is_root_db_migrations && dir == root.join("db").join("migrations") {
+            let _ = schema::codegen::blueprint::ensure_migrations_mounted_in_lib_rs(root)?;
+        }
+        println!("Added Blueprint migration {}", path.display());
+        return Ok(());
+    }
+
     let path = dir.join(format!("{stamp}_{slug}.sql"));
     let sql_dialect = detect_migration_dialect(root, dialect);
 
@@ -587,7 +604,8 @@ mod tests {
             .unwrap()
             .flatten()
             .collect();
-        assert_eq!(legacy_entries.len(), 1);
+        assert_eq!(legacy_entries.len(), 2);
+        assert!(dir2.path().join("database/migrations/mod.rs").is_file());
         assert!(!dir2.path().join("db/migrations").exists());
     }
 

@@ -195,11 +195,15 @@ fn parse_add_generate_split_and_stub_publish_commands() {
     }
 
     // Visible alias `gen` -> Add
-    let gen_cmd = Cli::try_parse_from(["syathir", "gen", "migration", "create_orders"]).unwrap();
+    let gen_cmd =
+        Cli::try_parse_from(["syathir", "gen", "migration", "create_orders", "--sql"]).unwrap();
     match gen_cmd.command {
-        Commands::Add { kind, name, .. } => {
+        Commands::Add {
+            kind, name, sql, ..
+        } => {
             assert!(matches!(kind, AddKind::Migration));
             assert_eq!(name, "create_orders");
+            assert!(sql);
         }
         _ => panic!("expected Add via alias gen"),
     }
@@ -212,6 +216,7 @@ fn parse_add_generate_split_and_stub_publish_commands() {
         "--api",
         "--modular",
         "--flutter",
+        "--sql",
     ])
     .unwrap();
     match generate.command {
@@ -221,6 +226,7 @@ fn parse_add_generate_split_and_stub_publish_commands() {
             modular,
             flat,
             flutter,
+            sql,
             ..
         } => {
             assert_eq!(dialect, "sqlite");
@@ -228,6 +234,7 @@ fn parse_add_generate_split_and_stub_publish_commands() {
             assert!(modular);
             assert!(!flat);
             assert!(flutter);
+            assert!(sql);
         }
         _ => panic!("expected Generate"),
     }
@@ -309,13 +316,21 @@ fn parse_schema_subcommands() {
             matches!(c, SchemaCmd::Check { .. })
         }),
         (
-            &["syathir", "schema", "generate", "--inertia", "--flat"],
+            &[
+                "syathir",
+                "schema",
+                "generate",
+                "--inertia",
+                "--flat",
+                "--sql",
+            ],
             |c| {
                 matches!(
                     c,
                     SchemaCmd::Generate {
                         inertia: true,
                         flat: true,
+                        sql: true,
                         ..
                     }
                 )

@@ -229,25 +229,29 @@ syathir db migrate              # Menjalankan migrasi database yang belum diekse
 syathir split module billing    # Mengekstrak modul menjadi microservice terpisah (tambah --grpc untuk tonic + .proto)
 ```
 
-### Standar Audit Produksi (14 Kelas Wajib) & Batasan Framework
+### Standar Audit Produksi (15 Kelas Wajib) & Batasan Framework
 
-Setiap kontributor maupun AI agent yang membangun aplikasi di atas Syathir wajib memverifikasi **14 kelas kualitas produksi**:
+Setiap kontributor maupun AI agent yang membangun aplikasi di atas Syathir wajib memverifikasi **15 kelas kualitas produksi secara eksplisit**:
 
-1. **Race Condition & Deadlock** — fencing token (`DistributedLock`, `ScheduleLockDriver`, `ack_fenced`), `FOR UPDATE SKIP LOCKED`, Lua atomik.
-2. **Big-O & Lock Contention** — hindari `retain()` per-request $O(N^2)$, pakai sharding, jangan tahan lock melewati `.await`.
-3. **OOM & Unbounded Memory / FD / Task Leaks** — batasi kapasitas map/queue/body/stream, gunakan `state.spawn_background(...)`.
-4. **Panic & Integer/Slice Overflow** — nol `.unwrap()` pada input eksternal, gunakan `checked_*`/`saturating_*`/`clamp`.
-5. **Security (Auth, Tenant/RLS, SQLi, SSRF, Crypto, Upload)** — `IsolationScopes` + `ScopedDb`/RLS, parameterized SQL + `validate_sql_ident` + `escape_like_prefix`, DNS-pinning SSRF, constant-time compare, magic-byte upload.
-6. **N+1 SQL / Redis / HTTP** — batch SQL (`IN`, multi-row `INSERT`, `EagerSchema`), pipeline Redis (`{tag}` untuk Cluster), fan-out paralel (`JoinSet`/`join_all`).
-7. **Tokio Async-Blocking & Pool Starvation** — offload CPU/IO (`hash_password_async`, `parse_xlsx_async`, `PdfDocument::render_async`, `EncryptedDisk >= 64 KiB`), set `lock_timeout`.
-8. **Silent Logic Bugs & Cross-Engine SQL Mismatch** — perhatikan dialek Postgres/MySQL/SQLite dan panggil `Record::verify_schema(&db)` di startup/test.
-9. **Cancel-Safety & Drop-Safety Async Rust** — pastikan `Future` yang di-drop saat timeout / `tokio::select!` melepas lock, probe circuit breaker, dan transaksi dengan bersih.
-10. **Idempotency, Retry Storm & Thundering Herd** — lindungi mutasi dengan `IdempotencyStore` / `DatabaseOutbox`, lindungi panggilan eksternal dengan `ServiceCircuitBreaker` + jitter, dan gunakan `SingleFlight`.
-11. **Graceful Shutdown & Zero-Downtime Rolling Deploy** — migrasi expand-contract, set `HTTP_PRE_DRAIN_DELAY_MS` di K8s agar `/ready` flip `503` sebelum menutup listener, drain HTTP + `BackgroundTasks` + `OtlpExporterHandle` + `AuditFileSink`.
-12. **Clock Skew, Timezone & Monotonic Time** — pakai `Instant` untuk TTL lokal, jam server DB/Redis (`TIME`/`NOW()`) untuk lease terdistribusi, dan UTC untuk penyimpanan waktu.
-13. **Observability Hygiene & High-Cardinality Explosion** — redaksi secret/PII di log, mount `metrics_middleware` via `App::route_layer` (`MatchedPath`), larang label unbounded (`user_id`, raw URL, IP) di Prometheus.
-14. **Supply-Chain, Reproducible Build & Feature-Matrix** — kunci `Cargo.lock` (`--locked`), jalankan `syathir doctor` (`cargo-audit`) + `deny.toml`, dan pastikan build minimal, default, serta `--all-features` bebas warning.
-15. **Architecture, Folder & Feature Overlap (Anti Tumpang Tindih)** — dilarang membuat dua folder, router, atau jalur migrasi/konfigurasi ganda untuk fungsi yang sama dalam satu aplikasi (mis. satu `db/migrations/` + `db/seeders/`, satu router ops, tanpa helper/perintah CLI yang saling tumpang tindih).
+1. **Race Condition, TOCTOU & Deadlock** — cegah *check-then-act*, *stale-owner resurrection*, *lost update*, dan *lock-order inversion* dengan fencing token monotonik (`DistributedLock`, `DatabaseQueue::ack_fenced`), `FOR UPDATE SKIP LOCKED`, optimistic `#[version]`, Lua atomik, dan urutan lock konsisten.
+2. **Big-O Complexity (Time, Space, Query Plan & Lock Contention)** —
+   - *Time*: hot path `O(1)`/`O(log N)`, larang nested loop `O(N²)`, `retain()` per-request, dan ReDoS `O(2^N)`.
+   - *Space*: hindari clone koleksi/buffer `O(N)` per request atau buffering stream penuh ke RAM (gunakan streaming `O(1)` memory).
+   - *DB Query Plan*: cegah `Seq Scan` `O(N)` (indeks semua kolom `@scope`, FK, dan filter panas) serta pakai cursor/keyset pagination `O(log N)` untuk data besar.
+   - *Concurrency*: shard hot map, critical section lock `O(1)`, dan dilarang menahan lock melewati `.await`.
+3. **OOM & Unbounded Memory / FD / Task Leaks** — batasi kapasitas semua map/cache/queue (`max_entries`, `max_bytes`), prune aman saat penuh, batasi ukuran body/stream/ZIP/XLSX/PDF/gambar, dan spawn task lewat `state.spawn_background(...)` (`TaskTracker`) + semaphore.
+4. **Panic, Integer/Time Overflow & UTF-8 Slice Safety** — nol `.unwrap()`/`.expect()` pada input eksternal; pakai `checked_*`/`saturating_*`/`clamp`, `Instant::checked_add` (bukan `Instant + Duration`), dan slicing UTF-8 aman (`char_indices`/`len_utf8()`, bukan `+ 1` byte mentah).
+5. **Security (Auth, Tenant/RLS, SQLi, SSRF, Crypto, Upload, Command/Arg Injection)** — `IsolationScopes` + `ScopedDb` + PostgreSQL `ENABLE/FORCE RLS`, parameterized SQL + `validate_sql_ident` + `escape_like_prefix`, DNS-pinning SSRF, constant-time SHA-256 compare (+ `.trim()`), `Zeroizing` + AAD, magic-byte upload, CSRF RFC 6648, security headers di semua status (`200`/`401`/`500`/`503`), serta pemisah `--` & validasi argumen pada subprocess (`git`, `pg_dump`, `sqlite3`).
+6. **N+1 SQL / Redis / HTTP Fan-Out** — larang query/HTTP di dalam loop; batch SQL (`IN`, multi-row `INSERT`, `EagerSchema`), pipeline Redis (`{tag}` untuk Cluster), dan fan-out paralel terbatasi (`JoinSet`/`join_all` + semaphore).
+7. **Tokio Async-Blocking & Pool Starvation** — offload CPU & blocking IO (`hash_password_async`, `parse_xlsx_async`, `PdfDocument::render_async`, `EncryptedDisk >= 64 KiB`), set `lock_timeout`, `statement_timeout`, dan bounded DB pool.
+8. **Silent Logic Bugs, Lexer/Parser Edge Cases & Cross-Engine SQL Mismatch** — bedakan dialek Postgres (`$1`, `TIMESTAMPTZ`, `UUID`, cast RLS `::uuid`/`::text`/`::bigint`), MySQL (`?`, `ON DUPLICATE KEY`), dan SQLite (`YYYY-MM-DD HH:MM:SS`); panggil `Record::verify_schema(&db)`; trim input sebelum dedup/quorum/token compare.
+9. **Cancel-Safety & Drop-Safety Async Rust** — drop `Future` di tengah `.await` (timeout/disconnect/`tokio::select!`) wajib melepas lock (`LockGuard`), probe circuit breaker, dan transaksi secara bersih; lepas mutex guard sebelum `.await`.
+10. **Idempotency, Retry Storm & Thundering Herd** — mutasi & DDL wajib idempotent (`IdempotencyStore`, `DatabaseOutbox`, `DROP POLICY IF EXISTS` sebelum `CREATE POLICY`), bungkus panggilan eksternal dengan `ServiceCircuitBreaker` + backoff ber-jitter, dan gunakan `SingleFlight`.
+11. **Graceful Shutdown, Zero-Downtime Rolling Deploy & Schema Compatibility** — migrasi expand-contract, bungkus DDL RLS multi-statement Postgres dalam 1 transaksi agar tidak ada jeda lockout, jaga `listener.accept()` aktif selama `HTTP_PRE_DRAIN_DELAY_MS` saat `/ready` flip `503`, dan drain HTTP + `BackgroundTasks` + `OtlpExporterHandle` + `AuditFileSink`.
+12. **Clock Skew, Timezone & Monotonic Time** — pakai `Instant` monotonik (+ clamp `checked_add`) untuk TTL/limiter lokal, jam server DB/Redis (`NOW()`/`TIME`) untuk lease terdistribusi, dan UTC untuk penyimpanan waktu.
+13. **Observability Hygiene & High-Cardinality Explosion** — redaksi secret/PII/URL kredensial di log & respons `500`, mount `metrics_middleware` via `App::route_layer` (`MatchedPath`), dan larang label unbounded (`user_id`, raw URL, IP) di Prometheus.
+14. **Supply-Chain, Reproducible Build & Feature-Matrix** — kunci `Cargo.lock` (`--locked`), jalankan `syathir doctor` (`cargo-audit`) + `deny.toml`, `#![forbid(unsafe_code)]`, nol hardcode template pihak ketiga/path lokal, dan pastikan build lean, default, opt-in (`graphql,grpc`), serta `--all-features` bebas warning.
+15. **Architecture, Folder & Feature Overlap (Anti Tumpang Tindih)** — satu jalur kanonik per fungsi tanpa duplikasi: satu `db/migrations/` + `db/seeders/` (didukung `.sql` & Blueprint `.rs` oleh `syathir check`), shared auth/headers di `ops.rs`/`ops_ui.rs`, `DistributedLock` kanonik di atas adapter lock, tanpa duplikasi config frontend saat menarik template eksternal (`vexa-vue`/`vexa-svelte`), dan nol drift versi/API di dokumentasi.
 
 **Batasan yang Tidak Built-In (Rencanakan di Level Aplikasi/Infrastruktur):**
 - **TLS & HTTP/2/3 publik**: terminasi di reverse proxy (Caddy/Nginx/Cloudflare/ALB) di depan `App::serve()` (atau pakai `--features grpc` untuk HTTP/2 gRPC).

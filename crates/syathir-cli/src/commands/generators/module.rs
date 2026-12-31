@@ -1,16 +1,21 @@
 use super::*;
 
 fn detect_inertia_frontend(root: &Path) -> Option<&'static str> {
-    let pkg = fs::read_to_string(root.join("package.json")).ok()?;
-    if pkg.contains("@inertiajs/vue3") {
-        Some("vue")
-    } else if pkg.contains("@inertiajs/svelte") {
-        Some("svelte")
-    } else if pkg.contains("@inertiajs/react") {
-        Some("react")
-    } else {
-        None
+    for candidate in [root.join("package.json"), root.join("web/package.json")] {
+        let Ok(pkg) = fs::read_to_string(&candidate) else {
+            continue;
+        };
+        if pkg.contains("@inertiajs/vue3") || pkg.contains("\"vue\"") {
+            return Some("vue");
+        }
+        if pkg.contains("@inertiajs/svelte") || pkg.contains("\"svelte\"") {
+            return Some("svelte");
+        }
+        if pkg.contains("@inertiajs/react") || pkg.contains("\"react\"") {
+            return Some("react");
+        }
     }
+    None
 }
 
 pub(crate) fn add_module(name: &str, root: &Path) -> Result<()> {
@@ -128,23 +133,22 @@ impl {pascal}Service {{
     fs::write(
         mod_dir.join("controllers.rs"),
         format!(
-            r#"//! `{pascal}` HTTP controllers.
+            r"//! `{pascal}` HTTP controllers.
 
 use syathir::prelude::*;
 
-use super::models::{pascal}Summary;
+use super::resources::{pascal}SummaryResource;
+use super::services::{pascal}Service;
 
 pub struct {pascal}Controller;
 
 impl {pascal}Controller {{
-    pub async fn index() -> ApiResult<{pascal}Summary> {{
-        ok({pascal}Summary {{
-            module: "{slug}".to_string(),
-            status: "ok".to_string(),
-        }})
+    pub async fn index(db: Db) -> ApiResult {{
+        let summary = {pascal}Service::summary(&db).await?;
+        ok({pascal}SummaryResource::one(&summary))
     }}
 }}
-"#
+"
         ),
     )?;
 
@@ -157,6 +161,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use syathir::validation::{{FormRequest, Validate}};
 
+#[allow(dead_code)]
 #[derive(Debug, Deserialize, Validate)]
 pub struct {pascal}FilterRequest {{
     pub q: Option<String>,
@@ -197,7 +202,7 @@ impl Resource for {pascal}SummaryResource {{
     )?;
 
     if let Some(frontend) = detect_inertia_frontend(root) {
-        let pages_dir = mod_dir.join("pages");
+        let pages_dir = root.join("web/pages").join(&pascal);
         fs::create_dir_all(&pages_dir)?;
         match frontend {
             "vue" => {

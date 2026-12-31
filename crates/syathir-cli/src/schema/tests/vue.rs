@@ -125,6 +125,7 @@ fn test_headless_api_generation() {
         api_only: true,
         modular: false,
         flutter: false,
+        sql_migrations: false,
         stubs_dir: None,
     };
 
@@ -170,6 +171,7 @@ fn test_modular_domain_driven_generation() {
         api_only: true,
         modular: true,
         flutter: false,
+        sql_migrations: false,
         stubs_dir: None,
     };
 

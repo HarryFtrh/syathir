@@ -323,7 +323,7 @@ async fn status() -> ApiResult {
     let crate_ident = crate_name.clone();
     fs::write(
         src.join("lib.rs"),
-        "pub mod config;\npub mod modules;\npub mod routes;\n",
+        "pub mod config;\n#[path = \"../db/migrations/mod.rs\"]\npub mod migrations;\npub mod modules;\npub mod routes;\n",
     )?;
 
     if is_api {
@@ -629,10 +629,64 @@ export default {
         "// Bounded contexts — `syathir schema generate` or `syathir add module <name>`\n// Cross-module imports: only `crate::modules::<name>::api`.\n",
     )?;
 
-    fs::create_dir_all(root.join("db/migrations"))?;
-    fs::write(root.join("db/migrations/.gitkeep"), "")?;
-    fs::create_dir_all(root.join("db/seeders"))?;
-    fs::write(root.join("db/seeders/.gitkeep"), "")?;
+    let migrations_dir = root.join("db/migrations");
+    fs::create_dir_all(&migrations_dir)?;
+    let mig_ts = chrono::Utc::now().format("%Y_%m_%d_%H%M%S").to_string();
+    let users_mig_id = format!("{mig_ts}_create_users_table");
+    let users_mig_file = format!("{users_mig_id}.rs");
+    fs::write(
+        migrations_dir.join(&users_mig_file),
+        format!(
+            r#"use syathir::prelude::*;
+
+migration!(
+    CreateUsersTable,
+    "{users_mig_id}",
+    up(db) {{
+        Schema::create("users", |t| {{
+            t.id();
+            t.big_integer("tenant_id").index();
+            t.rls_tenant("tenant_id");
+
+            t.string("email").unique();
+            t.string_len("name", 100);
+            t.string("password").default_str("");
+            t.string_len("role", 50).default_str("User");
+            t.boolean("is_active").default("true");
+
+            t.timestamps();
+            t.soft_deletes();
+        }})
+        .run(db)
+        .await
+    }},
+    down(db) {{
+        Schema::drop_if_exists("users").run(db).await
+    }}
+);
+"#
+        ),
+    )?;
+    crate::schema::codegen::blueprint::write_migrations_mod_rs(&migrations_dir)?;
+
+    let seeders_dir = root.join("db/seeders");
+    fs::create_dir_all(&seeders_dir)?;
+    fs::write(
+        seeders_dir.join("0001_initial_seed.sql"),
+        format!(
+            r"-- Idempotent starter seeder for `{slug}`.
+-- Run with: `syathir db seed`
+--
+-- Security note: Do NOT hardcode plaintext passwords or admin accounts in SQL seeders.
+-- Provision admin accounts securely (Argon2id) via:
+--   syathir auth create-admin --email admin@example.com --name &quot;Admin&quot; --role Admin
+--
+-- Add idempotent reference/lookup data below using `ON CONFLICT DO NOTHING`.
+SELECT 1;
+"
+        )
+        .replace("&quot;", "\""),
+    )?;
     fs::create_dir_all(root.join("tests"))?;
     fs::write(
         root.join("tests/integration_test.rs"),
@@ -671,12 +725,13 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
 
 ## Architecture & Conventions
 - **Modular Monolith**: Organize domain slices under `src/modules/<domain>/` (`mod.rs`, `api.rs`, `controllers.rs`, `models.rs`, `repositories.rs`, `requests.rs`, `resources.rs`, `services.rs`). Never import another module's private internal layers — communicate only via `api.rs`, `Contract<T>`, or `EventBus`/`DatabaseOutbox`. Verify with `syathir check`.
+- **Unified Inertia Pages**: All Inertia frontend pages live under the single canonical `web/pages/` directory (e.g., `web/pages/<Module>/Index.{{vue,svelte,tsx}}`). Do not create duplicate `src/modules/*/pages/` directories.
 - **Zero Unsafe**: Keep `#![forbid(unsafe_code)]`.
 - **Layered Config**: Defaults live in `config/default.toml`, overridden by `config/{{APP_ENV}}.toml` and `.env` / OS environment variables (`AppConfig::load_layered(".")`).
 - **Database & Seeding**:
   - Default database is PostgreSQL (`sqlx 0.9`).
   - Query API passes `&db` first: `Model::query(&db).where_eq(Model::COL_ID, id).paginate(1, 20).await?`. Use generated `Model::COL_*`, `Model::C_*`, `Model::COLUMNS`, and `escape_like_prefix()` for prefix `LIKE` queries.
-  - SQL migrations live in `db/migrations/*.sql`; transactional SQL seeders live in `db/seeders/*.sql`.
+  - Rust Blueprint migrations live in `db/migrations/YYYY_MM_DD_HHMMSS_*.rs` and are registered in `db/migrations/mod.rs` (generate with `syathir add migration <name>`, or pass `--sql` only when raw SQL is needed); transactional SQL seeders live in `db/seeders/*.sql`.
   - Sync RBAC roles/permissions with typed `syathir::auth::RbacSeeder` (0 raw SQL) and provision admin accounts with `syathir auth create-admin` (Argon2id, zero plaintext credentials in repo).
 - **Async & Graceful Shutdown**:
   - Use `hash_password_async` / `verify_password_async`, `parse_xlsx_async`, `PdfDocument::render_async`, and `UploadedFile::validate_max_size_async` in async handlers.
@@ -709,7 +764,7 @@ description: >-
 2. Run `syathir docs` (or inspect embedded docs via `syathir-cli`) to browse all 10 official framework guides (`GETTING_STARTED`, `ARCHITECTURE`, `CONVENTIONS`, `HTTP_AND_INERTIA`, `DATABASE`, `AUTH_AND_RBAC`, `SERVICES`, `CLI_AND_CODEGEN`, `SCHEMA_SPEC`, `TESTING`).
 3. Enforce modular boundaries with `syathir check`, security/hygiene with `syathir doctor`, and formatting/lints with `cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings`.
 4. Use `Model::COL_*` / `Model::C_*` / `Model::COLUMNS` & `Model::verify_schema(&db)` from `#[derive(Record)]`, `QueryBuilder::where_col_eq`, `App::route_layer` for matched-route middleware, `state.spawn_background(...)` for tracked background tasks, enterprise primitives (`ServiceCircuitBreaker`, `DistributedLock`, `StateMachine`, `ApprovalChain`, `RetentionRunner`, `EntitlementManager`, `ops_dashboard_router`), opt-in `graphql`/`grpc` features, and async helpers (`hash_password_async`, `parse_xlsx_async`, `PdfDocument::render_async`) in handlers.
-5. Audit every production change against all **14 engineering classes**: Race/Deadlock, Big-O/Lock Contention, OOM/FD/Task Leaks, Panic/Overflow, Security (Auth/RLS/SQLi/SSRF/Crypto/Upload), N+1 SQL/Redis/HTTP, Tokio Async-Blocking/Pool Starvation, Cross-Engine SQL Mismatch, Async Cancel/Drop-Safety, Idempotency/Retry-Storm/Thundering-Herd, Graceful Drain/Zero-Downtime Migrations, Monotonic/Server Clock Skew, Observability/Cardinality Hygiene, and Supply-Chain/Feature-Matrix builds.
+5. Audit every production change against all **15 engineering classes**: (1) Race/Deadlock, (2) Big-O Time/Space/Query Plan/Concurrency & Lock Contention, (3) OOM/FD/Task Leaks, (4) Panic/Overflow, (5) Security (Auth/RLS/SQLi/SSRF/Crypto/Upload), (6) N+1 SQL/Redis/HTTP, (7) Tokio Async-Blocking/Pool Starvation, (8) Cross-Engine SQL Mismatch, (9) Async Cancel/Drop-Safety, (10) Idempotency/Retry-Storm/Thundering-Herd, (11) Graceful Drain/Zero-Downtime Migrations, (12) Monotonic/Server Clock Skew, (13) Observability/Cardinality Hygiene, (14) Supply-Chain/Feature-Matrix builds, and (15) Anti Tumpang Tindih / No Overlapping Features (single canonical path per concern, e.g. `web/pages/` for Inertia pages and `db/migrations/` for Rust Blueprint migrations).
 6. **Never skip post-feature review**: any newly added module or refactor must undergo an independent line-by-line review and cross-engine/boundary tests (Postgres UUID/`TIMESTAMPTZ` vs SQLite/MySQL `DATETIME`, whitespace trimming on tokens/IDs, zero-amount probes, `--all-targets --all-features` + minimal feature builds) before commit.
 7. Know framework boundaries upfront: terminate TLS & HTTP/2/3 at a reverse proxy (Caddy/Nginx/Cloudflare/ALB) in front of `App::serve()`, add app-level Kafka/NATS if streaming millions of events/sec, and implement thin vendor payment adapters using `PaymentWebhookVerifier`.
 "

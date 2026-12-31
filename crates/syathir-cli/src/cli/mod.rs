@@ -89,6 +89,10 @@ pub(crate) enum Commands {
         #[arg(long)]
         dialect: Option<String>,
 
+        /// Generate a raw SQL (.sql) migration instead of a Rust Blueprint (.rs) migration
+        #[arg(long)]
+        sql: bool,
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
@@ -157,6 +161,10 @@ pub(crate) enum Commands {
 
         #[arg(long)]
         flutter: bool,
+
+        /// Generate raw SQL (.sql) migrations instead of Rust Blueprint (.rs) migrations
+        #[arg(long)]
+        sql: bool,
 
         #[arg(long)]
         stubs: Option<PathBuf>,
@@ -679,6 +687,10 @@ pub(crate) enum SchemaCmd {
 
         #[arg(long)]
         flutter: bool,
+
+        /// Generate raw SQL (.sql) migrations instead of Rust Blueprint (.rs) migrations
+        #[arg(long)]
+        sql: bool,
 
         #[arg(long)]
         stubs: Option<PathBuf>,

@@ -56,6 +56,7 @@ fn run_new_cmd(
                         api_only: true,
                         modular: true,
                         flutter: true,
+                        sql_migrations: false,
                         stubs_dir: None,
                     };
                     schema::generate_from_schema(&schema_file, &project_dir, &opts)?;
@@ -78,6 +79,7 @@ fn run_schema_cmd(action: SchemaCmd) -> Result<()> {
             modular,
             flat,
             flutter,
+            sql,
             stubs,
         } => {
             let modular = modular || !flat;
@@ -88,6 +90,7 @@ fn run_schema_cmd(action: SchemaCmd) -> Result<()> {
                 api_only: api,
                 modular,
                 flutter,
+                sql_migrations: sql,
                 stubs_dir: stubs,
             };
             generate_cmd(&schema, &path, &opts)?;
@@ -240,10 +243,11 @@ pub fn run() -> Result<()> {
             name,
             module,
             dialect,
+            sql,
             path,
         } => match kind {
-            AddKind::Migration if module.is_some() || dialect.is_some() => {
-                add_migration_with_opts(&name, &path, module.as_deref(), dialect.as_deref())?;
+            AddKind::Migration => {
+                add_migration_with_opts(&name, &path, module.as_deref(), dialect.as_deref(), sql)?;
             }
             other => {
                 let scoped = module.map(|m| format!("{m}/{name}")).unwrap_or(name);
@@ -273,6 +277,7 @@ pub fn run() -> Result<()> {
             modular,
             flat,
             flutter,
+            sql,
             stubs,
         } => {
             let modular = modular || !flat;
@@ -283,6 +288,7 @@ pub fn run() -> Result<()> {
                 api_only: api,
                 modular,
                 flutter,
+                sql_migrations: sql,
                 stubs_dir: stubs,
             };
             generate_cmd(&schema, &path, &opts)?;

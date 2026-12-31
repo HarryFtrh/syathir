@@ -327,3 +327,20 @@ fn test_sql_id_column_uses_strip_prefix_when_name_matches_type_substring() {
     let pg_sql = generate_migration_sql(&ir.models[0], &PostgresDialect);
     assert!(pg_sql.contains("INT BIGINT NOT NULL"));
 }
+
+#[test]
+fn test_sql_sensitive_secret_field_defaults_to_empty_string() {
+    let source = r"
+        model User {
+            id id @primary @autoincrement
+            email string @unique
+            password string
+            api_secret text
+        }
+    ";
+    let ast = parse_str(source).unwrap();
+    let ir = validate_schema(&ast).unwrap();
+    let pg_sql = generate_migration_sql(&ir.models[0], &PostgresDialect);
+    assert!(pg_sql.contains("password VARCHAR(255) NOT NULL DEFAULT ''"));
+    assert!(pg_sql.contains("api_secret TEXT NOT NULL DEFAULT ''"));
+}

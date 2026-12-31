@@ -781,6 +781,7 @@ mod tests {
             api_only: true,
             modular: false,
             flutter: true,
+            sql_migrations: false,
             stubs_dir: None,
         };
 
