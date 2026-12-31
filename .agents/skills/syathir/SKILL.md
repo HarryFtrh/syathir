@@ -88,6 +88,10 @@ Do not pretend Syathir ships everything out-of-the-box. When an application requ
 
 ## Exact API & DX Signatures (Never Guess)
 
+- **Always CLI-First & Schema-First (Never Hand-Write Boilerplate or Raw SQL Migrations)**:
+  - Scaffold new apps with `syathir new <name> [--api]` and generate modules + migrations from `schema.syathir` via `syathir schema generate [--dialect sqlite|postgres] [--api] [--modular]`.
+  - For zero-raw-SQL cross-engine migrations in Rust, use `Schema::create("table", |t| { t.id(); t.big_integer("tenant_id").index(); t.string_len("sku", 64); }).run(db).await` with `Migration` + `RustMigrator::new().add(...).up(&db).await` (works across Postgres, SQLite, and MySQL).
+  - For SQL migration tests, use `syathir::testing::refresh_database("db/migrations").await?` (or `Migrator::new(dir).up(&db).await`).
 - **Booting `App`**: `App::new()` and `App::with_config(cfg)` are **synchronous**; `syathir::boot().await?` and `App::boot().await?` are **async**. Resolve registered services via `app.require::<Db>()` / `app.resolve::<T>()` (not `app.state().db()`).
 - **HTTP Handler Return Types**: `syathir::prelude::Result<T>` shadows `std::result::Result<T, E>`. Use:
   - `ApiResult<T>` for `ok(data)` (`200 OK`)

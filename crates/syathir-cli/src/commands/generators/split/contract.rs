@@ -263,12 +263,21 @@ fn extract_method(sig: &syn::Signature) -> Option<ExtractedMethod> {
 fn is_infra_param_type(ty: &syn::Type) -> bool {
     match ty {
         syn::Type::Reference(r) => is_infra_param_type(&r.elem),
+        syn::Type::Group(g) => is_infra_param_type(&g.elem),
+        syn::Type::Paren(p) => is_infra_param_type(&p.elem),
         syn::Type::ImplTrait(_) => true,
         syn::Type::Path(tp) => {
             let Some(seg) = tp.path.segments.last() else {
                 return false;
             };
             let ident = seg.ident.to_string();
+            if matches!(ident.as_str(), "Arc" | "Box" | "Rc") {
+                if let syn::PathArguments::AngleBracketed(args) = &seg.arguments {
+                    if let Some(syn::GenericArgument::Type(inner)) = args.args.first() {
+                        return is_infra_param_type(inner);
+                    }
+                }
+            }
             matches!(
                 ident.as_str(),
                 "Db" | "Tx"
