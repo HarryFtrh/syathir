@@ -55,12 +55,14 @@ pub async fn post_stock_movement(
     let lock_key = format!("stock:{tenant_id}:{sku}");
     lock.with_lease(&lock_key, Duration::from_secs(10), |_fencing_token| async move {
         let tx = db.begin().await?;
-        // 1. Apply the ledger mutation inside `tx`
-        tx.exec(
-            "INSERT INTO stock_ledger (tenant_id, sku, delta) VALUES (?, ?, ?)",
-            params![tenant_id, sku.to_string(), delta],
-        )
-        .await?;
+        // 1. Apply the ledger mutation via typed QueryBuilder inside `tx` (zero raw SQL)
+        tx.table("stock_ledger")
+            .insert(&[
+                ("tenant_id", tenant_id.into_param()),
+                ("sku", sku.to_string().into_param()),
+                ("delta", delta.into_param()),
+            ])
+            .await?;
         // 2. Record the domain event atomically in the same transaction
         let event_id = outbox
             .record_in_tx(

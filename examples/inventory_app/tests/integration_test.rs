@@ -1,7 +1,7 @@
 use inventory_app::modules::inventory_item::InventoryItemModule;
 use inventory_app::modules::order::OrderModule;
 use syathir::prelude::*;
-use syathir::testing::TestClient;
+use syathir::testing::{refresh_database, TestClient};
 
 #[tokio::test]
 async fn http_health_and_csrf_cookie_middleware_smoke() {
@@ -23,23 +23,15 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
 
 #[tokio::test]
 async fn cli_generated_inventory_and_order_modules_enforce_rbac_and_tenant_scope() {
-    let mut cfg = AppConfig::default();
-    cfg.database.url = Some("sqlite::memory:".to_string());
-
-    let app = App::boot_with_config(cfg)
-        .await
-        .expect("app boots with in-memory sqlite")
-        .module(&InventoryItemModule)
-        .module(&OrderModule);
-
-    let db = app.require::<Db>();
-    let migrations_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("db/migrations");
-    syathir::orm::Migrator::new(&migrations_dir)
-        .up(&db)
+    let db = refresh_database(concat!(env!("CARGO_MANIFEST_DIR"), "/db/migrations"))
         .await
         .expect("CLI-generated migrations apply cleanly");
 
-    let router = app.into_router();
+    let router = App::new()
+        .with_database(db)
+        .module(&InventoryItemModule)
+        .module(&OrderModule)
+        .into_router();
 
     let tenant1_user = User::new(1, "ops@tenant1.test", "Tenant 1 Ops")
         .with_scope("tenant", "1")

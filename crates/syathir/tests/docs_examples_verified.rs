@@ -58,11 +58,13 @@ async fn post_stock_movement(
         Duration::from_secs(10),
         |_fencing_token| async move {
             let tx = db.begin().await?;
-            tx.exec(
-                "INSERT INTO stock_ledger (tenant_id, sku, delta) VALUES (?, ?, ?)",
-                params![tenant_id, sku.to_string(), delta],
-            )
-            .await?;
+            tx.table("stock_ledger")
+                .insert(&[
+                    ("tenant_id", tenant_id.into_param()),
+                    ("sku", sku.to_string().into_param()),
+                    ("delta", delta.into_param()),
+                ])
+                .await?;
             let event_id = outbox
                 .record_in_tx(
                     &tx,
