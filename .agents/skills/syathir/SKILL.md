@@ -25,7 +25,9 @@ Do **not** guess Syathir APIs, traits, macros, env vars, or SQL schemas. Always 
    - `HTTP_AND_INERTIA.md` — Routing, `App::route_layer`, Inertia (Vue 3/Svelte 5/React), Views, SSE/WS, OpenAPI, PDF/XLSX/Barcode, Hyper Slowloris config, `ops_dashboard_router`, opt-in `graphql` (`async-graphql`) & `grpc` (`tonic`)
    - `DATABASE.md` — `Db`, `QueryBuilder` (typed `where_col_*`/`order_col_*`), `#[derive(Record)]` (`COL_*`, `C_*`, `COLUMNS`, `verify_schema`), `Pivot`, `EagerSchema`, `ScopedDb`, PostgreSQL RLS, `Migrator`, `SqlSeeder`, `FixtureLoader`, `ClickHouse`
    - `AUTH_AND_RBAC.md` — `Auth`, `User`, `TokenStore`, `RefreshTokenStore`, `SessionRegistry` (Redis Cluster `{tag}`-safe), RBAC/ABAC (`DatabaseRbacStore`, `RbacSeeder`, `Gate`), Passkey/WebAuthn, TOTP, OAuth/OIDC, CSRF
-   - `SERVICES.md` — `Cache` (`TaggedCache`, `SingleFlight`, `Lock`), `Limiter`, `Queue` + `WorkerSupervisor`, `DatabaseOutbox`, `EventBus`, `Schedule`, `Workflow`/Saga, `ServiceCircuitBreaker`, `DistributedLock`, `StateMachine` & `ApprovalChain`, `RetentionRunner`, `EntitlementManager` & `PaymentWebhookVerifier`, `Storage` (`LocalDisk`, `S3Driver`, `EncryptedDisk`), `Mail`, `Notifier`, `Search`, `FeatureFlags`, `AuditFileSink`, `MetricsRegistry`, `OtlpExporter`
+   - `SERVICES.md` — `Cache` (`TaggedCache`, `SingleFlight`, `Lock`), `Limiter`, `Queue` + `WorkerSupervisor`, `DatabaseOutbox`, `EventBus`, `Schedule`, `Workflow`/Saga, `ServiceCircuitBreaker`, `DistributedLock`, `StateMachine` & `ApprovalChain`, `RetentionRunner`, `EntitlementManager` & `PaymentWebhookVerifier`, `Storage` (`LocalDisk`, `S3Driver`, `EncryptedDisk`), `Mail`, `Notifier`, `Search`, `FeatureFlags`, `AuditFileSink`, `MetricsRegistry`, `OtlpExporterHandle`
+   - `MIGRATION_GUIDE.md` — One-module incremental adoption (`Module`, `ScopedDb`, `DistributedLock::with_lease`, `DatabaseOutbox::record_in_tx`, `ApprovalChain`, `syathir check`, `syathir split module --grpc`)
+   - Runnable reference app: `examples/inventory_app` (`cargo test -p inventory_app`, `syathir schema check`, `syathir check --path examples/inventory_app`, `syathir split module inventory --grpc`)
    - `CLI_AND_CODEGEN.md` — `syathir` CLI subcommands, generators, `syathir doctor`, `syathir check`, `syathir backup`, `syathir split`
    - `SCHEMA_SPEC.md` — `schema.syathir` DSL specification & codegen
    - `TESTING.md` — `TestClient`, `refresh_database`, adversarial/fuzz/chaos & live E2E patterns
@@ -64,7 +66,7 @@ Whenever auditing, reviewing, or building features on Syathir, verify **all 14 c
 8. **Silent Logic Bugs & Cross-Engine SQL Mismatch**: Account for Postgres (`$1`, `TIMESTAMPTZ`, `ON CONFLICT`), MySQL (`?`, `ON DUPLICATE KEY`, `ESCAPE '\\'`), and SQLite differences; call `Record::verify_schema(&db)` in startup/tests.
 9. **Cancel-Safety & Drop-Safety in Async Rust**: Ensure dropping a `Future` mid-`.await` (timeout, client disconnect, `tokio::select!`) never leaves half-open circuit probes, dangling locks, or uncommitted partial state.
 10. **Idempotency, Retry Storm & Thundering Herd**: Guard mutations with `IdempotencyStore` / `DatabaseOutbox`, wrap external APIs in `ServiceCircuitBreaker` + jittered retry, and use `SingleFlight` for hot cache misses.
-11. **Graceful Shutdown, Zero-Downtime Rolling Deploy & Schema Compatibility**: Use expand-contract migrations, set `HTTP_PRE_DRAIN_DELAY_MS` in K8s so `/ready` flips `503` before closing the listener, and drain HTTP + `BackgroundTasks` + `OtlpExporter` + `AuditFileSink`.
+11. **Graceful Shutdown, Zero-Downtime Rolling Deploy & Schema Compatibility**: Use expand-contract migrations, set `HTTP_PRE_DRAIN_DELAY_MS` in K8s so `/ready` flips `503` before closing the listener, and drain HTTP + `BackgroundTasks` + `OtlpExporterHandle` + `AuditFileSink`.
 12. **Clock Skew, Timezone & Monotonic Time**: Use monotonic `Instant` for local TTLs/limiters and authoritative DB/Redis server clocks (`TIME`/`NOW()`) for distributed leases; store timestamps in UTC.
 13. **Observability Hygiene & High-Cardinality Explosion**: Redact secrets/PII in `Debug`/logs, mount `metrics_middleware` via `App::route_layer` (`MatchedPath`), and never put unbounded values (`user_id`, raw URL, IP) in Prometheus metric labels.
 14. **Supply-Chain, Reproducible Builds & Feature-Matrix Compilation**: Keep `Cargo.lock` pinned (`--locked`), run `cargo audit` / `cargo deny` (`deny.toml`), and verify minimal, default, and `--all-features` builds compile with 0 warnings.
@@ -83,6 +85,25 @@ Do not pretend Syathir ships everything out-of-the-box. When an application requ
 - **Live DB Compile-Time SQL Macro**: `#[derive(Record)]` provides compile-time `COL_*`/`C_*`/`COLUMNS` + typed `QueryBuilder::where_col_*` + runtime `Record::verify_schema(&db)`, not offline `sqlx::query!` live-DB macro checking.
 - **Vendor-Specific Payment & Local Integrations**: Syathir provides `PaymentWebhookVerifier` + `PaymentEvent` traits, not bundled Midtrans/Xendit/Stripe SDKs — implement thin provider adapters in your billing module.
 - **Multi-Region / Ultra-Scale Data Architecture**: Horizontal scaling beyond a single DB node still requires standard infrastructure (PgBouncer, DB sharding, Redis Cluster, CDN, K8s autoscaling).
+
+## Exact API & DX Signatures (Never Guess)
+
+- **Booting `App`**: `App::new()` and `App::with_config(cfg)` are **synchronous**; `syathir::boot().await?` and `App::boot().await?` are **async**. Resolve registered services via `app.require::<Db>()` / `app.resolve::<T>()` (not `app.state().db()`).
+- **HTTP Handler Return Types**: `syathir::prelude::Result<T>` shadows `std::result::Result<T, E>`. Use:
+  - `ApiResult<T>` for `ok(data)` (`200 OK`)
+  - `CreatedResult<T>` for `created(data)` (`201 Created`)
+  - `HttpResult<T>` for `no_content()` / custom `IntoResponse`
+- **Errors**: `SyathirError::Forbidden` is a **unit variant** (no payload). For custom HTTP 403 messages in handlers, use `forbidden("...")` or `ApiError::forbidden_with("...")`.
+- **Validation & `syathir check` Rules**:
+  - Use `#[derive(Validate)]` + `ValidatedJson<T>` / `FormReq<T>` (raw `Json<T>` fails `syathir check` unless annotated `// syathir:allow-raw-json`). Apps using `#[derive(Validate)]` need `validator = { version = "0.21", features = ["derive"] }` in `Cargo.toml` (auto-added by `syathir new`).
+  - Keep `mod models;` private inside `src/modules/<domain>/mod.rs`; expose cross-module APIs only through `pub mod api;`.
+  - Include a valid `schema.syathir` at the app root (`scope tenant` declared at top, `@primary` on every model).
+- **Common Field & Constructor Names**:
+  - `Page<T>.items` & `KeysetPage<T>.items` (not `.data`); `QueryBuilder::get_as::<Model>()` for `Serialize`-able structs (`rows()` returns `Vec<QueryResult>`).
+  - `DatabaseOutbox::from_db(&db)` (not `::new`), `RetentionRunner::new(db.conn.clone()).add_rule(...)` returning `Vec<RetentionReport>` with `.deleted_rows`.
+  - `TestClient::new(router).with_header("k", "v").post_json("/path", &body).await` (headers go on `TestClient`, not on the returned future).
+  - Top-level enterprise re-exports: `use syathir::{DistributedLock, ApprovalChain, ApprovalStep, ApprovalDecision, ApprovalStatus, ServiceCircuitBreaker, StateMachine, RetentionRunner, EntitlementManager, Plan};`.
+  - `syathir split module <name> --grpc` parses `src/modules/<name>/api.rs` via `syn` AST and automatically skips injected infra params (`Db`, `Tx`, `ScopedDb`, `DistributedLock`, `DatabaseOutbox`, `Cache`, `Queue`, `EventBus`, etc.) when generating `proto/<name>.proto`.
 
 ## Verification Checklist
 
