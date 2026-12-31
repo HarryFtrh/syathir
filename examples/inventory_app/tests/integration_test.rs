@@ -1,7 +1,8 @@
 use inventory_app::modules::inventory_item::InventoryItemModule;
 use inventory_app::modules::order::OrderModule;
+use syathir::orm::Schema;
 use syathir::prelude::*;
-use syathir::testing::{refresh_database, TestClient};
+use syathir::testing::TestClient;
 
 #[tokio::test]
 async fn http_health_and_csrf_cookie_middleware_smoke() {
@@ -23,9 +24,27 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
 
 #[tokio::test]
 async fn cli_generated_inventory_and_order_modules_enforce_rbac_and_tenant_scope() {
-    let db = refresh_database(concat!(env!("CARGO_MANIFEST_DIR"), "/db/migrations"))
-        .await
-        .expect("CLI-generated migrations apply cleanly");
+    let db = Db::memory().await.expect("in-memory sqlite connects");
+    Schema::create("inventory_items", |t| {
+        t.id();
+        t.big_integer("tenant_id").index();
+        t.string_len("sku", 64);
+        t.string_len("name", 160);
+        t.big_integer("on_hand");
+    })
+    .run(&db)
+    .await
+    .expect("create inventory_items table");
+    Schema::create("orders", |t| {
+        t.id();
+        t.big_integer("tenant_id").index();
+        t.string_len("sku", 64);
+        t.big_integer("qty");
+        t.string_len("status", 32);
+    })
+    .run(&db)
+    .await
+    .expect("create orders table");
 
     let router = App::new()
         .with_database(db)

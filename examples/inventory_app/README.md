@@ -11,9 +11,9 @@ Scaffolded **100% through the `syathir` CLI** (`syathir new` + `syathir schema g
 # 1. Scaffold fullstack Vue 3 + Inertia modular monolith
 syathir new inventory_app
 
-# 2. Define models & tenant scope in schema.syathir, then generate Rust modules + SQL migrations + Vue pages + TS types
+# 2. Define models & tenant scope in schema.syathir, then generate Rust modules + PostgreSQL RLS migrations + Vue pages + TS types
 cd inventory_app
-syathir schema generate --dialect sqlite --inertia --modular
+syathir schema generate --inertia --modular
 
 # 3. Verify architecture, schema, SQL drift, and validated extractors
 syathir check

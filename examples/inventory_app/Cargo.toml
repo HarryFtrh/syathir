@@ -9,7 +9,7 @@ default-run = "inventory_app"
 workspace = true
 
 [dependencies]
-syathir = { path = "../../crates/syathir", features = ["inertia", "sqlite"] }
+syathir = { path = "../../crates/syathir", features = ["inertia"] }
 async-trait = { workspace = true }
 chrono = { workspace = true }
 serde = { workspace = true }
