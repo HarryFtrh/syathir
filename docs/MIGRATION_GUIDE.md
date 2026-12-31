@@ -1,4 +1,4 @@
-# One-Module Migration Playbook: `inventory` (Strangler Fig)
+# One-Module Migration Playbook (Strangler Fig)
 
 [English](#english) · [Bahasa Indonesia](#bahasa-indonesia)
 
@@ -6,12 +6,13 @@
 
 ## English
 
-You do **not** need a big-bang rewrite to adopt **Syathir**. Start with **one bounded, high-value module**—for example, **Inventory / Stock Movement & Adjustment Approval**—where data contracts are stable and race conditions or tenant isolation actually hurt today.
+You do **not** need a big-bang rewrite to adopt **Syathir**. Start by moving **one bounded write path** with a stable data contract (such as an `inventory` stock adjustment module) behind your existing reverse proxy.
 
-### Step 1 — Freeze the Contract & Isolate the Write Path
+> Every code snippet and CLI command below is compiled and verified by `crates/syathir/tests/docs_examples_verified.rs` and `crates/syathir-cli/src/cli/tests.rs`.
 
-- **From Laravel:** Keep existing routes behind your edge/reverse proxy (Caddy/Nginx/ALB) and route `/api/v1/inventory/*` to Syathir using the **Strangler Fig** pattern. Move stock mutation validation, `Idempotency-Key` handling, and adjustment approval rules into `src/modules/inventory/`.
-- **From raw Axum:** Wrap scattered handlers and repositories into a single `Module` exposing an explicit `Contract<T>` (in `api.rs`) so no other module can import internal tables or models directly.
+### Step 1 — Isolate the Module Contract & Route Prefix
+
+Route the target prefix (`/api/v1/inventory/*`) at your edge/reverse proxy (Caddy/Nginx/ALB) to Syathir while keeping all other routes on your existing service. Expose the module through `Module` and `RouteGroup`:
 
 ```rust
 use syathir::prelude::*;
@@ -32,81 +33,117 @@ impl Module for InventoryModule {
 }
 ```
 
-### Step 2 — Wire Multi-Tenant Guardrails, Fencing Locks & Outbox
+### Step 2 — Wire Tenant Isolation, Fencing Lock, Outbox & Approval
 
-1. **Tenant Isolation:** Query through `ScopedDb` (aligned with PostgreSQL RLS on `tenant_id`) instead of an unscoped pool.
-2. **Atomic Mutation + Event:** Write the stock ledger entry and domain event (`stock.movement.posted`) in the **same PostgreSQL transaction** via `DatabaseOutbox` (optional ClickHouse analytics sink via `--features clickhouse`).
-3. **Race & Approval Guardrails:** Guard critical SKU balance sections with fencing-token `DistributedLock::with_lease(...)`, and drive multi-level stock adjustment sign-off with `StateMachine` + `ApprovalChain`.
+1. **Tenant Isolation (`ScopedDb`):** Run tenant-scoped queries inside `ScopedDb::transaction(...)` so active isolation scopes are locked on `ScopedTx` and bound to PostgreSQL `SET LOCAL app.current_<scope>_id` for RLS.
+2. **Fencing Lock + Atomic Outbox (`DistributedLock` + `DatabaseOutbox`):** Guard concurrent SKU mutations with `DistributedLock::with_lease(...)`, and write the ledger mutation + domain event (`stock.movement.posted`) inside the **same database transaction** via `DatabaseOutbox::record_in_tx(&tx, ...)`.
+3. **Multi-Level Sign-Off (`ApprovalChain`):** Enforce unique approver quorums and rejection short-circuiting with `ApprovalChain::decide(...)`.
 
 ```rust
-// Inside the inventory service:
-lock.with_lease(&format!("stock:{tenant_id}:{sku}"), Duration::from_secs(10), |_token| async {
-    let tx = scoped_db.begin().await?;
-    // 1. Update stock ledger row with FOR UPDATE
-    // 2. Record domain event atomically in the same transaction
-    outbox.record_in_tx(&tx, "stock.movement.posted", &event_payload).await?;
-    tx.commit().await?;
-    Ok(())
-}).await?;
+use std::time::Duration;
+use syathir::prelude::*;
+use syathir::DistributedLock;
+
+pub async fn post_stock_movement(
+    db: &Db,
+    lock: &DistributedLock,
+    outbox: &DatabaseOutbox,
+    tenant_id: i64,
+    sku: &str,
+    delta: i64,
+) -> syathir::Result<String> {
+    let lock_key = format!("stock:{tenant_id}:{sku}");
+    lock.with_lease(&lock_key, Duration::from_secs(10), |_fencing_token| async move {
+        let tx = db.begin().await?;
+        // 1. Apply the ledger mutation inside `tx`
+        tx.exec(
+            "INSERT INTO stock_ledger (tenant_id, sku, delta) VALUES (?, ?, ?)",
+            params![tenant_id, sku.to_string(), delta],
+        )
+        .await?;
+        // 2. Record the domain event atomically in the same transaction
+        let event_id = outbox
+            .record_in_tx(
+                &tx,
+                "stock.movement.posted",
+                &serde_json::json!({ "tenant_id": tenant_id, "sku": sku, "delta": delta }),
+            )
+            .await?;
+        tx.commit().await?;
+        Ok(event_id)
+    })
+    .await
+}
 ```
 
-### Step 3 — Enforce Boundaries & Security in CI
+### Step 3 — Enforce Static Boundaries & Security Checks in CI
 
 ```bash
-syathir check    # Fails CI on illegal cross-module imports or SQL ownership violations
-syathir doctor   # Audits production config hardening and Cargo.lock CVEs
+syathir check    # Fails CI on static cross-module Rust imports or SQL ownership violations
+syathir doctor   # Audits environment, DB/Redis/search connectivity, security hygiene & CVEs
 ```
 
-### Step 4 — Gradual Cutover, Parity Check & Optional Extraction
+### Step 4 — Controlled Canary Cutover & Optional gRPC Extraction
 
-- Route **5–10% canary traffic** (e.g., an internal tenant or pilot warehouse) to Syathir while comparing final stock balances, audit trails, and `p95`/`p99` latency against the legacy service.
-- If `inventory` later needs independent scaling or a dedicated team, extract it cleanly without rewriting domain logic:
+- **Single source of writes during canary:** Route a pilot tenant or warehouse exclusively to Syathir at the reverse proxy (avoid uncoordinated dual-writes to the same ledger rows to prevent double-deduction). Keep an instant proxy rollback route active during the canary window.
+- **Verify on target hardware:** Run your own staging soak test and compare error rate (`5xx`), `p95`/`p99` latency, and RSS against your service SLO before expanding traffic:
+
+```bash
+SOAK_DURATION_SECS=1800 cargo test --release -p syathir --features "full,testing" \
+  --test prod_soak_sustain -- --test-threads=1 --nocapture
+```
+
+- **Optional independent extraction:** When the module later requires independent deployment or scaling, extract it with:
 
 ```bash
 syathir split module inventory --grpc
 ```
 
-### Acceptance Criteria ("Done")
+### Verification Checklist Before Full Cutover
 
-- **0 ledger/balance regressions** during shadow/parity testing.
-- **0 module boundary violations** in `syathir check`.
-- **Measured latency & resource improvement** (RSS, `p95`/`p99`, lock contention, queue pop latency) over the legacy baseline.
+- `syathir check` passes in CI (`0` static module-boundary violations).
+- `syathir doctor` passes with no unacknowledged security or advisory failures.
+- Ledger reconciliation on the pilot tenant confirms `0` balance discrepancies before expanding traffic, with edge-proxy rollback verified.
+- Measured `5xx` rate, `p95`/`p99` latency, and RSS stay within your target SLO on production-like hardware.
 
 ---
 
 ## Bahasa Indonesia
 
-Kamu **tidak perlu** *rewrite* seluruh aplikasi sekaligus untuk mulai memakai **Syathir**. Mulai dari **1 modul berbatas jelas**—misalnya **Inventory (mutasi stok & approval stock adjustment)**—yang kontrak datanya sudah stabil dan paling rawan *race condition* atau kebocoran tenant.
+Kamu **tidak perlu** *rewrite* seluruh sistem sekaligus untuk mulai memakai **Syathir**. Mulai dengan memindahkan **1 *write path* terisolasi** yang kontrak datanya sudah stabil (seperti modul `inventory` untuk mutasi stok & *approval*) di belakang reverse proxy yang sudah ada.
 
-### Langkah 1 — Bekukan Kontrak & Pisahkan *Write Path*
+> Seluruh potongan kode dan perintah CLI di bawah ini dikompilasi dan diuji langsung oleh `crates/syathir/tests/docs_examples_verified.rs` dan `crates/syathir-cli/src/cli/tests.rs`.
 
-- **Dari Laravel:** Pertahankan rute lama di *edge/proxy* (Caddy/Nginx/ALB) dengan pola **Strangler Fig** dan arahkan prefix `/api/v1/inventory/*` ke Syathir. Pindahkan validasi mutasi stok, `Idempotency-Key`, dan aturan *approval* ke `src/modules/inventory/`.
-- **Dari Axum polos:** Bungkus *handler* dan *repository* `inventory` yang tadinya tersebar menjadi satu `Module` dengan `Contract<T>` eksplisit (`api.rs`) supaya modul lain tidak mengimpor tabel internalnya secara langsung.
+### Langkah 1 — Isolasi Kontrak Modul & Prefix Route
 
-### Langkah 2 — Pasang Guardrail Multi-Tenant, Fencing Lock & Outbox
+Arahkan prefix target (`/api/v1/inventory/*`) di *edge/reverse proxy* (Caddy/Nginx/ALB) ke Syathir sambil mempertahankan seluruh rute lain tetap di layanan lama. Bungkus rute modul memakai `Module` dan `RouteGroup` seperti kode pada bagian English di atas.
 
-- Arahkan akses PostgreSQL modul ke `ScopedDb` yang selaras dengan PostgreSQL RLS (`tenant_id`), bukan *raw pool* tanpa konteks tenant.
-- Tulis mutasi stok + domain event (`stock.movement.posted`) di **transaksi yang sama** lewat `DatabaseOutbox` (bisa langsung di-sink ke ClickHouse lewat worker atau feature opt-in `clickhouse`).
-- Pasang `StateMachine` / `ApprovalChain` untuk *stock adjustment* multi-level dan `DistributedLock::with_lease` (dengan *fencing token*) pada *critical section* saldo SKU yang rawan *race*.
+### Langkah 2 — Pasang Isolasi Tenant, Fencing Lock, Outbox & Approval
 
-### Langkah 3 — Audit Batas Modul & Keamanan di CI
+1. **Isolasi Tenant (`ScopedDb`):** Jalankan query bertenant lewat `ScopedDb::transaction(...)` agar seluruh *scope* isolasi terkunci di `ScopedTx` dan terikat ke PostgreSQL `SET LOCAL app.current_<scope>_id` untuk RLS.
+2. **Fencing Lock + Outbox Atomik (`DistributedLock` + `DatabaseOutbox`):** Lindungi mutasi saldo SKU yang konkuren dengan `DistributedLock::with_lease(...)`, lalu tulis mutasi ledger + event domain (`stock.movement.posted`) di **transaksi database yang sama** lewat `DatabaseOutbox::record_in_tx(&tx, ...)`.
+3. **Approval Multi-Level (`ApprovalChain`):** Tegakkan kuorum approver unik dan *short-circuit* penolakan lewat `ApprovalChain::decide(...)`.
+
+### Langkah 3 — Tegakkan Batas Modul & Audit Keamanan di CI
 
 ```bash
-syathir check    # Gagal otomatis di CI jika ada cross-module import ilegal atau pelanggaran kepemilikan SQL
-syathir doctor   # Audit hardening konfigurasi produksi & CVE Cargo.lock
+syathir check    # Gagal di CI jika ada import lintas-modul statis atau pelanggaran kepemilikan SQL
+syathir doctor   # Audit environment, koneksi DB/Redis/search, security hygiene & CVE
 ```
 
-### Langkah 4 — *Cutover* Bertahap, *Parity Check* & Ekstraksi Opsional
+### Langkah 4 — *Cutover* Bertahap yang Aman & Ekstraksi gRPC Opsional
 
-- Jalankan *shadow/canary* pada sebagian kecil *traffic* (mis. 5–10% tenant internal atau gudang uji) sambil membandingkan saldo akhir stok, *audit log*, dan *p95/p99 latency* terhadap sistem lama.
-- Jika modul `inventory` suatu saat butuh isolasi tim atau skala independen, ekstrak langsung tanpa *rewrite*:
+- **Satu penulis (*single writer*) saat canary:** Arahkan tenant atau gudang uji secara eksklusif ke Syathir di reverse proxy (hindari *dual-write* tanpa koordinasi ke baris ledger yang sama agar tidak terjadi *double-deduct*). Pertahankan jalur *rollback* instan di proxy selama masa canary.
+- **Uji di hardware target:** Jalankan soak test di staging dan pastikan `5xx`, latensi `p95`/`p99`, serta RSS memenuhi SLO layanan sebelum memperluas trafik.
+- **Ekstraksi independen (opsional):** Jika modul butuh skala atau deploy terpisah, ekstrak langsung dengan:
 
 ```bash
 syathir split module inventory --grpc
 ```
 
-### Kriteria "Berhasil"
+### Checklist Verifikasi Sebelum *Full Cutover*
 
-- **0 regresi saldo/ledger** selama *parity test*.
-- **0 pelanggaran batas modul** di `syathir check`.
-- **Biaya & *tail latency* terukur** (RSS, `p95`/`p99`, *queue pop*, *lock contention*) membaik dibanding *baseline* Laravel/Axum sebelumnya.
+- `syathir check` lulus di CI (`0` pelanggaran batas modul statis).
+- `syathir doctor` lulus tanpa temuan konfigurasi keamanan/CVE yang belum ditangani.
+- Rekonsiliasi saldo pada tenant pilot memastikan `0` selisih ledger sebelum trafik diperluas, dengan mekanisme *rollback* reverse proxy sudah diuji.
+- Rasio `5xx`, latensi `p95`/`p99`, dan RSS terukur berada di dalam target SLO pada hardware setara produksi.
