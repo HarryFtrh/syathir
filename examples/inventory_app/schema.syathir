@@ -1,19 +1,42 @@
-// Syathir Schema DSL — Single Source of Truth for `inventory_app`
+// Syathir Schema DSL — Single Source of Truth
 
 scope tenant
+
+enum Role {
+    Admin,
+    User,
+    Auditor
+}
+
+model User {
+    id id @primary
+    tenant_id bigint @scope(tenant)
+    email     string @unique @email
+    name      string(100)
+    password  string
+    role      Role   @default("User")
+    is_active bool   @default(true)
+
+    @timestamps
+    @soft_deletes
+}
 
 model InventoryItem {
     id id @primary
     tenant_id bigint @scope(tenant)
-    sku string(64)
-    name string(160)
-    on_hand bigint
+    sku       string(64)
+    name      string(160)
+    on_hand   bigint
+
+    @timestamps
 }
 
 model Order {
     id id @primary
     tenant_id bigint @scope(tenant)
-    sku string(64)
-    qty bigint
-    status string(32)
+    sku       string(64)
+    qty       bigint
+    status    string(32)
+
+    @timestamps
 }

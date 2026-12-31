@@ -30,6 +30,7 @@ async fn main() -> Result<()> {
         .routes(routes::api::routes());
 
     let app = app.modules(&[
+        &modules::user::UserModule,
         &modules::inventory_item::InventoryItemModule,
         &modules::order::OrderModule,
     ]);

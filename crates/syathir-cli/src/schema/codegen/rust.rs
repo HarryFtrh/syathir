@@ -381,6 +381,9 @@ pub fn generate_resource_rs(model: &Model, manager: &StubManager, modular: bool)
                 | ResolvedType::BigInt
                 | ResolvedType::Double
                 | ResolvedType::Boolean
+                | ResolvedType::DateTime
+                | ResolvedType::Uuid
+                | ResolvedType::Enum { .. }
         );
         if is_copy {
             puts.push(format!(r#"            .put("{f_name}", model.{f_name})"#));

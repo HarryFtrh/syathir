@@ -67,6 +67,8 @@ function deleteItem(id: number | string) {
                 <th scope="col" class="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Sku</th>
                 <th scope="col" class="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Qty</th>
                 <th scope="col" class="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Status</th>
+                <th scope="col" class="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Created At</th>
+                <th scope="col" class="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Updated At</th>
                 <th scope="col" class="px-6 py-3 text-right text-xs font-semibold text-gray-600 uppercase tracking-wider">Actions</th>
               </tr>
             </thead>
@@ -76,6 +78,8 @@ function deleteItem(id: number | string) {
                 <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{{ item.sku }}</td>
                 <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{{ item.qty }}</td>
                 <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{{ item.status }}</td>
+                <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{{ item.created_at }}</td>
+                <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{{ item.updated_at }}</td>
                 <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
                   <Link :href="`/orders/${encodeURIComponent(String(item.id))}`" class="text-indigo-600 hover:text-indigo-900">View</Link>
                   <Link :href="`/orders/${encodeURIComponent(String(item.id))}/edit`" class="text-amber-600 hover:text-amber-900">Edit</Link>
@@ -83,7 +87,7 @@ function deleteItem(id: number | string) {
                 </td>
               </tr>
               <tr v-if="filteredItems.length === 0">
-                <td :colspan="5" class="px-6 py-12 text-center text-sm text-gray-500">
+                <td :colspan="7" class="px-6 py-12 text-center text-sm text-gray-500">
                   No orders found.
                 </td>
               </tr>

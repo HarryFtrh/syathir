@@ -6,7 +6,9 @@ CREATE TABLE IF NOT EXISTS orders (
     tenant_id BIGINT NOT NULL,
     sku VARCHAR(64) NOT NULL,
     qty BIGINT NOT NULL,
-    status VARCHAR(32) NOT NULL
+    status VARCHAR(32) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX IF NOT EXISTS idx_orders_tenant_id ON orders (tenant_id);

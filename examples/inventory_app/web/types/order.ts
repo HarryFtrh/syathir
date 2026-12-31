@@ -6,6 +6,8 @@ export interface Order {
   sku: string;
   qty: number;
   status: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface CreateOrderInput {

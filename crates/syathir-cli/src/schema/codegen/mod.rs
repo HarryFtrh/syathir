@@ -6,6 +6,7 @@ pub mod openapi;
 pub mod openapi_ts;
 pub mod react;
 pub mod rust;
+pub mod rust_migration;
 pub mod sql;
 pub mod svelte;
 pub mod vue;

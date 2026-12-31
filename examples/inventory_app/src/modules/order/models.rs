@@ -6,6 +6,7 @@ use syathir::Record;
 
 #[derive(Clone, Debug, Serialize, Deserialize, Record)]
 #[table("orders")]
+#[timestamps]
 pub struct Order {
     #[pk(manual)]
     pub id: i64,
@@ -14,6 +15,11 @@ pub struct Order {
     pub sku: String,
     pub qty: i64,
     pub status: String,
+    #[skip_insert]
+    #[skip_update]
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    #[skip_insert]
+    pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
 impl Model for Order {

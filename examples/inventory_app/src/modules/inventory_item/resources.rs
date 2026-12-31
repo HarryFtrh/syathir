@@ -15,5 +15,7 @@ impl Resource for InventoryItemResource {
             .put("sku", &model.sku)
             .put("name", &model.name)
             .put("on_hand", model.on_hand)
+            .put("created_at", model.created_at)
+            .put("updated_at", model.updated_at)
     }
 }

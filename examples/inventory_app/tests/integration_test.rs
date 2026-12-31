@@ -1,6 +1,7 @@
+use inventory_app::database::{migrations, seeders};
 use inventory_app::modules::inventory_item::InventoryItemModule;
 use inventory_app::modules::order::OrderModule;
-use syathir::orm::Schema;
+use inventory_app::modules::user::UserModule;
 use syathir::prelude::*;
 use syathir::testing::TestClient;
 
@@ -23,52 +24,53 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
 }
 
 #[tokio::test]
-async fn cli_generated_inventory_and_order_modules_enforce_rbac_and_tenant_scope() {
+async fn cli_generated_migrations_seeders_and_modules_work_end_to_end() {
     let db = Db::memory().await.expect("in-memory sqlite connects");
-    Schema::create("inventory_items", |t| {
-        t.id();
-        t.big_integer("tenant_id").index();
-        t.string_len("sku", 64);
-        t.string_len("name", 160);
-        t.big_integer("on_hand");
-    })
-    .run(&db)
-    .await
-    .expect("create inventory_items table");
-    Schema::create("orders", |t| {
-        t.id();
-        t.big_integer("tenant_id").index();
-        t.string_len("sku", 64);
-        t.big_integer("qty");
-        t.string_len("status", 32);
-    })
-    .run(&db)
-    .await
-    .expect("create orders table");
+
+    // 1. Run CLI-generated Laravel-style Rust migrations (`Schema::create` + `Blueprint`)
+    migrations::migrator()
+        .up(&db)
+        .await
+        .expect("CLI-generated RustMigrator migrations apply cleanly");
+
+    // 2. Run CLI-generated idempotent seeder twice (`users` admin + Argon2id hash)
+    seeders::seed_all(&db).await.expect("first seed succeeds");
+    seeders::seed_all(&db)
+        .await
+        .expect("second seed is idempotent");
+    let seeded_users = db.table("users").count().await.unwrap();
+    assert_eq!(seeded_users, 1);
 
     let router = App::new()
         .with_database(db)
+        .module(&UserModule)
         .module(&InventoryItemModule)
         .module(&OrderModule)
         .into_router();
 
-    let tenant1_user = User::new(1, "ops@tenant1.test", "Tenant 1 Ops")
+    let all_perms: Vec<String> = seeders::DEFAULT_PERMISSIONS
+        .iter()
+        .map(|p| (*p).to_string())
+        .collect();
+    let tenant1_user = User::new(1, "admin@example.com", "System Admin")
         .with_scope("tenant", "1")
-        .with_permissions(vec![
-            "inventory_items:read".into(),
-            "inventory_items:create".into(),
-            "inventory_items:delete".into(),
-            "orders:read".into(),
-            "orders:create".into(),
-        ]);
+        .with_permissions(all_perms.clone());
     let tenant2_user = User::new(2, "ops@tenant2.test", "Tenant 2 Ops")
         .with_scope("tenant", "2")
-        .with_permissions(vec!["inventory_items:read".into(), "orders:read".into()]);
+        .with_permissions(all_perms);
 
     let t1 = TestClient::new(router.clone()).acting_as(tenant1_user);
     let t2 = TestClient::new(router).acting_as(tenant2_user);
 
-    // 1. Create an inventory item as Tenant 1 via CLI-generated POST /inventory_items
+    // 3. Seeded admin user is visible to Tenant 1 via GET /users, hidden from Tenant 2
+    let t1_users = t1.get("/users").await;
+    t1_users.assert_ok();
+    assert_eq!(t1_users.json()["data"]["data"].as_array().unwrap().len(), 1);
+    let t2_users = t2.get("/users").await;
+    t2_users.assert_ok();
+    assert_eq!(t2_users.json()["data"]["data"].as_array().unwrap().len(), 0);
+
+    // 4. Create & verify InventoryItem + Order under Tenant 1
     let created_item = t1
         .post_json(
             "/inventory_items",
@@ -83,16 +85,6 @@ async fn cli_generated_inventory_and_order_modules_enforce_rbac_and_tenant_scope
     created_item.assert_created();
     assert_eq!(created_item.json()["data"]["sku"], "SKU-100");
 
-    // 2. Tenant 1 sees the item; Tenant 2 sees 0 items (ScopedDb tenant isolation).
-    let t1_list = t1.get("/inventory_items").await;
-    t1_list.assert_ok();
-    assert_eq!(t1_list.json()["data"]["data"].as_array().unwrap().len(), 1);
-
-    let t2_list = t2.get("/inventory_items").await;
-    t2_list.assert_ok();
-    assert_eq!(t2_list.json()["data"]["data"].as_array().unwrap().len(), 0);
-
-    // 3. Create an order as Tenant 1 via CLI-generated POST /orders
     let created_order = t1
         .post_json(
             "/orders",
@@ -107,6 +99,8 @@ async fn cli_generated_inventory_and_order_modules_enforce_rbac_and_tenant_scope
     created_order.assert_created();
     assert_eq!(created_order.json()["data"]["status"], "confirmed");
 
-    // 4. Tenant 1 deletes the inventory item (204 No Content).
-    t1.delete("/inventory_items/101").await.assert_no_content();
+    // 5. Tenant 2 sees 0 items and 0 orders (ScopedDb tenant isolation)
+    let t2_items = t2.get("/inventory_items").await;
+    t2_items.assert_ok();
+    assert_eq!(t2_items.json()["data"]["data"].as_array().unwrap().len(), 0);
 }

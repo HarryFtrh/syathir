@@ -6,7 +6,9 @@ CREATE TABLE IF NOT EXISTS inventory_items (
     tenant_id BIGINT NOT NULL,
     sku VARCHAR(64) NOT NULL,
     name VARCHAR(160) NOT NULL,
-    on_hand BIGINT NOT NULL
+    on_hand BIGINT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX IF NOT EXISTS idx_inventory_items_tenant_id ON inventory_items (tenant_id);
