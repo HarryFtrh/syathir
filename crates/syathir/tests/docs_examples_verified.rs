@@ -5,7 +5,11 @@
 
 use std::time::Duration;
 use syathir::prelude::*;
-use syathir::{ApprovalChain, ApprovalDecision, ApprovalStatus, ApprovalStep, DistributedLock};
+use syathir::{
+    ApprovalChain, ApprovalDecision, ApprovalStatus, ApprovalStep, CircuitBreakerConfig,
+    DistributedLock, EntitlementManager, Plan, RetentionRule, RetentionRunner,
+    ServiceCircuitBreaker, StateMachine,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Record)]
 #[table("orders")]
@@ -171,4 +175,140 @@ async fn migration_guide_inventory_snippet_compiles_and_runs() {
     let module = InventoryModule;
     assert_eq!(module.name(), "inventory");
     let _router = module.routes();
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Record)]
+#[table("products")]
+pub struct Product {
+    #[pk]
+    pub id: i64,
+    pub sku: String,
+    pub name: String,
+    pub price: f64,
+    pub active: bool,
+}
+
+#[tokio::test]
+async fn database_doc_queries_pagination_and_transactions_run() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    db.exec(
+        "CREATE TABLE products (id INTEGER PRIMARY KEY, sku TEXT NOT NULL, name TEXT NOT NULL, price REAL NOT NULL, active INTEGER NOT NULL)",
+        params![],
+    )
+    .await
+    .unwrap();
+    db.exec(
+        "INSERT INTO products (id, sku, name, price, active) VALUES (1, 'P-1', 'Item A', 15000.0, 1), (2, 'P-2', 'Item B', 5000.0, 1), (3, 'P-3', 'Item C', 25000.0, 0)",
+        params![],
+    )
+    .await
+    .unwrap();
+
+    Product::verify_schema(&db).await.unwrap();
+
+    // Fluent ModelQuery + offset pagination (docs/DATABASE.md)
+    let page = Product::query(&db)
+        .where_eq("active", true)
+        .where_gte("price", 10_000.0)
+        .order_desc("id")
+        .paginate(1, 20)
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].sku, "P-1");
+
+    // Cursor pagination (docs/DATABASE.md)
+    let cursor = Product::query(&db)
+        .cursor_paginate("id", None::<i64>, 50, |p| p.id)
+        .await
+        .unwrap();
+    assert_eq!(cursor.items.len(), 3);
+
+    // Transaction + savepoint + snapshot (docs/DATABASE.md)
+    let tx = db.begin().await.unwrap();
+    tx.with_savepoint("sp_item", async {
+        Product::query(&tx)
+            .where_eq("id", 1_i64)
+            .update(&[("price", 19_000.0_f64.into_param())])
+            .await?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let snap = db.begin_snapshot().await.unwrap();
+    let updated = Product::query(&snap)
+        .where_eq("id", 1_i64)
+        .first_or_fail()
+        .await
+        .unwrap();
+    assert_eq!(updated.price, 19_000.0);
+    snap.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn services_and_enterprise_doc_primitives_run() {
+    // Cache::remember (docs/SERVICES.md)
+    let cache = Cache::memory();
+    let val: serde_json::Value = cache
+        .remember("dashboard:stats", Duration::from_secs(60), || async {
+            Ok(serde_json::json!({ "orders": 120 }))
+        })
+        .await
+        .unwrap();
+    assert_eq!(val["orders"], 120);
+
+    // ServiceCircuitBreaker (docs/SERVICES.md)
+    let cb = ServiceCircuitBreaker::new("payment_gw", CircuitBreakerConfig::default());
+    let ok_val = cb
+        .call(|| async { Ok::<_, SyathirError>(42_u32) })
+        .await
+        .unwrap();
+    assert_eq!(ok_val, 42);
+
+    // StateMachine (docs/SERVICES.md)
+    let sm = StateMachine::<&str, ()>::new().allow("draft", "approved");
+    let audit = sm
+        .transition("draft", "approved", &(), "mgr-1", Some("verified".into()))
+        .unwrap();
+    assert_eq!(audit.to, "approved");
+
+    // EntitlementManager (docs/SERVICES.md)
+    let ent = EntitlementManager::memory();
+    ent.register_plan(Plan::new("pro", "Pro").with_feature("export"));
+    ent.assign_plan("tenant-1", "pro").await.unwrap();
+    assert!(ent.has_feature("tenant-1", "export").await.unwrap());
+
+    // RetentionRunner (docs/SERVICES.md)
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    db.exec(
+        "CREATE TABLE audit_logs (id INTEGER PRIMARY KEY, created_at TEXT NOT NULL)",
+        params![],
+    )
+    .await
+    .unwrap();
+    db.exec(
+        "INSERT INTO audit_logs (id, created_at) VALUES (1, '2020-01-01 00:00:00'), (2, '2099-01-01 00:00:00')",
+        params![],
+    )
+    .await
+    .unwrap();
+    let report = RetentionRunner::new(db.conn.clone())
+        .add_rule(RetentionRule::new(
+            "audit_logs",
+            "created_at",
+            Duration::from_secs(30 * 86_400),
+        ))
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(report.len(), 1);
+    assert_eq!(report[0].deleted_rows, 1);
+
+    // Mail Message builder (docs/SERVICES.md)
+    let msg = Message::to("user@example.com")
+        .subject("Welcome to Syathir")
+        .html("<h1>Hello!</h1>");
+    assert_eq!(msg.to, vec!["user@example.com"]);
 }
