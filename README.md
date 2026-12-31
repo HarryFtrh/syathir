@@ -21,11 +21,14 @@ Built on **Axum 0.8**, **Tokio**, **Hyper**, and **`sqlx 0.9`** — with **`#![f
 
 | Metric | Measured Result (`v3.2.0`) |
 |---|---|
-| **Sustained Mixed Soak** *(HTTP + PG write/read + Redis + 4 Queue workers)* | **2,179 req/s** (`54,975 reqs / 25.2s`, `0` 5xx) |
+| **Short Mixed Soak (25.2s)** *(24 concurrent clients · HTTP + PG write/read + Redis + 4 Queue workers)* | **2,179 req/s** (`54,975 reqs`, `p50=11.1ms`, `p95=27.3ms`, `p99=50.7ms`, `0` 5xx) |
 | **Memory Footprint Under Load** | **18.0 MB RSS** (`0.28 MB` drift, `0` FD leak) |
-| **Postgres 400k-Row `EXPLAIN ANALYZE`** *(100k rows/internal table)* | **0 `Seq Scan`** (`0.12 ms` queue pop, `0.17 ms` RBAC) |
-| **In-Process Hot Paths** *(`cargo bench --bench hot_paths`)* | **4.16M ops/s** EventBus · **1.85M ops/s** Cache · **222K ops/s** Router |
+| **Postgres 400k-Row `EXPLAIN ANALYZE`** *(100k rows/internal table)* | **0 `Seq Scan`** (`0.12 ms` queue pop, `0.17 ms` RBAC, `6.23 ms` FTS) |
+| **In-Process Micro-Benchmarks** *(`cargo bench --bench hot_paths`)* | **4.16M ops/s** EventBus · **1.85M ops/s** Cache · **222K ops/s** Router |
 | **Release Binary Size** *(single static-style executable)* | **~16 MB** (`full`) · **8–12 MB** (lean profile) |
+
+> [!NOTE]
+> **Benchmark Scope & Transparency:** Measured locally on Linux/WSL2 against containerized PostgreSQL 16 & Redis 7 with default SQLx pool (`max_connections=20`). The 25.2s run is a **short regression/smoke soak** (not a multi-hour endurance or PG autovacuum/bloat test), 400k rows validates index-plan correctness rather than 10M+ row ERP selectivity, and `hot_paths` numbers are in-memory micro-benchmarks (real end-to-end throughput is bounded by DB locks, network RTT, and query design). Run longer endurance soaks on your target hardware via `SOAK_DURATION_SECS=1800 cargo test --release -p syathir --features "full,testing" --test prod_soak_sustain -- --test-threads=1 --nocapture`.
 
 ---
 
