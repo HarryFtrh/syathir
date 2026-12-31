@@ -1,0 +1,25 @@
+scope tenant
+
+model InventoryItem {
+    id id @primary
+    tenant_id bigint @scope(tenant)
+    sku string
+    name string
+    on_hand bigint
+}
+
+model StockMovement {
+    id id @primary
+    tenant_id bigint @scope(tenant)
+    sku string
+    delta bigint
+    reason string
+}
+
+model Order {
+    id id @primary
+    tenant_id bigint @scope(tenant)
+    sku string
+    qty bigint
+    status string
+}

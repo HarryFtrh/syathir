@@ -1,0 +1,6 @@
+# Layered base configuration (overridden by config/<APP_ENV>.toml and .env / OS env).
+APP_NAME = "inventory_app"
+APP_ENV = "development"
+APP_HOST = "127.0.0.1"
+APP_PORT = "3000"
+DATABASE_URL = "sqlite:./data/inventory.sqlite?mode=rwc"

@@ -108,9 +108,16 @@ async fn main() -> syathir::Result<()> {
 | **Distributed Infra** | `redis` *(Cluster `{tag}`-safe)*, `s3`, `smtp`, `otlp` |
 | **Auth & Search** | `oauth`, `passkey`, `meilisearch`, `opensearch`, `elasticsearch` |
 
-### Incremental Adoption: One-Module Migration Playbook
+### Incremental Adoption: Runnable Example & Migration Playbook
 
-Adopt Syathir incrementally without a full rewrite. Follow the **[One-Module Migration Playbook](docs/MIGRATION_GUIDE.md)** to isolate a single bounded write path behind your edge proxy using `Module`, `ScopedDb` + RLS, `DistributedLock::with_lease`, `DatabaseOutbox::record_in_tx`, `ApprovalChain`, `syathir check`, and `syathir doctor`.
+Run the included two-module example (`inventory` + `orders`, zero external setup) directly from this repository:
+
+```bash
+cargo test -p inventory_app
+cargo run -p inventory_app
+```
+
+See **[`examples/inventory_app`](examples/inventory_app/README.md)** and the **[One-Module Migration Playbook](docs/MIGRATION_GUIDE.md)** for the full `Module`, `ScopedDb`, `DistributedLock::with_lease`, `DatabaseOutbox::record_in_tx`, `ApprovalChain`, and `syathir check` workflow.
 
 ### Documentation
 

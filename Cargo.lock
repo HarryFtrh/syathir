@@ -1626,6 +1626,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "inventory_app"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "syathir",
+ "tokio",
+ "validator",
+]
+
+[[package]]
 name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -10,6 +10,7 @@ members = [
     "crates/syathir-services",
     "crates/syathir-macros",
     "crates/syathir-cli",
+    "examples/inventory_app",
 ]
 default-members = [
     "crates/syathir",
