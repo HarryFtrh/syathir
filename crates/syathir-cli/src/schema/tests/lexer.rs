@@ -2,14 +2,14 @@ use super::super::lexer::{Lexer, TokenKind};
 
 #[test]
 fn test_lexer_basic_tokens() {
-    let source = r#"
+    let source = r"
         model User {
             id id @primary @autoincrement
             email string(100) @unique @email
             is_active bool @default(true)
             balance decimal(10, 2) @default(0.0)
         }
-    "#;
+    ";
 
     let mut lexer = Lexer::new(source);
     let tokens = lexer.tokenize().expect("tokenization should succeed");

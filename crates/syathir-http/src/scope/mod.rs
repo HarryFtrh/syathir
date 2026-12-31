@@ -36,10 +36,10 @@ pub(crate) fn is_trusted_scope_peer(
         .or(app_proxies.as_deref())
         .unwrap_or(&default_proxies);
 
-    peer_ip
-        .as_ref()
-        .map(|ip| syathir_core::is_trusted_proxy(ip, trusted_proxies))
-        .unwrap_or_else(|| !syathir_core::is_production_like())
+    peer_ip.as_ref().map_or_else(
+        || !syathir_core::is_production_like(),
+        |ip| syathir_core::is_trusted_proxy(ip, trusted_proxies),
+    )
 }
 
 pub(crate) fn has_typed_scope_context(req: &axum::extract::Request, scope_name: &str) -> bool {

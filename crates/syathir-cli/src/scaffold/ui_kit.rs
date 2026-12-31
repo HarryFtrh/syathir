@@ -11,7 +11,7 @@ pub(super) fn write_react_kit(res_js: &Path) -> Result<()> {
 
     fs::write(
         hooks_dir.join("useAbility.ts"),
-        r#"import { usePage } from '@inertiajs/react';
+        r"import { usePage } from '@inertiajs/react';
 
 export interface AbilityRule {
   action: string;
@@ -66,12 +66,12 @@ export function useAbility() {
     cannot: (action: string, subject: string) => !canAccess(rules, action, subject),
   };
 }
-"#,
+",
     )?;
 
     fs::write(
         comp_dir.join("Can.tsx"),
-        r#"import React from 'react';
+        r"import React from 'react';
 import { useAbility } from '../hooks/useAbility';
 
 interface CanProps {
@@ -85,7 +85,7 @@ export function Can({ action, subject, fallback = null, children }: CanProps) {
   const { can } = useAbility();
   return <>{can(action, subject) ? children : fallback}</>;
 }
-"#,
+",
     )?;
 
     fs::write(
@@ -258,7 +258,7 @@ pub(super) fn write_svelte_kit(res_js: &Path) -> Result<()> {
 
     fs::write(
         lib_dir.join("ability.js"),
-        r#"export function canAccess(rules = [], action, subject) {
+        r"export function canAccess(rules = [], action, subject) {
   let allowed = false;
   for (const rule of rules) {
     const actionMatch = rule.action === 'manage' || rule.action === '*' || rule.action === action;
@@ -270,12 +270,12 @@ pub(super) fn write_svelte_kit(res_js: &Path) -> Result<()> {
   }
   return allowed;
 }
-"#,
+",
     )?;
 
     fs::write(
         comp_dir.join("Can.svelte"),
-        r#"<script>
+        r"<script>
   import { canAccess } from '../lib/ability.js';
   let { rules = [], action, subject, children, fallback } = $props();
   let allowed = $derived(canAccess(rules, action, subject));
@@ -286,7 +286,7 @@ pub(super) fn write_svelte_kit(res_js: &Path) -> Result<()> {
 {:else}
   {@render fallback?.()}
 {/if}
-"#,
+",
     )?;
 
     fs::write(

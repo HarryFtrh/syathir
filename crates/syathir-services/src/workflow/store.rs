@@ -10,6 +10,7 @@ use tokio::sync::RwLock;
 
 use super::{WorkflowState, WorkflowStatus};
 
+/// Trait defining `WorkflowStore` behavior for store.
 #[async_trait]
 pub trait WorkflowStore: Send + Sync {
     async fn load(&self, id: &str) -> Result<Option<WorkflowState>>;
@@ -24,6 +25,7 @@ pub trait WorkflowStore: Send + Sync {
     async fn deliver_signal(&self, id: &str, signal: &str, payload: Value) -> Result<bool>;
 }
 
+/// Storage or driver implementation `MemoryWorkflowStore` for store.
 #[derive(Clone, Default)]
 pub struct MemoryWorkflowStore {
     states: Arc<RwLock<HashMap<String, WorkflowState>>>,
@@ -42,7 +44,23 @@ impl WorkflowStore for MemoryWorkflowStore {
     }
 
     async fn save(&self, state: &WorkflowState) -> Result<()> {
+        const MAX_MEMORY_WORKFLOW_STATES: usize = 50_000;
         let mut guard = self.states.write().await;
+        if !guard.contains_key(&state.id) && guard.len() >= MAX_MEMORY_WORKFLOW_STATES {
+            let evict_id = guard
+                .iter()
+                .find(|(_, s)| {
+                    matches!(
+                        s.status,
+                        WorkflowStatus::Completed | WorkflowStatus::Failed(_)
+                    )
+                })
+                .map(|(k, _)| k.clone())
+                .or_else(|| guard.keys().next().cloned());
+            if let Some(k) = evict_id {
+                guard.remove(&k);
+            }
+        }
         let mut merged = state.clone();
         if let Some(existing) = guard.get(&state.id) {
             for (step_k, step_v) in &existing.completed_steps {
@@ -62,7 +80,7 @@ impl WorkflowStore for MemoryWorkflowStore {
             {
                 merged.status = WorkflowStatus::Completed;
                 if merged.output.is_none() {
-                    merged.output = existing.output.clone();
+                    merged.output.clone_from(&existing.output);
                 }
             }
         }
@@ -110,6 +128,7 @@ impl WorkflowStore for MemoryWorkflowStore {
 #[cfg(feature = "database-queue")]
 pub const DEFAULT_WORKFLOW_TABLE: &str = "syathir_workflows";
 
+/// Storage or driver implementation `DatabaseWorkflowStore` for store.
 #[cfg(feature = "database-queue")]
 #[derive(Clone)]
 pub struct DatabaseWorkflowStore {

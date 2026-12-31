@@ -4,6 +4,7 @@ use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use serde::{Deserialize, Serialize};
 
+/// Enumeration of `SortDirection` variants for params.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SortDirection {
@@ -12,6 +13,7 @@ pub enum SortDirection {
     Desc,
 }
 
+/// Request or input payload `PaginationParams` for params.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PaginationParams {
     #[serde(default = "default_page")]
@@ -84,7 +86,7 @@ impl PaginationParams {
     }
 
     pub fn filter_val(&self, key: &str) -> Option<&str> {
-        self.filter.get(key).map(|s| s.as_str())
+        self.filter.get(key).map(std::string::String::as_str)
     }
 }
 

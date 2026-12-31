@@ -10,6 +10,7 @@ pub const DEFAULT_MAX_ATTEMPTS: u32 = syathir_core::DEFAULT_AUTH_THROTTLE_MAX_AT
 pub const DEFAULT_WINDOW_SECS: u64 = syathir_core::DEFAULT_AUTH_THROTTLE_WINDOW_SECS;
 pub const DEFAULT_LOCKOUT_SECS: u64 = syathir_core::DEFAULT_AUTH_THROTTLE_LOCKOUT_SECS;
 
+/// Configuration options for `ThrottleConfig` in throttle.
 #[derive(Debug, Clone)]
 pub struct ThrottleConfig {
     pub max_attempts: u32,
@@ -37,6 +38,7 @@ impl Default for ThrottleConfig {
     }
 }
 
+/// Trait defining `ThrottleStore` behavior for throttle.
 #[async_trait]
 pub trait ThrottleStore: Send + Sync {
     async fn check(&self, key: &str, config: &ThrottleConfig) -> std::result::Result<(), u64>;
@@ -50,6 +52,7 @@ struct AttemptRecord {
     locked_until: Option<Instant>,
 }
 
+/// Storage or driver implementation `MemoryThrottleStore` for throttle.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryThrottleStore {
     records: Arc<RwLock<HashMap<String, AttemptRecord>>>,
@@ -163,6 +166,7 @@ use syathir_orm::SqlExt;
 #[cfg(feature = "database")]
 pub const DEFAULT_THROTTLE_TABLE: &str = "_syathir_login_throttles";
 
+/// Storage or driver implementation `DatabaseThrottleStore` for throttle.
 #[cfg(feature = "database")]
 #[derive(Clone)]
 pub struct DatabaseThrottleStore {
@@ -273,7 +277,9 @@ impl ThrottleStore for DatabaseThrottleStore {
         let max_attempts = config.max_attempts;
         let res = self
             .db
-            .transaction(move |tx| {
+            .transaction_with_options(
+                syathir_orm::TxOptions::default().lock_timeout(std::time::Duration::from_secs(2)),
+                move |tx| {
                 Box::pin(async move {
                     let lock_suffix = match backend {
                         syathir_orm::Backend::Postgres | syathir_orm::Backend::MySql => " FOR UPDATE",
@@ -372,6 +378,7 @@ impl ThrottleStore for DatabaseThrottleStore {
     }
 }
 
+/// Storage or driver implementation `RedisThrottleStore` for throttle.
 #[cfg(feature = "redis")]
 #[derive(Clone)]
 pub struct RedisThrottleStore {
@@ -398,12 +405,23 @@ impl RedisThrottleStore {
         self
     }
 
+    fn hash_tag(key: &str) -> String {
+        let tag: String = key.chars().filter(|&c| c != '{' && c != '}').collect();
+        if tag.is_empty() {
+            "_".to_string()
+        } else {
+            tag
+        }
+    }
+
     fn count_key(&self, key: &str) -> String {
-        format!("{}:cnt:{key}", self.prefix)
+        let tag = Self::hash_tag(key);
+        format!("{}:{{{tag}}}:cnt:{key}", self.prefix)
     }
 
     fn lock_key(&self, key: &str) -> String {
-        format!("{}:lock:{key}", self.prefix)
+        let tag = Self::hash_tag(key);
+        format!("{}:{{{tag}}}:lock:{key}", self.prefix)
     }
 }
 
@@ -505,6 +523,7 @@ impl ThrottleStore for RedisThrottleStore {
     }
 }
 
+/// `LoginThrottler` type for throttle.
 #[derive(Clone)]
 pub struct LoginThrottler {
     config: ThrottleConfig,
@@ -564,7 +583,7 @@ impl LoginThrottler {
     }
 
     pub async fn clear(&self, key: &str) {
-        self.store.clear(key).await
+        self.store.clear(key).await;
     }
 }
 

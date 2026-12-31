@@ -82,16 +82,35 @@ fn canonical_env_key(section: &str, key: &str) -> String {
         ("APP" | "SERVER", "ENV") => "APP_ENV".to_string(),
         ("APP" | "SERVER", "DEBUG") => "APP_DEBUG".to_string(),
         ("APP" | "SERVER", "LOG_LEVEL") => "LOG_LEVEL".to_string(),
+        ("APP" | "SERVER", "TRUSTED_PROXIES") => "TRUSTED_PROXIES".to_string(),
+        ("CACHE", "REDIS_URL") => "REDIS_URL".to_string(),
         ("DATABASE", "URL") => "DATABASE_URL".to_string(),
         ("DATABASE", "REPLICA_URL") => "DATABASE_REPLICA_URL".to_string(),
         ("DATABASE", "MAX_CONNECTIONS") => "DB_MAX_CONNECTIONS".to_string(),
         ("DATABASE", "MIN_CONNECTIONS") => "DB_MIN_CONNECTIONS".to_string(),
         ("DATABASE", "CONNECT_TIMEOUT") => "DB_CONNECT_TIMEOUT".to_string(),
+        ("DATABASE", "IDLE_TIMEOUT_SECS") => "DB_IDLE_TIMEOUT_SECS".to_string(),
+        ("DATABASE", "MAX_LIFETIME_SECS") => "DB_MAX_LIFETIME_SECS".to_string(),
         ("DATABASE", "LOGGING") => "DB_LOGGING".to_string(),
         ("DATABASE", "AUTO_ENSURE_TABLES") => "DB_AUTO_ENSURE_TABLES".to_string(),
+        ("DATABASE", "SQLITE_FOREIGN_KEYS") => "DB_SQLITE_FOREIGN_KEYS".to_string(),
+        ("DATABASE", "SQLITE_BUSY_TIMEOUT_SECS") => "DB_SQLITE_BUSY_TIMEOUT_SECS".to_string(),
+        ("DATABASE", "SQLITE_JOURNAL_MODE") => "DB_SQLITE_JOURNAL_MODE".to_string(),
+        ("DATABASE", "SQLITE_FILENAME") => "SQLITE_FILENAME".to_string(),
+        ("I18N", "DEFAULT_LOCALE") => "APP_LOCALE".to_string(),
+        ("I18N", "FALLBACK_LOCALE") => "APP_FALLBACK_LOCALE".to_string(),
+        ("LIMITER", "KEY_BY") => "LIMITER_KEY".to_string(),
+        ("SEARCH", k)
+            if k.starts_with("MEILISEARCH_")
+                || k.starts_with("ELASTICSEARCH_")
+                || k.starts_with("OPENSEARCH_") =>
+        {
+            k.to_string()
+        }
+        ("SECURITY", "BODY_LIMIT_BYTES") => "APP_BODY_LIMIT_BYTES".to_string(),
         ("SECURITY", "CSRF_COOKIE_NAME") => "CSRF_COOKIE_NAME".to_string(),
         ("SECURITY", "CSRF_HEADER_NAME") => "CSRF_HEADER_NAME".to_string(),
-        ("SECURITY", "CORS_ALLOWED_ORIGINS") => "CORS_ALLOWED_ORIGINS".to_string(),
+        ("SECURITY", k) if k.starts_with("CORS_") => k.to_string(),
         ("SECURITY", "TRUST_PROXY_HEADERS") => "TRUST_PROXY_HEADERS".to_string(),
         (sec, k) if k.starts_with(&format!("{sec}_")) => k.to_string(),
         (sec, k) => format!("{sec}_{k}"),
@@ -254,5 +273,72 @@ prefix = "my_app"
         assert!(!cfg.server.debug);
         assert_eq!(cfg.server.port, 9191);
         assert_eq!(cfg.cache.driver, "redis");
+    }
+
+    #[test]
+    fn canonical_toml_mappings_populate_app_config() {
+        let toml = r#"
+[server]
+trusted_proxies = "10.0.0.1, 10.0.0.0/8"
+
+[cache]
+redis_url = "redis://127.0.0.1:6379/2"
+
+[security]
+body_limit_bytes = 8388608
+cors_allowed_origins = "https://example.com"
+cors_allowed_methods = "GET,POST"
+cors_allowed_headers = "Authorization,Content-Type"
+cors_allow_credentials = true
+
+[limiter]
+key_by = "ip"
+
+[database]
+idle_timeout_secs = 120
+max_lifetime_secs = 900
+sqlite_foreign_keys = false
+sqlite_busy_timeout_secs = 15
+sqlite_journal_mode = "DELETE"
+sqlite_filename = "custom.sqlite"
+
+[i18n]
+default_locale = "fr"
+fallback_locale = "de"
+
+[search]
+driver = "meilisearch"
+meilisearch_host = "http://127.0.0.1:7700"
+elasticsearch_url = "http://127.0.0.1:9200"
+opensearch_url = "https://127.0.0.1:9201"
+"#;
+        let parsed = parse_layered_toml(toml);
+        let cfg = AppConfig::from_map(&parsed).unwrap();
+
+        assert_eq!(cfg.server.trusted_proxies, vec!["10.0.0.1", "10.0.0.0/8"]);
+        assert_eq!(
+            cfg.cache.redis_url.as_deref(),
+            Some("redis://127.0.0.1:6379/2")
+        );
+        assert_eq!(cfg.security.body_limit_bytes, 8_388_608);
+        assert_eq!(cfg.cors.allowed_origins, vec!["https://example.com"]);
+        assert_eq!(cfg.cors.allowed_methods, vec!["GET", "POST"]);
+        assert_eq!(
+            cfg.cors.allowed_headers,
+            vec!["Authorization", "Content-Type"]
+        );
+        assert!(cfg.cors.allow_credentials);
+        assert_eq!(cfg.limiter.key_by, "ip");
+        assert_eq!(cfg.database.idle_timeout_secs, 120);
+        assert_eq!(cfg.database.max_lifetime_secs, 900);
+        assert!(!cfg.database.sqlite_foreign_keys);
+        assert_eq!(cfg.database.sqlite_busy_timeout_secs, 15);
+        assert_eq!(cfg.database.sqlite_journal_mode, "DELETE");
+        assert_eq!(cfg.database.sqlite_filename, "custom.sqlite");
+        assert_eq!(cfg.i18n.default_locale, "fr");
+        assert_eq!(cfg.i18n.fallback_locale, "de");
+        assert_eq!(cfg.search.meilisearch_host, "http://127.0.0.1:7700");
+        assert_eq!(cfg.search.elasticsearch_url, "http://127.0.0.1:9200");
+        assert_eq!(cfg.search.opensearch_url, "https://127.0.0.1:9201");
     }
 }

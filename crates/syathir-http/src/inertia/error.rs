@@ -2,6 +2,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use thiserror::Error;
 
+/// Error variants for inertia error.
 #[derive(Debug, Error)]
 pub enum InertiaError {
     #[error("Failed to serialize Inertia props: {0}")]

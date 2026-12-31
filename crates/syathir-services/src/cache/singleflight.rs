@@ -8,6 +8,7 @@ use tokio::sync::broadcast;
 type FlightSender = broadcast::Sender<std::result::Result<String, String>>;
 type FlightMap = Arc<Mutex<HashMap<String, FlightSender>>>;
 
+/// `SingleFlight` type for singleflight.
 #[derive(Clone, Default)]
 pub struct SingleFlight {
     in_flight: FlightMap,
@@ -23,24 +24,33 @@ impl SingleFlight {
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = Result<String>> + Send + 'static,
     {
-        let waiter_rx = {
-            let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(sender) = map.get(key) {
-                Some(sender.subscribe())
-            } else {
-                let (tx, _rx) = broadcast::channel(32);
-                map.insert(key.to_string(), tx);
-                None
-            }
-        };
-
-        if let Some(mut rx) = waiter_rx {
-            return match rx.recv().await {
-                Ok(Ok(val)) => Ok(val),
-                Ok(Err(err_msg)) => Err(SyathirError::Internal(err_msg)),
-                Err(broadcast::error::RecvError::Lagged(_)) => fetcher().await,
-                Err(broadcast::error::RecvError::Closed) => fetcher().await,
+        loop {
+            let waiter_rx = {
+                let mut map = self
+                    .in_flight
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(sender) = map.get(key) {
+                    Some(sender.subscribe())
+                } else {
+                    let (tx, _rx) = broadcast::channel(32);
+                    map.insert(key.to_string(), tx);
+                    None
+                }
             };
+
+            if let Some(mut rx) = waiter_rx {
+                match rx.recv().await {
+                    Ok(Ok(val)) => return Ok(val),
+                    Ok(Err(err_msg)) => return Err(SyathirError::Internal(err_msg)),
+                    Err(broadcast::error::RecvError::Closed) => {
+                        // Leader was cancelled or panicked; re-enter singleflight to elect one new leader.
+                        continue;
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => return fetcher().await,
+                }
+            }
+            break;
         }
 
         let mut guard = FlightGuard {
@@ -51,10 +61,16 @@ impl SingleFlight {
 
         let res = fetcher().await;
         guard.completed = true;
-        let broadcast_res = res.as_ref().map(|s| s.clone()).map_err(|e| e.to_string());
+        let broadcast_res = res
+            .as_ref()
+            .map(std::clone::Clone::clone)
+            .map_err(std::string::ToString::to_string);
 
         {
-            let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+            let mut map = self
+                .in_flight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(tx) = map.remove(key) {
                 let _ = tx.send(broadcast_res);
             }
@@ -70,10 +86,13 @@ struct FlightGuard<'a> {
     completed: bool,
 }
 
-impl<'a> Drop for FlightGuard<'a> {
+impl Drop for FlightGuard<'_> {
     fn drop(&mut self) {
         if !self.completed {
-            let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+            let mut map = self
+                .in_flight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             map.remove(self.key);
         }
     }

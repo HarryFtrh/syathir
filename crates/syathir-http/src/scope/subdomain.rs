@@ -8,6 +8,7 @@ use super::marker::{ScopeMarker, TenantScope};
 use crate::response::ApiError;
 use syathir_core::scope::IsolationScopes;
 
+/// Configuration options for `SubdomainTenancyConfig` in subdomain.
 #[derive(Clone, Debug)]
 pub struct SubdomainTenancyConfig {
     pub base_domain: String,
@@ -136,17 +137,20 @@ pub async fn subdomain_scope_middleware_for<M: ScopeMarker>(
     let is_peer_trusted = super::is_trusted_scope_peer(&req, None);
 
     let host = if is_peer_trusted {
-        req.headers()
-            .get("x-forwarded-host")
-            .and_then(|h| h.to_str().ok())
-            .and_then(|raw| raw.split(',').next())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                req.headers()
-                    .get(header::HOST)
-                    .and_then(|h| h.to_str().ok())
-            })
+        let mut xfh_iter = req.headers().get_all("x-forwarded-host").iter();
+        let xfh_single = match (xfh_iter.next(), xfh_iter.next()) {
+            // Reject ambiguous duplicate X-Forwarded-Host headers; fall back to Host.
+            (Some(first), None) => first
+                .to_str()
+                .ok()
+                .and_then(|raw| raw.split(',').map(str::trim).rfind(|s| !s.is_empty())),
+            _ => None,
+        };
+        xfh_single.or_else(|| {
+            req.headers()
+                .get(header::HOST)
+                .and_then(|h| h.to_str().ok())
+        })
     } else {
         req.headers()
             .get(header::HOST)
@@ -186,6 +190,7 @@ pub async fn subdomain_scope_middleware_for<M: ScopeMarker>(
     }
 }
 
+/// `SubdomainScope` type for subdomain.
 pub struct SubdomainScope;
 
 impl SubdomainScope {

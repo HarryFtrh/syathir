@@ -1,3 +1,4 @@
+/// `RbacPolicy` type for rbac.
 #[derive(Debug, Clone, Default)]
 pub struct RbacPolicy {
     super_roles: Vec<String>,
@@ -18,6 +19,7 @@ pub(crate) fn permission_matches(pattern: &str, required: &str) -> bool {
     false
 }
 
+/// `AbacContext` type for rbac.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AbacContext {
     pub user_id: Option<i64>,
@@ -55,8 +57,7 @@ impl AbacContext {
         self.attributes.insert(
             key.into(),
             serde_json::Number::from_f64(value)
-                .map(serde_json::Value::Number)
-                .unwrap_or(serde_json::Value::Null),
+                .map_or(serde_json::Value::Null, serde_json::Value::Number),
         );
         self
     }
@@ -66,10 +67,11 @@ impl AbacContext {
     }
 
     pub fn num_attr(&self, key: &str) -> Option<f64> {
-        self.attributes.get(key).and_then(|v| v.as_f64())
+        self.attributes.get(key).and_then(serde_json::Value::as_f64)
     }
 }
 
+/// `AbacRule` type for rbac.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AbacRule {
     pub permission: String,
@@ -576,6 +578,7 @@ fn normalize_rbac_path_checked(raw: &str) -> Option<String> {
 #[cfg(feature = "database")]
 use syathir_orm::{RowExt, SqlExt};
 
+/// `EffectivePermissions` type for rbac.
 #[cfg(feature = "database")]
 #[derive(Debug, Clone, Default)]
 pub struct EffectivePermissions {

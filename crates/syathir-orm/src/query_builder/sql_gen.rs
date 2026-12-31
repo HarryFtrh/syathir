@@ -87,9 +87,9 @@ fn validate_window_func_expr(expr: &str, backend: DatabaseBackend) -> Result<Str
     }
 }
 
-impl<'a> QueryBuilder<'a> {
+impl QueryBuilder<'_> {
     pub(super) fn ph(backend: DatabaseBackend, idx: usize) -> String {
-        crate::sql_placeholder(backend, idx)
+        backend.placeholder(idx)
     }
 
     fn build_joins(&self, backend: DatabaseBackend) -> Result<String> {
@@ -104,6 +104,136 @@ impl<'a> QueryBuilder<'a> {
             out.push_str(&format!(" {} {tbl} ON {left} = {right}", j.kind));
         }
         Ok(out)
+    }
+
+    fn build_fulltext_clause(
+        cols: &[String],
+        query: &str,
+        backend: DatabaseBackend,
+        idx: &mut usize,
+        vals: &mut Vec<Value>,
+    ) -> Result<String> {
+        let mut vcols = Vec::with_capacity(cols.len());
+        for c in cols {
+            vcols.push(validate_ident_for_backend(c, backend)?);
+        }
+        if backend == DatabaseBackend::Postgres {
+            let expr = vcols
+                .iter()
+                .map(|c| format!("coalesce({c}, '')"))
+                .collect::<Vec<_>>()
+                .join(" || ' ' || ");
+            let p = Self::ph(backend, *idx);
+            vals.push(query.to_string().into_param());
+            *idx += 1;
+            let fts_lang = super::types::configured_fts_language();
+            Ok(format!(
+                "to_tsvector('{fts_lang}', {expr}) @@ websearch_to_tsquery('{fts_lang}', {p})"
+            ))
+        } else {
+            let esc = match backend {
+                DatabaseBackend::MySql => "ESCAPE '\\\\'",
+                _ => "ESCAPE '\\'",
+            };
+            let mut token_groups = Vec::new();
+            for token in query.split_whitespace().take(max_search_tokens()) {
+                let pat = format!("%{}%", escape_like_literal(token));
+                let mut col_parts = Vec::with_capacity(vcols.len());
+                for c in &vcols {
+                    let p = Self::ph(backend, *idx);
+                    vals.push(pat.clone().into_param());
+                    *idx += 1;
+                    col_parts.push(format!("{c} LIKE {p} {esc}"));
+                }
+                token_groups.push(format!("({})", col_parts.join(" OR ")));
+            }
+            Ok(format!("({})", token_groups.join(" AND ")))
+        }
+    }
+
+    fn build_json_contains_clause(
+        col: &str,
+        json: &serde_json::Value,
+        backend: DatabaseBackend,
+        idx: &mut usize,
+        vals: &mut Vec<Value>,
+    ) -> Result<String> {
+        let c = validate_ident_for_backend(col, backend)?;
+        match backend {
+            DatabaseBackend::Postgres => {
+                let p = Self::ph(backend, *idx);
+                vals.push(json.to_string().into_param());
+                *idx += 1;
+                Ok(format!("{c}::jsonb @> {p}::jsonb"))
+            }
+            DatabaseBackend::MySql => {
+                let p = Self::ph(backend, *idx);
+                vals.push(json.to_string().into_param());
+                *idx += 1;
+                Ok(format!("JSON_CONTAINS({c}, {p})"))
+            }
+            DatabaseBackend::Sqlite => {
+                if let Some(obj) = json.as_object() {
+                    if obj.is_empty() {
+                        return Ok("1 = 1".to_string());
+                    }
+                    let mut parts = Vec::with_capacity(obj.len());
+                    for (k, v) in obj {
+                        let vk = super::types::validate_json_key(k)?;
+                        let jp = format_json_path(&vk);
+                        if v.is_null() {
+                            parts.push(format!("json_type({c}, '{jp}') = 'null'"));
+                            continue;
+                        }
+                        let p = Self::ph(backend, *idx);
+                        let param = match v {
+                            serde_json::Value::String(s) => s.clone().into_param(),
+                            serde_json::Value::Number(n) => {
+                                if let Some(i) = n.as_i64() {
+                                    i.into_param()
+                                } else if let Some(f) = n.as_f64() {
+                                    f.into_param()
+                                } else {
+                                    n.to_string().into_param()
+                                }
+                            }
+                            serde_json::Value::Bool(b) => (*b).into_param(),
+                            other => other.to_string().into_param(),
+                        };
+                        vals.push(param);
+                        *idx += 1;
+                        parts.push(format!("json_extract({c}, '{jp}') = {p}"));
+                    }
+                    Ok(format!("({})", parts.join(" AND ")))
+                } else {
+                    if json.is_null() {
+                        return Ok(format!(
+                            "EXISTS (SELECT 1 FROM json_each({c}) WHERE json_each.type = 'null')"
+                        ));
+                    }
+                    let p = Self::ph(backend, *idx);
+                    let param = match json {
+                        serde_json::Value::String(s) => s.clone().into_param(),
+                        serde_json::Value::Number(n) => {
+                            if let Some(i) = n.as_i64() {
+                                i.into_param()
+                            } else if let Some(f) = n.as_f64() {
+                                f.into_param()
+                            } else {
+                                n.to_string().into_param()
+                            }
+                        }
+                        serde_json::Value::Bool(b) => (*b).into_param(),
+                        other => other.to_string().into_param(),
+                    };
+                    vals.push(param);
+                    *idx += 1;
+                    Ok(format!(
+                        "EXISTS (SELECT 1 FROM json_each({c}) WHERE json_each.value = {p})"
+                    ))
+                }
+            }
+        }
     }
 
     fn build_clauses(
@@ -145,14 +275,11 @@ impl<'a> QueryBuilder<'a> {
                             "1 = 0".to_string()
                         }
                     } else {
-                        let mut phs = Vec::with_capacity(list.len());
-                        for v in list {
-                            phs.push(Self::ph(backend, *idx));
-                            vals.push(v.clone());
-                            *idx += 1;
-                        }
+                        let phs = backend.placeholders_from(*idx, list.len());
+                        vals.extend(list.iter().cloned());
+                        *idx += list.len();
                         let kw = if *negated { "NOT IN" } else { "IN" };
-                        format!("{c} {kw} ({})", phs.join(", "))
+                        format!("{c} {kw} ({phs})")
                     };
                     (*or, frag)
                 }
@@ -180,45 +307,10 @@ impl<'a> QueryBuilder<'a> {
                     };
                     (*or, format!("{c} {op} {p} {esc}"))
                 }
-                WhereClause::FullText { cols, query } => {
-                    let mut vcols = Vec::with_capacity(cols.len());
-                    for c in cols {
-                        vcols.push(validate_ident_for_backend(c, backend)?);
-                    }
-                    if backend == DatabaseBackend::Postgres {
-                        let expr = vcols
-                            .iter()
-                            .map(|c| format!("coalesce({c}, '')"))
-                            .collect::<Vec<_>>()
-                            .join(" || ' ' || ");
-                        let p = Self::ph(backend, *idx);
-                        vals.push(query.clone().into_param());
-                        *idx += 1;
-                        let fts_lang = super::types::configured_fts_language();
-                        (
-                            false,
-                            format!("to_tsvector('{fts_lang}', {expr}) @@ websearch_to_tsquery('{fts_lang}', {p})"),
-                        )
-                    } else {
-                        let esc = match backend {
-                            DatabaseBackend::MySql => "ESCAPE '\\\\'",
-                            _ => "ESCAPE '\\'",
-                        };
-                        let mut token_groups = Vec::new();
-                        for token in query.split_whitespace().take(max_search_tokens()) {
-                            let pat = format!("%{}%", escape_like_literal(token));
-                            let mut col_parts = Vec::with_capacity(vcols.len());
-                            for c in &vcols {
-                                let p = Self::ph(backend, *idx);
-                                vals.push(pat.clone().into_param());
-                                *idx += 1;
-                                col_parts.push(format!("{c} LIKE {p} {esc}"));
-                            }
-                            token_groups.push(format!("({})", col_parts.join(" OR ")));
-                        }
-                        (false, format!("({})", token_groups.join(" AND ")))
-                    }
-                }
+                WhereClause::FullText { cols, query } => (
+                    false,
+                    Self::build_fulltext_clause(cols, query, backend, idx, vals)?,
+                ),
                 WhereClause::ColOp {
                     or,
                     left,
@@ -288,79 +380,17 @@ impl<'a> QueryBuilder<'a> {
                     };
                     (*or, frag)
                 }
-                WhereClause::JsonContains { or, col, json } => {
-                    let c = validate_ident_for_backend(col, backend)?;
-                    let frag = match backend {
-                        DatabaseBackend::Postgres => {
-                            let p = Self::ph(backend, *idx);
-                            vals.push(json.to_string().into_param());
-                            *idx += 1;
-                            format!("{c}::jsonb @> {p}::jsonb")
-                        }
-                        DatabaseBackend::MySql => {
-                            let p = Self::ph(backend, *idx);
-                            vals.push(json.to_string().into_param());
-                            *idx += 1;
-                            format!("JSON_CONTAINS({c}, {p})")
-                        }
-                        DatabaseBackend::Sqlite => {
-                            if let Some(obj) = json.as_object() {
-                                if obj.is_empty() {
-                                    "1 = 1".to_string()
-                                } else {
-                                    let mut parts = Vec::with_capacity(obj.len());
-                                    for (k, v) in obj {
-                                        let vk = super::types::validate_json_key(k)?;
-                                        let p = Self::ph(backend, *idx);
-                                        let param = match v {
-                                            serde_json::Value::String(s) => s.clone().into_param(),
-                                            serde_json::Value::Number(n) => {
-                                                if let Some(i) = n.as_i64() {
-                                                    i.into_param()
-                                                } else if let Some(f) = n.as_f64() {
-                                                    f.into_param()
-                                                } else {
-                                                    n.to_string().into_param()
-                                                }
-                                            }
-                                            serde_json::Value::Bool(b) => (*b).into_param(),
-                                            other => other.to_string().into_param(),
-                                        };
-                                        vals.push(param);
-                                        *idx += 1;
-                                        let jp = format_json_path(&vk);
-                                        parts.push(format!("json_extract({c}, '{jp}') = {p}"));
-                                    }
-                                    format!("({})", parts.join(" AND "))
-                                }
-                            } else {
-                                let p = Self::ph(backend, *idx);
-                                let param = match json {
-                                    serde_json::Value::String(s) => s.clone().into_param(),
-                                    serde_json::Value::Number(n) => n
-                                        .as_i64()
-                                        .map(IntoParam::into_param)
-                                        .unwrap_or_else(|| n.to_string().into_param()),
-                                    serde_json::Value::Bool(b) => (*b).into_param(),
-                                    other => other.to_string().into_param(),
-                                };
-                                vals.push(param);
-                                *idx += 1;
-                                format!(
-                                    "EXISTS (SELECT 1 FROM json_each({c}) WHERE json_each.value = {p})"
-                                )
-                            }
-                        }
-                    };
-                    (*or, frag)
-                }
+                WhereClause::JsonContains { or, col, json } => (
+                    *or,
+                    Self::build_json_contains_clause(col, json, backend, idx, vals)?,
+                ),
                 WhereClause::JsonHasKey { or, col, key } => {
                     let c = validate_ident_for_backend(col, backend)?;
                     let k = super::types::validate_json_key(key)?;
                     let frag = match backend {
                         DatabaseBackend::Postgres => {
                             let p = Self::ph(backend, *idx);
-                            vals.push(k.to_string().into_param());
+                            vals.push(k.clone().into_param());
                             *idx += 1;
                             format!("jsonb_exists({c}::jsonb, {p})")
                         }
@@ -397,30 +427,52 @@ impl<'a> QueryBuilder<'a> {
         }
         let mut vals = Vec::new();
         let mut idx = start_idx;
+        let qualify_base = if !self.joins.is_empty() || !self.lateral_joins.is_empty() {
+            let trimmed = self.table.trim();
+            let parts: Vec<&str> = trimmed.split_whitespace().collect();
+            let base = match parts.as_slice() {
+                [tbl] => *tbl,
+                [_, alias] => *alias,
+                [_, kw, alias] if kw.eq_ignore_ascii_case("AS") => *alias,
+                _ => trimmed,
+            };
+            Some(base)
+        } else {
+            None
+        };
         let mut combined: Vec<WhereClause> = Vec::with_capacity(self.global_scopes.len() + 1);
         for gs in &self.global_scopes {
+            let col = if let Some(base) = qualify_base {
+                if gs.column.contains('.') {
+                    gs.column.clone()
+                } else {
+                    format!("{base}.{}", gs.column)
+                }
+            } else {
+                gs.column.clone()
+            };
             match &gs.kind {
                 super::GlobalScopeKind::Eq(v) if gs.locked && v.is_null() => {
                     combined.push(WhereClause::IsNull {
                         or: false,
-                        col: gs.column.clone(),
+                        col,
                         negated: false,
-                    })
+                    });
                 }
                 super::GlobalScopeKind::Eq(v) => combined.push(WhereClause::Op {
                     or: false,
-                    col: gs.column.clone(),
+                    col,
                     op: "=",
                     val: v.clone(),
                 }),
                 super::GlobalScopeKind::IsNull => combined.push(WhereClause::IsNull {
                     or: false,
-                    col: gs.column.clone(),
+                    col,
                     negated: false,
                 }),
                 super::GlobalScopeKind::IsNotNull => combined.push(WhereClause::IsNull {
                     or: false,
-                    col: gs.column.clone(),
+                    col,
                     negated: true,
                 }),
             }
@@ -439,6 +491,250 @@ impl<'a> QueryBuilder<'a> {
         Ok((format!(" WHERE {inner}"), vals))
     }
 
+    fn build_select_columns(
+        &self,
+        backend: DatabaseBackend,
+        override_select: Option<&str>,
+    ) -> Result<String> {
+        if let Some(ov) = override_select {
+            return Ok(ov.to_string());
+        }
+        if self.columns.is_empty() && self.raw_selects.is_empty() && self.window_selects.is_empty()
+        {
+            return Ok("*".to_string());
+        }
+        let mut parts = Vec::with_capacity(
+            self.columns.len() + self.raw_selects.len() + self.window_selects.len(),
+        );
+        if self.columns.is_empty() && self.raw_selects.is_empty() && !self.window_selects.is_empty()
+        {
+            parts.push("*".to_string());
+        }
+        for c in &self.columns {
+            parts.push(validate_expr_or_alias_for_backend(c, backend)?);
+        }
+        for raw in &self.raw_selects {
+            parts.push(raw.clone());
+        }
+        for w in &self.window_selects {
+            let func_sql = validate_window_func_expr(&w.func_expr, backend)?;
+            let alias = validate_ident_for_backend(&w.alias, backend)?;
+            let mut over_parts = Vec::new();
+            if !w.partition_by.is_empty() {
+                let mut pcols = Vec::with_capacity(w.partition_by.len());
+                for p in &w.partition_by {
+                    pcols.push(validate_ident_for_backend(p, backend)?);
+                }
+                over_parts.push(format!("PARTITION BY {}", pcols.join(", ")));
+            }
+            if !w.order_by.is_empty() {
+                let mut ocols = Vec::with_capacity(w.order_by.len());
+                for (col, dir) in &w.order_by {
+                    let c = validate_ident_for_backend(col, backend)?;
+                    let d = match dir.trim().to_ascii_uppercase().as_str() {
+                        "ASC" => "ASC",
+                        "DESC" => "DESC",
+                        _ => {
+                            return Err(SyathirError::Validation(format!(
+                                "Invalid window ORDER BY direction: `{dir}`"
+                            )))
+                        }
+                    };
+                    ocols.push(format!("{c} {d}"));
+                }
+                over_parts.push(format!("ORDER BY {}", ocols.join(", ")));
+            }
+            parts.push(format!(
+                "{func_sql} OVER ({}) AS {alias}",
+                over_parts.join(" ")
+            ));
+        }
+        Ok(parts.join(", "))
+    }
+
+    fn build_ctes(
+        &self,
+        backend: DatabaseBackend,
+        idx: &mut usize,
+        vals: &mut Vec<Value>,
+    ) -> Result<String> {
+        if self.ctes.is_empty() {
+            return Ok(String::new());
+        }
+        let any_recursive = self.ctes.iter().any(|c| c.recursive);
+        let mut cte_parts = Vec::with_capacity(self.ctes.len());
+        for cte in &self.ctes {
+            let name = validate_ident_for_backend(&cte.name, backend)?;
+            let before_idx = *idx;
+            let rewritten = rewrite_raw_placeholders(&cte.sql, backend, idx);
+            let placeholder_count = idx.saturating_sub(before_idx);
+            if placeholder_count != cte.params.len() {
+                return Err(SyathirError::Validation(format!(
+                    "CTE '{}' placeholder count ({placeholder_count}) does not match param count ({})",
+                    cte.name,
+                    cte.params.len()
+                )));
+            }
+            vals.extend(cte.params.iter().cloned());
+            cte_parts.push(format!("{name} AS ({rewritten})"));
+        }
+        if any_recursive {
+            Ok(format!("WITH RECURSIVE {} ", cte_parts.join(", ")))
+        } else {
+            Ok(format!("WITH {} ", cte_parts.join(", ")))
+        }
+    }
+
+    fn append_select_tail(
+        &self,
+        sql: &mut String,
+        backend: DatabaseBackend,
+        idx: &mut usize,
+        vals: &mut Vec<Value>,
+    ) -> Result<()> {
+        if !self.group_bys.is_empty() {
+            let mut gb = Vec::with_capacity(self.group_bys.len());
+            for c in &self.group_bys {
+                gb.push(validate_ident_for_backend(c, backend)?);
+            }
+            sql.push_str(&format!(" GROUP BY {}", gb.join(", ")));
+        }
+        if !self.havings.is_empty() {
+            let mut hv_parts = Vec::with_capacity(self.havings.len());
+            for h in &self.havings {
+                if h.func == "INVALID_FUNC" {
+                    return Err(SyathirError::Validation(
+                        "Invalid HAVING aggregate function; expected COUNT/SUM/AVG/MIN/MAX".into(),
+                    ));
+                }
+                if h.op == "INVALID_OP" {
+                    return Err(SyathirError::Validation(
+                        "Invalid HAVING comparison operator".into(),
+                    ));
+                }
+                let c = if h.col.trim() == "*" {
+                    "*".to_string()
+                } else {
+                    validate_ident_for_backend(&h.col, backend)?
+                };
+                hv_parts.push(format!(
+                    "{}({c}) {} {}",
+                    h.func,
+                    h.op,
+                    Self::ph(backend, *idx)
+                ));
+                vals.push(h.val.clone());
+                *idx += 1;
+            }
+            sql.push_str(&format!(" HAVING {}", hv_parts.join(" AND ")));
+        }
+        if !self.unions.is_empty() && self.global_scopes.iter().any(|s| s.locked) {
+            return Err(SyathirError::Forbidden);
+        }
+        for u in &self.unions {
+            let kw = if u.all { "UNION ALL" } else { "UNION" };
+            let before_idx = *idx;
+            let rewritten = rewrite_raw_placeholders(&u.sql, backend, idx);
+            let placeholder_count = idx.saturating_sub(before_idx);
+            if placeholder_count != u.params.len() {
+                return Err(SyathirError::Validation(format!(
+                    "{kw} placeholder count ({placeholder_count}) does not match param count ({})",
+                    u.params.len()
+                )));
+            }
+            vals.extend(u.params.iter().cloned());
+            sql.push_str(&format!(" {kw} {rewritten}"));
+        }
+        if !self.orders.is_empty() || !self.raw_orders.is_empty() {
+            let mut ord_parts = Vec::with_capacity(self.orders.len() + self.raw_orders.len());
+            for (c, dir) in &self.orders {
+                ord_parts.push(format!("{} {dir}", validate_ident_for_backend(c, backend)?));
+            }
+            for raw in &self.raw_orders {
+                ord_parts.push(raw.clone());
+            }
+            sql.push_str(&format!(" ORDER BY {}", ord_parts.join(", ")));
+        } else if backend == DatabaseBackend::Postgres {
+            if let Some(WhereClause::FullText { cols, query }) = self
+                .wheres
+                .iter()
+                .find(|w| matches!(w, WhereClause::FullText { .. }))
+            {
+                let mut vcols = Vec::with_capacity(cols.len());
+                for c in cols {
+                    vcols.push(validate_ident_for_backend(c, backend)?);
+                }
+                let expr = vcols
+                    .iter()
+                    .map(|c| format!("coalesce({c}, '')"))
+                    .collect::<Vec<_>>()
+                    .join(" || ' ' || ");
+                let p = Self::ph(backend, vals.len() + 1);
+                vals.push(query.clone().into_param());
+                let fts_lang = super::types::configured_fts_language();
+                sql.push_str(&format!(
+                    " ORDER BY ts_rank(to_tsvector('{fts_lang}', {expr}), websearch_to_tsquery('{fts_lang}', {p})) DESC"
+                ));
+            }
+        }
+        match (self.limit_val, self.offset_val) {
+            (Some(lim), Some(off)) => {
+                let lim_c = lim.min(i64::MAX as u64);
+                let off_c = off.min(i64::MAX as u64);
+                sql.push_str(&format!(" LIMIT {lim_c} OFFSET {off_c}"));
+            }
+            (Some(lim), None) => {
+                let lim_c = lim.min(i64::MAX as u64);
+                sql.push_str(&format!(" LIMIT {lim_c}"));
+            }
+            (None, Some(off)) => {
+                let off_c = off.min(i64::MAX as u64);
+                match backend {
+                    DatabaseBackend::Postgres => {
+                        sql.push_str(&format!(" OFFSET {off_c}"));
+                    }
+                    DatabaseBackend::Sqlite => {
+                        sql.push_str(&format!(" LIMIT -1 OFFSET {off_c}"));
+                    }
+                    DatabaseBackend::MySql => {
+                        sql.push_str(&format!(" LIMIT 18446744073709551615 OFFSET {off_c}"));
+                    }
+                }
+            }
+            (None, None) => {}
+        }
+        if let Some(lock) = self.lock_mode {
+            match (backend, lock) {
+                (DatabaseBackend::Postgres | DatabaseBackend::MySql, LockMode::ForUpdate) => {
+                    sql.push_str(" FOR UPDATE");
+                }
+                (
+                    DatabaseBackend::Postgres | DatabaseBackend::MySql,
+                    LockMode::ForUpdateSkipLocked,
+                ) => {
+                    sql.push_str(" FOR UPDATE SKIP LOCKED");
+                }
+                (DatabaseBackend::Postgres | DatabaseBackend::MySql, LockMode::ForUpdateNowait) => {
+                    sql.push_str(" FOR UPDATE NOWAIT");
+                }
+                (DatabaseBackend::Postgres | DatabaseBackend::MySql, LockMode::ForShare) => {
+                    sql.push_str(" FOR SHARE");
+                }
+                (
+                    DatabaseBackend::Postgres | DatabaseBackend::MySql,
+                    LockMode::ForShareSkipLocked,
+                ) => {
+                    sql.push_str(" FOR SHARE SKIP LOCKED");
+                }
+                (DatabaseBackend::Postgres | DatabaseBackend::MySql, LockMode::ForShareNowait) => {
+                    sql.push_str(" FOR SHARE NOWAIT");
+                }
+                (DatabaseBackend::Sqlite, _) => {}
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn build_select(
         &self,
         override_select: Option<&str>,
@@ -452,95 +748,12 @@ impl<'a> QueryBuilder<'a> {
         } else {
             ""
         };
-        let cols = if let Some(ov) = override_select {
-            ov.to_string()
-        } else if self.columns.is_empty()
-            && self.raw_selects.is_empty()
-            && self.window_selects.is_empty()
-        {
-            "*".to_string()
-        } else {
-            let mut parts = Vec::with_capacity(
-                self.columns.len() + self.raw_selects.len() + self.window_selects.len(),
-            );
-            if self.columns.is_empty()
-                && self.raw_selects.is_empty()
-                && !self.window_selects.is_empty()
-            {
-                parts.push("*".to_string());
-            }
-            for c in &self.columns {
-                parts.push(validate_expr_or_alias_for_backend(c, backend)?);
-            }
-            for raw in &self.raw_selects {
-                parts.push(raw.clone());
-            }
-            for w in &self.window_selects {
-                let func_sql = validate_window_func_expr(&w.func_expr, backend)?;
-                let alias = validate_ident_for_backend(&w.alias, backend)?;
-                let mut over_parts = Vec::new();
-                if !w.partition_by.is_empty() {
-                    let mut pcols = Vec::with_capacity(w.partition_by.len());
-                    for p in &w.partition_by {
-                        pcols.push(validate_ident_for_backend(p, backend)?);
-                    }
-                    over_parts.push(format!("PARTITION BY {}", pcols.join(", ")));
-                }
-                if !w.order_by.is_empty() {
-                    let mut ocols = Vec::with_capacity(w.order_by.len());
-                    for (col, dir) in &w.order_by {
-                        let c = validate_ident_for_backend(col, backend)?;
-                        let d = match dir.trim().to_ascii_uppercase().as_str() {
-                            "ASC" => "ASC",
-                            "DESC" => "DESC",
-                            _ => {
-                                return Err(SyathirError::Validation(format!(
-                                    "Invalid window ORDER BY direction: `{dir}`"
-                                )))
-                            }
-                        };
-                        ocols.push(format!("{c} {d}"));
-                    }
-                    over_parts.push(format!("ORDER BY {}", ocols.join(", ")));
-                }
-                parts.push(format!(
-                    "{func_sql} OVER ({}) AS {alias}",
-                    over_parts.join(" ")
-                ));
-            }
-            parts.join(", ")
-        };
-
+        let cols = self.build_select_columns(backend, override_select)?;
         let mut join_sql = self.build_joins(backend)?;
         let mut vals = Vec::new();
         let mut idx = 1usize;
 
-        let cte_prefix = if self.ctes.is_empty() {
-            String::new()
-        } else {
-            let any_recursive = self.ctes.iter().any(|c| c.recursive);
-            let mut cte_parts = Vec::with_capacity(self.ctes.len());
-            for cte in &self.ctes {
-                let name = validate_ident_for_backend(&cte.name, backend)?;
-                let before_idx = idx;
-                let rewritten = rewrite_raw_placeholders(&cte.sql, backend, &mut idx);
-                let placeholder_count = idx.saturating_sub(before_idx);
-                if placeholder_count != cte.params.len() {
-                    return Err(SyathirError::Validation(format!(
-                        "CTE '{}' placeholder count ({placeholder_count}) does not match param count ({})",
-                        cte.name,
-                        cte.params.len()
-                    )));
-                }
-                vals.extend(cte.params.iter().cloned());
-                cte_parts.push(format!("{name} AS ({rewritten})"));
-            }
-            if any_recursive {
-                format!("WITH RECURSIVE {} ", cte_parts.join(", "))
-            } else {
-                format!("WITH {} ", cte_parts.join(", "))
-            }
-        };
+        let cte_prefix = self.build_ctes(backend, &mut idx, &mut vals)?;
 
         for lj in &self.lateral_joins {
             let alias = validate_ident_for_backend(&lj.alias, backend)?;
@@ -566,140 +779,7 @@ impl<'a> QueryBuilder<'a> {
             format!("{cte_prefix}SELECT {distinct}{cols} FROM {table}{join_sql}{where_sql}");
 
         if override_select.is_none() {
-            if !self.group_bys.is_empty() {
-                let mut gb = Vec::with_capacity(self.group_bys.len());
-                for c in &self.group_bys {
-                    gb.push(validate_ident_for_backend(c, backend)?);
-                }
-                sql.push_str(&format!(" GROUP BY {}", gb.join(", ")));
-            }
-            if !self.havings.is_empty() {
-                let mut hv_parts = Vec::with_capacity(self.havings.len());
-                for h in &self.havings {
-                    if h.func == "INVALID_FUNC" {
-                        return Err(SyathirError::Validation(
-                            "Invalid HAVING aggregate function; expected COUNT/SUM/AVG/MIN/MAX"
-                                .into(),
-                        ));
-                    }
-                    if h.op == "INVALID_OP" {
-                        return Err(SyathirError::Validation(
-                            "Invalid HAVING comparison operator".into(),
-                        ));
-                    }
-                    let c = if h.col.trim() == "*" {
-                        "*".to_string()
-                    } else {
-                        validate_ident_for_backend(&h.col, backend)?
-                    };
-                    hv_parts.push(format!(
-                        "{}({c}) {} {}",
-                        h.func,
-                        h.op,
-                        Self::ph(backend, idx)
-                    ));
-                    vals.push(h.val.clone());
-                    idx += 1;
-                }
-                sql.push_str(&format!(" HAVING {}", hv_parts.join(" AND ")));
-            }
-            for u in &self.unions {
-                let kw = if u.all { "UNION ALL" } else { "UNION" };
-                let before_idx = idx;
-                let rewritten = rewrite_raw_placeholders(&u.sql, backend, &mut idx);
-                let placeholder_count = idx.saturating_sub(before_idx);
-                if placeholder_count != u.params.len() {
-                    return Err(SyathirError::Validation(format!(
-                        "{kw} placeholder count ({placeholder_count}) does not match param count ({})",
-                        u.params.len()
-                    )));
-                }
-                vals.extend(u.params.iter().cloned());
-                sql.push_str(&format!(" {kw} {rewritten}"));
-            }
-            if !self.orders.is_empty() || !self.raw_orders.is_empty() {
-                let mut ord_parts = Vec::with_capacity(self.orders.len() + self.raw_orders.len());
-                for (c, dir) in &self.orders {
-                    ord_parts.push(format!("{} {dir}", validate_ident_for_backend(c, backend)?));
-                }
-                for raw in &self.raw_orders {
-                    ord_parts.push(raw.clone());
-                }
-                sql.push_str(&format!(" ORDER BY {}", ord_parts.join(", ")));
-            } else if backend == DatabaseBackend::Postgres {
-                if let Some(WhereClause::FullText { cols, query }) = self
-                    .wheres
-                    .iter()
-                    .find(|w| matches!(w, WhereClause::FullText { .. }))
-                {
-                    let mut vcols = Vec::with_capacity(cols.len());
-                    for c in cols {
-                        vcols.push(validate_ident_for_backend(c, backend)?);
-                    }
-                    let expr = vcols
-                        .iter()
-                        .map(|c| format!("coalesce({c}, '')"))
-                        .collect::<Vec<_>>()
-                        .join(" || ' ' || ");
-                    let p = Self::ph(backend, vals.len() + 1);
-                    vals.push(query.clone().into_param());
-                    let fts_lang = super::types::configured_fts_language();
-                    sql.push_str(&format!(
-                        " ORDER BY ts_rank(to_tsvector('{fts_lang}', {expr}), websearch_to_tsquery('{fts_lang}', {p})) DESC"
-                    ));
-                }
-            }
-            match (self.limit_val, self.offset_val) {
-                (Some(lim), Some(off)) => {
-                    let lim_c = lim.min(i64::MAX as u64);
-                    let off_c = off.min(i64::MAX as u64);
-                    sql.push_str(&format!(" LIMIT {lim_c} OFFSET {off_c}"));
-                }
-                (Some(lim), None) => {
-                    let lim_c = lim.min(i64::MAX as u64);
-                    sql.push_str(&format!(" LIMIT {lim_c}"));
-                }
-                (None, Some(off)) => {
-                    let off_c = off.min(i64::MAX as u64);
-                    match backend {
-                        DatabaseBackend::Postgres => {
-                            sql.push_str(&format!(" OFFSET {off_c}"));
-                        }
-                        DatabaseBackend::Sqlite => {
-                            sql.push_str(&format!(" LIMIT -1 OFFSET {off_c}"));
-                        }
-                        DatabaseBackend::MySql => {
-                            sql.push_str(&format!(" LIMIT 18446744073709551615 OFFSET {off_c}"));
-                        }
-                    }
-                }
-                (None, None) => {}
-            }
-            if let Some(lock) = self.lock_mode {
-                match (backend, lock) {
-                    (DatabaseBackend::Postgres, LockMode::ForUpdate)
-                    | (DatabaseBackend::MySql, LockMode::ForUpdate) => sql.push_str(" FOR UPDATE"),
-                    (DatabaseBackend::Postgres, LockMode::ForUpdateSkipLocked)
-                    | (DatabaseBackend::MySql, LockMode::ForUpdateSkipLocked) => {
-                        sql.push_str(" FOR UPDATE SKIP LOCKED")
-                    }
-                    (DatabaseBackend::Postgres, LockMode::ForUpdateNowait)
-                    | (DatabaseBackend::MySql, LockMode::ForUpdateNowait) => {
-                        sql.push_str(" FOR UPDATE NOWAIT")
-                    }
-                    (DatabaseBackend::Postgres, LockMode::ForShare)
-                    | (DatabaseBackend::MySql, LockMode::ForShare) => sql.push_str(" FOR SHARE"),
-                    (DatabaseBackend::Postgres, LockMode::ForShareSkipLocked)
-                    | (DatabaseBackend::MySql, LockMode::ForShareSkipLocked) => {
-                        sql.push_str(" FOR SHARE SKIP LOCKED")
-                    }
-                    (DatabaseBackend::Postgres, LockMode::ForShareNowait)
-                    | (DatabaseBackend::MySql, LockMode::ForShareNowait) => {
-                        sql.push_str(" FOR SHARE NOWAIT")
-                    }
-                    (DatabaseBackend::Sqlite, _) => {}
-                }
-            }
+            self.append_select_tail(&mut sql, backend, &mut idx, &mut vals)?;
         }
         Ok((sql, vals))
     }
@@ -767,5 +847,58 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(has_key, 2);
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn sqlite_where_json_contains_handles_null_and_float_elements() {
+        let db = crate::Db::memory().await.unwrap();
+        crate::SqlExt::exec(
+            &db,
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, meta TEXT NOT NULL, tags TEXT NOT NULL)",
+            (),
+        )
+        .await
+        .unwrap();
+        crate::SqlExt::exec(
+            &db,
+            r#"INSERT INTO items (id, meta, tags) VALUES
+                (1, '{"deleted_at":null,"active":true}', '[1, null, "a"]'),
+                (2, '{"deleted_at":"2026-01-01","active":false}', '[1.5, 2.5]'),
+                (3, '{"active":true}', '[1, 2]')"#,
+            (),
+        )
+        .await
+        .unwrap();
+
+        // JSON null in object matches only row 1 (not row 3 where key is absent, nor row 2)
+        let null_obj_rows = db
+            .table("items")
+            .where_json_contains("meta", serde_json::json!({"deleted_at": null}))
+            .rows()
+            .await
+            .unwrap();
+        assert_eq!(null_obj_rows.len(), 1);
+        assert_eq!(null_obj_rows[0].try_get::<i64>("", "id").unwrap(), 1);
+
+        // JSON null in array matches only row 1
+        let null_arr_rows = db
+            .table("items")
+            .where_json_contains("tags", serde_json::Value::Null)
+            .rows()
+            .await
+            .unwrap();
+        assert_eq!(null_arr_rows.len(), 1);
+        assert_eq!(null_arr_rows[0].try_get::<i64>("", "id").unwrap(), 1);
+
+        // Float in array matches only row 2
+        let float_arr_rows = db
+            .table("items")
+            .where_json_contains("tags", serde_json::json!(1.5))
+            .rows()
+            .await
+            .unwrap();
+        assert_eq!(float_arr_rows.len(), 1);
+        assert_eq!(float_arr_rows[0].try_get::<i64>("", "id").unwrap(), 2);
     }
 }

@@ -5,7 +5,7 @@ pub mod traits;
 pub use db::ReplicatedDb;
 pub use router::{classify_statement, QueryIntent};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
     use crate::db::Db;

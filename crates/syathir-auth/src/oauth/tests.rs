@@ -91,7 +91,7 @@ fn test_oauth_debug_redacts_secret_and_state_verification() {
     assert!(!debug_str.contains("top-secret-client-secret"));
 
     let state = OAuth::generate_state();
-    assert_eq!(state.len(), 64);
+    assert_eq!(state.len(), crate::token::SECURE_TOKEN_BYTES * 2);
     assert!(OAuth::verify_state(&state, &state).is_ok());
     assert!(OAuth::verify_state(&state, "wrong").is_err());
     assert!(OAuth::verify_state("", "").is_err());

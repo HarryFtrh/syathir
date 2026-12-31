@@ -9,7 +9,7 @@ use super::super::validate::validate_schema;
 
 #[test]
 fn test_rust_code_generation() {
-    let source = r#"
+    let source = r"
         model Product {
             id id @primary @autoincrement
             name string(100)
@@ -17,7 +17,7 @@ fn test_rust_code_generation() {
             price_cents int @min(0)
             created_at datetime @default(now)
         }
-    "#;
+    ";
 
     let ast = parse_str(source).unwrap();
     let ir = validate_schema(&ast).unwrap();
@@ -86,17 +86,17 @@ fn test_rust_code_generation() {
     let mod_code = generate_module_rs(model, &mgr);
     assert!(mod_code.contains("pub struct ProductModule;"));
     assert!(mod_code.contains("impl Module for ProductModule {"));
-    assert!(mod_code.contains(r#"fn name(&self) -> &'static str"#));
+    assert!(mod_code.contains(r"fn name(&self) -> &'static str"));
 }
 
 #[test]
 fn test_rust_generation_determinism() {
-    let source = r#"
+    let source = r"
         model Account {
             id id @primary @autoincrement
             username string(30) @unique
         }
-    "#;
+    ";
     let ast = parse_str(source).unwrap();
     let ir = validate_schema(&ast).unwrap();
     let model = &ir.models[0];
@@ -149,7 +149,7 @@ fn test_rust_pk_types_and_deduplicated_regex_requests() {
 
 #[test]
 fn test_rust_optional_fk_and_manual_non_uuid_pk_and_flutter_enum_import() {
-    let source = r#"
+    let source = r"
         enum Tier {
             Free
             Pro
@@ -163,7 +163,7 @@ fn test_rust_optional_fk_and_manual_non_uuid_pk_and_flutter_enum_import() {
             country_code string(2)? @references(Country.code)
             tier Tier @default(Free)
         }
-    "#;
+    ";
     let ast = parse_str(source).unwrap();
     let ir = validate_schema(&ast).unwrap();
     let country = &ir.models[0];

@@ -81,7 +81,7 @@ pub(crate) fn add_repository(name: &str, root: &Path) -> Result<()> {
     fs::write(
         &path,
         format!(
-            r#"//! `{type_name}` typed repository backed by `Record` & `DbExec`.
+            r"//! `{type_name}` typed repository backed by `Record` & `DbExec`.
 
 use syathir::orm::DbExec;
 use syathir::prelude::*;
@@ -94,7 +94,7 @@ impl {type_name} {{
         Ok(Vec::new())
     }}
 }}
-"#
+"
         ),
     )?;
     ensure_submod_export(layer_mod.as_deref(), &file_stem)?;
@@ -397,7 +397,7 @@ pub(crate) fn add_contract(name: &str, root: &Path) -> Result<()> {
     fs::write(
         &path,
         format!(
-            r#"//! {type_name} contract for decoupled bounded contexts
+            r"//! {type_name} contract for decoupled bounded contexts
 
 use async_trait::async_trait;
 use serde::{{Deserialize, Serialize}};
@@ -414,7 +414,7 @@ pub struct {type_name}Dto {{
 pub trait {type_name}: ServiceContract {{
     async fn execute(&self, dto: {type_name}Dto) -> Result<serde_json::Value>;
 }}
-"#
+"
         ),
     )?;
     println!("Added contract {}", path.display());
@@ -481,12 +481,12 @@ pub(crate) fn add_middleware(name: &str, root: &Path) -> Result<()> {
     fs::write(
         &path,
         format!(
-            r#"use syathir::http::{{Next, Request, Response}};
+            r"use syathir::http::{{Next, Request, Response}};
 
 pub async fn {file_stem}(req: Request, next: Next) -> Response {{
     next.run(req).await
 }}
-"#
+"
         ),
     )?;
     println!("Added middleware {}", path.display());
@@ -509,7 +509,7 @@ pub(crate) fn add_request(name: &str, root: &Path) -> Result<()> {
     fs::write(
         &path,
         format!(
-            r#"use async_trait::async_trait;
+            r"use async_trait::async_trait;
 use serde::Deserialize;
 use syathir::prelude::*;
 
@@ -525,7 +525,7 @@ impl FormRequest for {type_name} {{
         true
     }}
 }}
-"#
+"
         ),
     )?;
     ensure_submod_export(layer_mod.as_deref(), &file_stem)?;
@@ -706,7 +706,7 @@ pub(crate) fn add_seeder(name: &str, root: &Path) -> Result<()> {
     fs::write(
         &path,
         format!(
-            r#"-- seeder: {slug}
+            r"-- seeder: {slug}
 -- dialect: postgres
 -- Executed transactionally by `syathir db seed` (tracked in `syathir_seeders`).
 -- IMPORTANT: Never place plaintext passwords or user credentials here;
@@ -716,7 +716,7 @@ pub(crate) fn add_seeder(name: &str, root: &Path) -> Result<()> {
 -- INSERT INTO roles (code, name, is_system) VALUES
 --     ('super_admin', 'Super Admin', TRUE)
 -- ON CONFLICT (code) DO NOTHING;
-"#
+"
         ),
     )?;
     println!("Added SQL seeder {}", path.display());

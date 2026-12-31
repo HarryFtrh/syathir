@@ -1,5 +1,6 @@
 use super::*;
 
+/// `SchemaStatement` type for statement.
 pub struct SchemaStatement {
     op: SchemaOp,
 }
@@ -321,6 +322,7 @@ impl SchemaStatement {
     }
 }
 
+/// `Schema` type for statement.
 pub struct Schema;
 
 impl Schema {

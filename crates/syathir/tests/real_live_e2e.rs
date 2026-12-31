@@ -464,11 +464,7 @@ async fn live_e2e_real_tcp_http_server_auth_rbac_idempotency_webhook_sse_range()
         .await;
 }
 
-#[cfg(all(
-    feature = "orm",
-    feature = "postgres",
-    feature = "services"
-))]
+#[cfg(all(feature = "orm", feature = "postgres", feature = "services"))]
 #[tokio::test]
 async fn live_e2e_postgres_db_backed_services() {
     let Ok(pg_url) = std::env::var("TEST_POSTGRES_URL") else {

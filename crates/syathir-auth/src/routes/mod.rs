@@ -56,6 +56,7 @@ pub fn router() -> Router {
     r
 }
 
+/// `OAuthMetadata` type for routes.
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 pub struct OAuthMetadata {
     pub issuer: String,
@@ -99,7 +100,7 @@ pub async fn oauth_metadata(
         let host = headers
             .get("host")
             .and_then(|h| h.to_str().ok())
-            .map(|h| h.trim())
+            .map(str::trim)
             .filter(|h| {
                 !h.is_empty()
                     && h.len() <= 253
@@ -119,15 +120,17 @@ pub async fn oauth_metadata(
     let raw_prefix = auth
         .as_ref()
         .map(|Extension(a)| a.config().mount_prefix.as_str())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| {
-            std::env::var("AUTH_MOUNT_PREFIX")
-                .or_else(|_| std::env::var("AUTH_PREFIX"))
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| syathir_core::config::DEFAULT_AUTH_MOUNT_PREFIX.to_string())
-        });
+        .map_or_else(
+            || {
+                std::env::var("AUTH_MOUNT_PREFIX")
+                    .or_else(|_| std::env::var("AUTH_PREFIX"))
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| syathir_core::config::DEFAULT_AUTH_MOUNT_PREFIX.to_string())
+            },
+            std::string::ToString::to_string,
+        );
     let prefix = raw_prefix.trim().trim_end_matches('/');
     let mount = if prefix.is_empty() || prefix == "/" {
         String::new()
@@ -153,6 +156,7 @@ pub async fn oauth_metadata(
     })
 }
 
+/// Request or input payload `IntrospectRequest` for routes.
 #[derive(Deserialize)]
 pub struct IntrospectRequest {
     pub token: String,
@@ -169,6 +173,7 @@ impl std::fmt::Debug for IntrospectRequest {
     }
 }
 
+/// Request or input payload `LoginRequest` for routes.
 #[derive(Deserialize)]
 pub struct LoginRequest {
     pub email: String,
@@ -190,11 +195,13 @@ impl std::fmt::Debug for LoginRequest {
     }
 }
 
+/// Request or input payload `ForgotPasswordRequest` for routes.
 #[derive(Debug, Deserialize)]
 pub struct ForgotPasswordRequest {
     pub email: String,
 }
 
+/// Request or input payload `ResetPasswordRequest` for routes.
 #[derive(Deserialize)]
 pub struct ResetPasswordRequest {
     pub token: String,
@@ -246,8 +253,9 @@ fn resolve_client_ip(
     let x_real = headers.get("x-real-ip").and_then(|v| v.to_str().ok());
     let peer_ip = connect_info.map(|Extension(ci)| ci.0.ip());
     let trusted_proxies = app_state
-        .map(|Extension(state)| state.app_config.server.trusted_proxies.clone())
-        .unwrap_or_else(syathir_core::default_trusted_proxies);
+        .map_or_else(syathir_core::default_trusted_proxies, |Extension(state)| {
+            state.app_config.server.trusted_proxies.clone()
+        });
     let ip = syathir_core::extract_client_ip_from_headers(
         peer_ip,
         forwarded.as_deref(),
@@ -341,6 +349,21 @@ pub(crate) fn internal_err(ctx: &str, err: impl std::fmt::Display) -> Response {
         err.to_string()
     };
     json_err(StatusCode::INTERNAL_SERVER_ERROR, msg)
+}
+
+pub(crate) async fn verify_totp_or_recovery(
+    store: &dyn crate::totp::TotpStore,
+    user_id: i64,
+    code: &str,
+    allow_recovery: bool,
+) -> syathir_core::Result<bool> {
+    if store.verify_and_record_totp(user_id, code).await? {
+        return Ok(true);
+    }
+    if allow_recovery {
+        return store.consume_recovery_code(user_id, code).await;
+    }
+    Ok(false)
 }
 
 mod handlers;

@@ -26,9 +26,11 @@ inertia = ["view"]
 ssr = ["inertia", "client"]
 otlp = ["telemetry", "client"]
 telemetry = ["dep:tracing-subscriber", "dep:chrono"]
-pdf = []
+pdf = ["dep:flate2"]
 import = ["dep:flate2"]
 barcode = ["dep:flate2"]
+graphql = ["dep:async-graphql", "dep:async-graphql-axum"]
+grpc = ["dep:tonic"]
 
 [dependencies]
 syathir-core = { workspace = true }
@@ -40,6 +42,8 @@ chrono = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, features = ["env-filter", "json"], optional = true }
 validator = { workspace = true, optional = true }
 
+async-graphql = { workspace = true, optional = true }
+async-graphql-axum = { workspace = true, optional = true }
 async-trait = { workspace = true }
 axum = { workspace = true }
 base64 = { workspace = true }
@@ -47,6 +51,8 @@ flate2 = { workspace = true, optional = true }
 futures-util = { workspace = true }
 hex = { workspace = true }
 hmac = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha1 = { workspace = true }
@@ -54,6 +60,7 @@ sha2 = { workspace = true }
 subtle = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+tonic = { workspace = true, optional = true }
 tower = { workspace = true }
 tower-http = { workspace = true }
 tracing = { workspace = true }

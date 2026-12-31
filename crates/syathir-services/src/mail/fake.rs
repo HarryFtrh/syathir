@@ -1,6 +1,7 @@
 use crate::mail::{Mailer, MemoryMailer, Message};
 use std::sync::Arc;
 
+/// `MailFake` type for fake.
 #[derive(Clone, Default)]
 pub struct MailFake {
     inner: Arc<MemoryMailer>,
@@ -60,8 +61,7 @@ impl MailFake {
         let actual = self.count().await;
         assert_eq!(
             actual, times,
-            "Expected {} emails to have been sent, but found {}.",
-            times, actual
+            "Expected {times} emails to have been sent, but found {actual}."
         );
     }
 
@@ -69,8 +69,7 @@ impl MailFake {
         let actual = self.count().await;
         assert_eq!(
             actual, 0,
-            "Expected no emails to have been sent, but found {}.",
-            actual
+            "Expected no emails to have been sent, but found {actual}."
         );
     }
 }

@@ -49,8 +49,7 @@ async fn live_clickhouse_ddl_migrate_insert_and_query() {
 
     let now_ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs());
     let inserted = ch
         .insert_rows(
             "ci_events_test",
@@ -150,7 +149,8 @@ async fn live_elasticsearch_index_search_and_dsl() {
         .await
         .expect("es search_raw");
     assert_eq!(
-        raw.pointer("/hits/total/value").and_then(|v| v.as_u64()),
+        raw.pointer("/hits/total/value")
+            .and_then(serde_json::Value::as_u64),
         Some(1)
     );
 

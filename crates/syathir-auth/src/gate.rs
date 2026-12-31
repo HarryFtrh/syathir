@@ -6,6 +6,7 @@ use syathir_core::{Result, SyathirError};
 
 use crate::user::User;
 
+/// Trait defining `Guard` behavior for gate.
 #[async_trait]
 pub trait Guard: Send + Sync {
     async fn user(&self) -> Result<Option<User>>;
@@ -14,6 +15,7 @@ pub trait Guard: Send + Sync {
     }
 }
 
+/// Middleware or guard type `GuestGuard` for gate.
 pub struct GuestGuard;
 
 #[async_trait]
@@ -27,10 +29,20 @@ pub type Ability = Arc<dyn Fn(Option<&User>) -> bool + Send + Sync>;
 
 pub type BeforeHook = Arc<dyn Fn(Option<&User>, &str) -> Option<bool> + Send + Sync>;
 
-#[derive(Clone, Default)]
+/// `Gate` type for gate.
+#[derive(Clone)]
 pub struct Gate {
     abilities: Arc<RwLock<HashMap<String, Ability>>>,
-    before_hooks: Arc<RwLock<Vec<BeforeHook>>>,
+    before_hooks: Arc<RwLock<Arc<[BeforeHook]>>>,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self {
+            abilities: Arc::new(RwLock::new(HashMap::new())),
+            before_hooks: Arc::new(RwLock::new(Arc::from([]))),
+        }
+    }
 }
 
 impl Gate {
@@ -39,10 +51,10 @@ impl Gate {
     }
 
     pub fn before(&self, hook: BeforeHook) {
-        self.before_hooks
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(hook);
+        let mut guard = self.before_hooks.write().unwrap_or_else(|e| e.into_inner());
+        let mut next: Vec<BeforeHook> = guard.iter().cloned().collect();
+        next.push(hook);
+        *guard = Arc::from(next);
     }
 
     pub fn define(&self, ability: impl Into<String>, check: Ability) {
@@ -53,12 +65,8 @@ impl Gate {
     }
 
     pub fn allows(&self, ability: &str, user: Option<&User>) -> bool {
-        let hooks = self
-            .before_hooks
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        for hook in hooks {
+        let hooks = Arc::clone(&self.before_hooks.read().unwrap_or_else(|e| e.into_inner()));
+        for hook in hooks.iter() {
             if let Some(granted) = hook(user, ability) {
                 return granted;
             }
@@ -70,7 +78,7 @@ impl Gate {
             .unwrap_or_else(|e| e.into_inner())
             .get(ability)
             .cloned();
-        handler.map(|f| f(user)).unwrap_or(false)
+        handler.is_some_and(|f| f(user))
     }
 
     pub fn denies(&self, ability: &str, user: Option<&User>) -> bool {
@@ -88,6 +96,7 @@ impl Gate {
     }
 }
 
+/// Trait defining `Policy` behavior for gate.
 #[async_trait]
 pub trait Policy<T: Send + Sync>: Send + Sync {
     async fn view_any(&self, user: Option<&User>) -> bool {

@@ -22,7 +22,8 @@ dotenvy = { workspace = true }
 serde = { workspace = true }
 subtle = { workspace = true }
 thiserror = { workspace = true }
-tokio = { version = "1", default-features = false, features = ["rt", "net", "sync"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "time"] }
+tokio-util = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }
 

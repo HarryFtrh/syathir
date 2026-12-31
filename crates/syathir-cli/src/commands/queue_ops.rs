@@ -237,11 +237,8 @@ pub(crate) async fn queue_monitor_cmd(
     use syathir_services::queue::Queue;
     let root = path.canonicalize().unwrap_or_else(|_| path.clone());
     let _ = dotenvy::from_path(root.join(".env"));
-    let template_q = open_cli_database_queue(
-        &root,
-        queues.first().map(String::as_str).unwrap_or("default"),
-    )
-    .await?;
+    let template_q =
+        open_cli_database_queue(&root, queues.first().map_or("default", String::as_str)).await?;
 
     println!("\x1b[1;37mSyathir Queue Backlog Monitor\x1b[0m (threshold: pending <= {max_pending}, failed <= {max_failed})");
     let mut has_alert = false;
@@ -279,8 +276,7 @@ pub(crate) async fn queue_prune_cmd(path: PathBuf, queue: String, days: u64) -> 
 
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_millis() as u64);
     let cutoff_ms = now_ms.saturating_sub(days.saturating_mul(86_400_000));
 
     let pruned = db_queue
@@ -390,8 +386,7 @@ pub(crate) async fn schedule_cmd(action: ScheduleCmd, path: &Path) -> Result<()>
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0);
+                .map_or(0, |d| d.as_millis() as u64);
             let cutoff_ms = now_ms.saturating_sub(days.saturating_mul(86_400_000));
             let pruned_runs = store
                 .prune_runs(cutoff_ms)
@@ -485,14 +480,14 @@ pub(crate) async fn search_flush_cmd(path: PathBuf, index: String) -> Result<()>
         "opensearch" => {
             let cfg = syathir_core::config::SearchConfig {
                 driver: "opensearch".to_string(),
-                ..syathir_core::config::SearchConfig::default()
+                ..syathir_core::config::SearchConfig::from_env()
             };
             syathir_services::search::Search::from_config(&cfg)
         }
         "elasticsearch" => {
             let cfg = syathir_core::config::SearchConfig {
                 driver: "elasticsearch".to_string(),
-                ..syathir_core::config::SearchConfig::default()
+                ..syathir_core::config::SearchConfig::from_env()
             };
             syathir_services::search::Search::from_config(&cfg)
         }
@@ -607,7 +602,7 @@ pub(crate) fn clickhouse_ddl_cmd(
 pub(crate) fn about() {
     let version = env!("CARGO_PKG_VERSION");
     println!(
-        r#"
+        r"
   Syathir  v{version}
   Precision in motion.
 
@@ -632,6 +627,6 @@ pub(crate) fn about() {
     syathir queue work|failed      queue worker & DLQ operations
     syathir schedule list|run      task scheduler
     syathir repl                   interactive database & app inspection console
-"#
+"
     );
 }

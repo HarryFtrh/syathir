@@ -18,6 +18,7 @@ use crate::search::engine::{
 #[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
 use crate::search::query::{RawSearchResult, SearchQuery};
 
+/// Enumeration of `ElasticsearchAuth` variants for elasticsearch.
 #[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
 #[derive(Clone, Default)]
 pub enum ElasticsearchAuth {
@@ -47,6 +48,7 @@ impl std::fmt::Debug for ElasticsearchAuth {
     }
 }
 
+/// Storage or driver implementation `ElasticsearchEngine` for elasticsearch.
 #[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
 #[derive(Clone)]
 pub struct ElasticsearchEngine {
@@ -143,10 +145,9 @@ impl ElasticsearchEngine {
             host: host_str,
             auth,
             scope_fields: vec!["tenant".to_string(), "tenant_id".to_string()],
-            refresh: if refresh.trim().is_empty() {
-                "wait_for".to_string()
-            } else {
-                refresh
+            refresh: match refresh.trim() {
+                "true" | "false" | "wait_for" => refresh.trim().to_string(),
+                _ => "wait_for".to_string(),
             },
         }
     }
@@ -169,8 +170,8 @@ impl ElasticsearchEngine {
 
     pub fn with_refresh(mut self, refresh: impl Into<String>) -> Self {
         let val = refresh.into();
-        if !val.trim().is_empty() {
-            self.refresh = val;
+        if matches!(val.trim(), "true" | "false" | "wait_for") {
+            self.refresh = val.trim().to_string();
         }
         self
     }
@@ -240,12 +241,19 @@ impl ElasticsearchEngine {
         Self::new(&config.elasticsearch_url, auth)
     }
 
+    #[cfg(feature = "opensearch")]
     pub(crate) fn host(&self) -> &str {
         &self.host
     }
 
+    #[cfg(feature = "opensearch")]
     pub(crate) fn scope_fields(&self) -> &[String] {
         &self.scope_fields
+    }
+
+    #[cfg(feature = "opensearch")]
+    pub(crate) fn refresh(&self) -> &str {
+        &self.refresh
     }
 
     pub(crate) fn client(&self) -> Result<&reqwest::Client> {
@@ -480,8 +488,12 @@ impl SearchEngine for ElasticsearchEngine {
 
         let total = payload
             .pointer("/hits/total/value")
-            .and_then(|v| v.as_u64())
-            .or_else(|| payload.pointer("/hits/total").and_then(|v| v.as_u64()))
+            .and_then(serde_json::Value::as_u64)
+            .or_else(|| {
+                payload
+                    .pointer("/hits/total")
+                    .and_then(serde_json::Value::as_u64)
+            })
             .unwrap_or(0);
 
         let mut docs = Vec::new();
@@ -593,7 +605,7 @@ impl SearchEngine for ElasticsearchEngine {
                 body
             )));
         }
-        if body.get("errors").and_then(|v| v.as_bool()) == Some(true) {
+        if body.get("errors").and_then(serde_json::Value::as_bool) == Some(true) {
             return Err(SyathirError::Internal(format!(
                 "Elasticsearch _bulk reported item errors: {body}"
             )));
@@ -652,11 +664,14 @@ impl SearchEngine for ElasticsearchEngine {
         }
 
         // Also delete tenant-scoped documents stored under composite IDs whose logical ID
-        // is recorded in `_syathir_doc_id`.
-        let dbq_path = format!(
-            "/{idx}/_delete_by_query?refresh={}&conflicts=proceed",
-            self.refresh
-        );
+        // is recorded in `_syathir_doc_id`. `_delete_by_query` only accepts boolean refresh
+        // (`true` or `false`), not `wait_for`.
+        let query_refresh = if self.refresh == "wait_for" {
+            "true"
+        } else {
+            self.refresh.as_str()
+        };
+        let dbq_path = format!("/{idx}/_delete_by_query?refresh={query_refresh}&conflicts=proceed");
         let dbq_payload = json!({
             "query": {
                 "bool": {
@@ -865,7 +880,10 @@ mod tests {
         let engine = ElasticsearchEngine::with_api_key("http://127.0.0.1:1", "k");
 
         let bad_doc = SearchDocument::new("1", Map::new()).with_scope("bad.scope", "t1");
-        let err = engine.index_documents("products", &[bad_doc]).await.unwrap_err();
+        let err = engine
+            .index_documents("products", &[bad_doc])
+            .await
+            .unwrap_err();
         assert!(matches!(err, SyathirError::Validation(_)));
 
         let bad_scope_engine = ElasticsearchEngine::with_api_key("http://127.0.0.1:1", "k")

@@ -36,7 +36,7 @@ pub enum QueryConn<'a> {
     Replicated(&'a crate::replicated::ReplicatedDb),
 }
 
-impl<'a> QueryConn<'a> {
+impl QueryConn<'_> {
     pub(crate) fn backend(&self) -> DatabaseBackend {
         match self {
             Self::Db(c) => c.get_database_backend(),
@@ -320,7 +320,7 @@ impl<'a> QueryBuilder<'a> {
                 }
                 match &s.kind {
                     GlobalScopeKind::Eq(v) => {
-                        let col = s.column.rsplit('.').next().unwrap_or(&s.column);
+                        let col = s.column.rsplit('.').next().unwrap_or(&s.column).trim();
                         Some((col, v))
                     }
                     _ => None,
@@ -334,8 +334,10 @@ impl<'a> QueryBuilder<'a> {
         self.check_scope_error()?;
         for (scope_col, expected) in self.locked_eq_scopes() {
             for (col, val) in fields {
-                let unqualified = col.rsplit('.').next().unwrap_or(col);
-                if unqualified.eq_ignore_ascii_case(scope_col) && val != expected {
+                let unqualified = col.rsplit('.').next().unwrap_or(col).trim();
+                if unqualified.eq_ignore_ascii_case(scope_col)
+                    && !crate::scoped::values_scope_equal(val, expected)
+                {
                     tracing::warn!(
                         table = %self.table,
                         col = %scope_col,
@@ -354,10 +356,10 @@ impl<'a> QueryBuilder<'a> {
         for (scope_col, expected) in self.locked_eq_scopes() {
             let mut matched_any = false;
             for (col, val) in fields {
-                let unqualified = col.rsplit('.').next().unwrap_or(col);
+                let unqualified = col.rsplit('.').next().unwrap_or(col).trim();
                 if unqualified.eq_ignore_ascii_case(scope_col) {
                     matched_any = true;
-                    if val != expected {
+                    if !crate::scoped::values_scope_equal(val, expected) {
                         tracing::warn!(
                             table = %self.table,
                             col = %scope_col,
@@ -394,6 +396,7 @@ impl<'a> QueryBuilder<'a> {
                     c.rsplit('.')
                         .next()
                         .unwrap_or(c)
+                        .trim()
                         .eq_ignore_ascii_case(scope_col)
                         .then_some(i)
                 })
@@ -408,7 +411,10 @@ impl<'a> QueryBuilder<'a> {
             }
             for row in rows {
                 for &col_idx in &matching_indices {
-                    if row.get(col_idx) != Some(expected) {
+                    if !row
+                        .get(col_idx)
+                        .is_some_and(|v| crate::scoped::values_scope_equal(v, expected))
+                    {
                         tracing::warn!(
                             table = %self.table,
                             col = %scope_col,
@@ -426,7 +432,7 @@ impl<'a> QueryBuilder<'a> {
     /// when targeting a locked scope column.
     pub(crate) fn enforce_not_locked_scope_col(&self, col: &str) -> Result<()> {
         self.check_scope_error()?;
-        let unqualified = col.rsplit('.').next().unwrap_or(col);
+        let unqualified = col.rsplit('.').next().unwrap_or(col).trim();
         for (scope_col, _) in self.locked_eq_scopes() {
             if unqualified.eq_ignore_ascii_case(scope_col) {
                 tracing::warn!(
@@ -465,8 +471,8 @@ impl<'a> QueryBuilder<'a> {
         Ok(extra)
     }
 
-    /// Build parameterized equality predicates (`AND <rt>.<col> = ?`) and bind values
-    /// for all mandatory locked equality scopes on `EXISTS` / `NOT EXISTS` subqueries.
+    /// Build parameterized equality predicates (`AND <rt>.<col> = ?` or `AND <rt>.<col> IS NULL`)
+    /// and bind values for all mandatory locked equality scopes on `EXISTS` / `NOT EXISTS` subqueries.
     fn locked_subquery_param_predicates(&self, rt: &str) -> Result<(String, Vec<Value>)> {
         let backend = self.conn.backend();
         let locked = self.locked_eq_scopes();
@@ -474,8 +480,12 @@ impl<'a> QueryBuilder<'a> {
         let mut params = Vec::with_capacity(locked.len());
         for (scol, val) in locked {
             let col = validate_ident_for_backend(scol, backend)?;
-            extra.push_str(&format!(" AND {rt}.{col} = ?"));
-            params.push(val.clone());
+            if val.is_null() {
+                extra.push_str(&format!(" AND {rt}.{col} IS NULL"));
+            } else {
+                extra.push_str(&format!(" AND {rt}.{col} = ?"));
+                params.push(val.clone());
+            }
         }
         Ok((extra, params))
     }

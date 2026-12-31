@@ -12,6 +12,7 @@ use crate::driver::DatabaseConnection;
 use async_trait::async_trait;
 use syathir_core::Result;
 
+/// Trait defining `Seeder` behavior for seeder.
 #[async_trait]
 pub trait Seeder: Send + Sync + 'static {
     async fn run(&self, db: &DatabaseConnection) -> Result<()>;

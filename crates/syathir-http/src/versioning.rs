@@ -4,6 +4,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
+/// `ApiVersion` type for versioning.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ApiVersion(pub String);
 
@@ -13,6 +14,7 @@ impl ApiVersion {
     }
 }
 
+/// Enumeration of `ApiVersionStrategy` variants for versioning.
 #[derive(Debug, Clone)]
 pub enum ApiVersionStrategy {
     Header(String),
@@ -22,6 +24,7 @@ pub enum ApiVersionStrategy {
     UrlPrefix,
 }
 
+/// Configuration options for `ApiVersionConfig` in versioning.
 #[derive(Debug, Clone)]
 pub struct ApiVersionConfig {
     pub strategy: ApiVersionStrategy,
@@ -78,8 +81,7 @@ pub async fn api_version_middleware(
             .headers()
             .get(h_name.as_str())
             .and_then(|v| v.to_str().ok())
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|| config.default_version.clone()),
+            .map_or_else(|| config.default_version.clone(), |s| s.trim().to_string()),
         ApiVersionStrategy::Query(q_param) => {
             let uri = req.uri();
             let query = uri.query().unwrap_or_default();

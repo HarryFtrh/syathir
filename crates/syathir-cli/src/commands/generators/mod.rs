@@ -65,7 +65,8 @@ fn warn_if_missing_feature(root: &Path, feature: &str, kind: &str) {
         "seeder" => "orm",
         other => other,
     };
-    let has_feature = dep_line.contains(&format!("\"{required}\"")) || dep_line.contains("\"full\"");
+    let has_feature =
+        dep_line.contains(&format!("\"{required}\"")) || dep_line.contains("\"full\"");
     if !has_feature {
         eprintln!(
             "\x1b[33m! Warning: Cargo.toml uses `default-features = false` without `{required}`. Enable `\"{required}\"` in `syathir` features to compile `{kind}`.\x1b[0m"

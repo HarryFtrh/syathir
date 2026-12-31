@@ -14,6 +14,7 @@ pub use syathir_core::w3c::{
     HEADER_TRACESTATE as W3C_TRACESTATE_HEADER,
 };
 
+/// `RequestId` type for request id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestId(pub String);
 
@@ -64,14 +65,11 @@ pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
         .get(REQUEST_ID_HEADER)
         .or_else(|| req.headers().get("x-request-id"))
         .and_then(|h| h.to_str().ok())
-        .map(|s| s.trim())
+        .map(str::trim)
         .filter(|s| is_valid_request_id(s))
     {
         let mut ctx = W3cTraceContext::new_root();
-        let hex_only: String = legacy_id
-            .chars()
-            .filter(|c| c.is_ascii_hexdigit())
-            .collect();
+        let hex_only: String = legacy_id.chars().filter(char::is_ascii_hexdigit).collect();
         if hex_only.len() == 32 && !hex_only.bytes().all(|b| b == b'0') {
             ctx.trace_id = hex_only.to_lowercase();
         }

@@ -7,6 +7,7 @@ use crate::cache::driver::CacheDriver;
 use crate::cache::drivers::MemoryDriver;
 use crate::cache::manager::Cache;
 
+/// `CacheFake` type for fake.
 #[derive(Clone)]
 pub struct CacheFake {
     cache: Cache,

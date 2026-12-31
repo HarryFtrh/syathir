@@ -1,10 +1,33 @@
 #[allow(unused_imports)]
 use super::*;
 
+#[cfg(all(feature = "services", feature = "redis"))]
+pub(super) fn resolve_redis_url(
+    config: &syathir_core::AppConfig,
+    context: &str,
+) -> syathir_core::Result<String> {
+    config
+        .cache
+        .redis_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            std::env::var("REDIS_URL")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .ok_or_else(|| {
+            syathir_core::SyathirError::Config(format!(
+                "{context} requires REDIS_URL to be configured"
+            ))
+        })
+}
+
 #[cfg(feature = "orm")]
 fn collect_module_migration_dirs(app: &App) -> Vec<std::path::PathBuf> {
-    let _ = app;
-    #[cfg(feature = "orm")]
     if let Some(mod_migrations) = app
         .services()
         .get::<syathir_http::module::ModuleMigrations>()
@@ -22,8 +45,7 @@ async fn run_auto_migrations_with_dirs(
     let root = std::env::var("APP_ROOT")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+        .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from);
     if syathir_orm::env_flag("DB_AUTO_MIGRATE") {
         let mut dirs: Vec<std::path::PathBuf> =
             syathir_orm::default_migrator(&root).dirs().to_vec();
@@ -72,8 +94,9 @@ pub(super) fn boot_storage(
                     .ok();
                 let s3_path_style = std::env::var("AWS_USE_PATH_STYLE_ENDPOINT")
                     .or_else(|_| std::env::var("S3_PATH_STYLE"))
-                    .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-                    .unwrap_or(false);
+                    .is_ok_and(|v| {
+                        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+                    });
 
                 if let (Ok(bucket), Ok(key), Ok(secret)) = (s3_bucket, s3_key, s3_secret) {
                     let mut s3_conf =
@@ -117,7 +140,7 @@ pub(super) fn boot_storage(
         app = app.with_named_readiness_probe("storage", move || {
             let p = root_check.clone();
             async move {
-                match tokio::fs::metadata(&p).await {
+                let res = match tokio::fs::metadata(&p).await {
                     Ok(m) if m.is_dir() => Ok(()),
                     Ok(_) => Err(format!("Storage path '{}' is not a directory", p.display())),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -127,7 +150,15 @@ pub(super) fn boot_storage(
                         })
                     }
                     Err(e) => Err(format!("Storage path '{}' inaccessible: {e}", p.display())),
+                };
+                if let Err(detail) = res {
+                    if syathir_core::is_production_like() {
+                        tracing::error!(detail = %detail, "Storage readiness probe failed");
+                        return Err("storage unavailable".to_string());
+                    }
+                    return Err(detail);
                 }
+                Ok(())
             }
         });
     }
@@ -148,12 +179,10 @@ pub(super) async fn boot_database(
                 connect_timeout: std::time::Duration::from_secs(
                     config.database.connect_timeout_secs,
                 ),
-                idle_timeout: Some(std::time::Duration::from_secs(
-                    config.database.idle_timeout_secs,
-                )),
-                max_lifetime: Some(std::time::Duration::from_secs(
-                    config.database.max_lifetime_secs,
-                )),
+                idle_timeout: (config.database.idle_timeout_secs > 0)
+                    .then(|| std::time::Duration::from_secs(config.database.idle_timeout_secs)),
+                max_lifetime: (config.database.max_lifetime_secs > 0)
+                    .then(|| std::time::Duration::from_secs(config.database.max_lifetime_secs)),
                 sqlx_logging: config.database.sqlx_logging,
                 sqlite_foreign_keys: config.database.sqlite_foreign_keys,
                 sqlite_busy_timeout: std::time::Duration::from_secs(
@@ -222,7 +251,7 @@ pub(super) async fn boot_cache(mut app: App, ctx: &BootCtx<'_>) -> syathir_core:
     let cache_driver = config.cache.driver.trim().to_ascii_lowercase();
     let cache = match cache_driver.as_str() {
         "database" | "db" => {
-            #[cfg(all(feature = "services", feature = "orm"))]
+            #[cfg(feature = "orm")]
             {
                 let Some(ref db) = ctx.maybe_db else {
                     return Err(syathir_core::SyathirError::Config(
@@ -244,7 +273,7 @@ pub(super) async fn boot_cache(mut app: App, ctx: &BootCtx<'_>) -> syathir_core:
                         config.cache.default_ttl_secs.max(1),
                     ))
             }
-            #[cfg(not(all(feature = "services", feature = "orm")))]
+            #[cfg(not(feature = "orm"))]
             {
                 return Err(syathir_core::SyathirError::Config(
                     "CACHE_DRIVER=database requires the `cache` and `orm` features to be enabled"
@@ -260,15 +289,18 @@ pub(super) async fn boot_cache(mut app: App, ctx: &BootCtx<'_>) -> syathir_core:
 
     #[cfg(feature = "redis")]
     if let Some(ref redis_url) = config.cache.redis_url {
-        if !redis_url.trim().is_empty() && config.cache.driver.eq_ignore_ascii_case("redis") {
+        if !redis_url.trim().is_empty() && config.cache.driver.trim().eq_ignore_ascii_case("redis")
+        {
             app = app.with_named_readiness_probe("redis", move || {
                 let cache_probe = cache_for_probe.clone();
                 async move {
-                    cache_probe
-                        .get::<String>("__syathir_ready_ping")
-                        .await
-                        .map(|_| ())
-                        .map_err(|e| format!("redis ping failed: {e}"))?;
+                    if let Err(e) = cache_probe.get::<String>("__syathir_ready_ping").await {
+                        if syathir_core::is_production_like() {
+                            tracing::error!(error = %e, "Redis readiness probe failed");
+                            return Err("redis unavailable".to_string());
+                        }
+                        return Err(format!("redis ping failed: {e}"));
+                    }
                     Ok(())
                 }
             });
@@ -280,7 +312,6 @@ pub(super) async fn boot_cache(mut app: App, ctx: &BootCtx<'_>) -> syathir_core:
 #[cfg(feature = "services")]
 pub(super) async fn boot_queue(mut app: App, ctx: &BootCtx<'_>) -> syathir_core::Result<App> {
     let config = ctx.config;
-    #[cfg(feature = "services")]
     syathir_services::event::register_event_jobs(&ctx.job_registry);
     app = app.with_extension(ctx.job_registry.clone());
 
@@ -293,9 +324,16 @@ pub(super) async fn boot_queue(mut app: App, ctx: &BootCtx<'_>) -> syathir_core:
         "redis" => {
             #[cfg(feature = "redis")]
             {
-                let queue = syathir_services::queue::RedisQueue::try_from_env()?
+                let redis_url = resolve_redis_url(config, "QUEUE_DRIVER=redis")?;
+                let vis_timeout = syathir_core::env_parse(
+                    "QUEUE_VISIBILITY_TIMEOUT_SECS",
+                    syathir_services::queue::DEFAULT_QUEUE_VISIBILITY_TIMEOUT_SECS,
+                )
+                .unwrap_or(syathir_services::queue::DEFAULT_QUEUE_VISIBILITY_TIMEOUT_SECS);
+                let queue = syathir_services::queue::RedisQueue::connect(&redis_url)?
                     .with_queue(&config.queue.default_queue)
                     .with_prefix(&config.queue.prefix)
+                    .with_visibility_timeout_secs(vis_timeout)
                     .with_registry(std::sync::Arc::new(ctx.job_registry.clone()));
                 app = app.with_redis_queue(queue);
             }
@@ -307,7 +345,7 @@ pub(super) async fn boot_queue(mut app: App, ctx: &BootCtx<'_>) -> syathir_core:
             }
         }
         "database" | "db" => {
-            #[cfg(all(feature = "services", feature = "orm"))]
+            #[cfg(feature = "orm")]
             {
                 let Some(ref db) = ctx.maybe_db else {
                     return Err(syathir_core::SyathirError::Config(
@@ -323,7 +361,7 @@ pub(super) async fn boot_queue(mut app: App, ctx: &BootCtx<'_>) -> syathir_core:
                 }
                 app = app.with_database_queue(queue);
             }
-            #[cfg(not(all(feature = "services", feature = "orm")))]
+            #[cfg(not(feature = "orm"))]
             {
                 return Err(syathir_core::SyathirError::Config(
                     "QUEUE_DRIVER=database requires the `queue` and `orm` features to be enabled"
@@ -390,7 +428,6 @@ pub(super) async fn boot_queue(mut app: App, ctx: &BootCtx<'_>) -> syathir_core:
 #[cfg(feature = "services")]
 pub(super) fn boot_event(app: App) -> App {
     let mut bus = syathir_services::event::EventBus::new();
-    #[cfg(feature = "services")]
     if let Some(dyn_queue) = app
         .services()
         .get::<std::sync::Arc<dyn syathir_services::queue::Queue>>()
@@ -414,9 +451,8 @@ pub(super) fn boot_view(mut app: App, config: &syathir_core::config::AppConfig) 
     let engine = syathir_http::view::ViewEngine::default();
     app = app.with_view_engine(engine.clone());
 
-    let show_welcome = std::env::var("APP_WELCOME_PAGE")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
+    let show_welcome =
+        std::env::var("APP_WELCOME_PAGE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
 
     if show_welcome {
         use axum::response::IntoResponse;
@@ -433,8 +469,9 @@ pub(super) fn boot_view(mut app: App, config: &syathir_core::config::AppConfig) 
                     let accepts_json = headers
                         .get(axum::http::header::ACCEPT)
                         .and_then(|v| v.to_str().ok())
-                        .map(|s| s.contains("application/json") && !s.contains("text/html"))
-                        .unwrap_or(false);
+                        .is_some_and(|s| {
+                            s.contains("application/json") && !s.contains("text/html")
+                        });
 
                     if accepts_json {
                         return (
@@ -486,11 +523,12 @@ pub(super) async fn boot_limiter(app: App, ctx: &BootCtx<'_>) -> syathir_core::R
         .unwrap_or_default();
 
     #[allow(unused_mut)]
-    let mut limiter = syathir_services::limiter::Limiter::from_config(&config.limiter);
+    let mut limiter = syathir_services::limiter::Limiter::from_config(&config.limiter)
+        .with_trusted_proxies(config.server.trusted_proxies.clone());
     match limiter_driver.as_str() {
         "" | "memory" => {}
         "database" | "db" => {
-            #[cfg(all(feature = "services", feature = "orm"))]
+            #[cfg(feature = "orm")]
             {
                 let Some(ref db) = ctx.maybe_db else {
                     return Err(syathir_core::SyathirError::Config(
@@ -508,7 +546,7 @@ pub(super) async fn boot_limiter(app: App, ctx: &BootCtx<'_>) -> syathir_core::R
                 }
                 limiter = limiter.with_driver(std::sync::Arc::new(driver));
             }
-            #[cfg(not(all(feature = "services", feature = "orm")))]
+            #[cfg(not(feature = "orm"))]
             {
                 return Err(syathir_core::SyathirError::Config(
                     "LIMITER_DRIVER=database requires the `limiter` and `orm` features to be enabled"
@@ -519,19 +557,14 @@ pub(super) async fn boot_limiter(app: App, ctx: &BootCtx<'_>) -> syathir_core::R
         "redis" => {
             #[cfg(feature = "redis")]
             {
-                let redis_url = config.cache.redis_url.as_deref().ok_or_else(|| {
-                    syathir_core::SyathirError::Config(
-                        "LIMITER_DRIVER=redis requires REDIS_URL to be configured".into(),
-                    )
-                })?;
-                let driver = syathir_services::limiter::RedisLimiter::new(redis_url)?;
+                let redis_url = resolve_redis_url(config, "LIMITER_DRIVER=redis")?;
+                let driver = syathir_services::limiter::RedisLimiter::new(&redis_url)?;
                 limiter = limiter.with_driver(std::sync::Arc::new(driver));
             }
             #[cfg(not(feature = "redis"))]
             {
                 return Err(syathir_core::SyathirError::Config(
-                    "LIMITER_DRIVER=redis requires the `redis` feature to be enabled"
-                        .into(),
+                    "LIMITER_DRIVER=redis requires the `redis` feature to be enabled".into(),
                 ));
             }
         }

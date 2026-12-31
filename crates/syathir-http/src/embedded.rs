@@ -98,7 +98,7 @@ async fn serve_embedded_asset(
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
     {
-        if if_none_match.trim() == entry.etag {
+        if crate::etag::matches_if_none_match(if_none_match, &entry.etag) {
             let mut res = StatusCode::NOT_MODIFIED.into_response();
             if let Ok(etag_val) = HeaderValue::from_str(&entry.etag) {
                 res.headers_mut().insert(header::ETAG, etag_val);
@@ -175,15 +175,45 @@ mod tests {
             .to_string();
 
         let res_304 = router
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/assets/app-abc123.js")
-                    .header(header::IF_NONE_MATCH, etag)
+                    .header(header::IF_NONE_MATCH, &etag)
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(res_304.status(), StatusCode::NOT_MODIFIED);
+
+        // Weak ETag variant W/"..." returns 304 Not Modified
+        let weak_etag = format!("W/{etag}");
+        let res_weak_304 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/app-abc123.js")
+                    .header(header::IF_NONE_MATCH, &weak_etag)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_weak_304.status(), StatusCode::NOT_MODIFIED);
+
+        // Comma-separated ETag list returns 304 Not Modified
+        let list_header = format!("\"deadbeef\", {weak_etag}, \"cafebabe\"");
+        let res_list_304 = router
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/app-abc123.js")
+                    .header(header::IF_NONE_MATCH, list_header)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_list_304.status(), StatusCode::NOT_MODIFIED);
     }
 }

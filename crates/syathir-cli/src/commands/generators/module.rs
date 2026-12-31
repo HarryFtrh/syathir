@@ -66,7 +66,7 @@ pub async fn status() -> Result<{pascal}Summary> {{
     fs::write(
         mod_dir.join("models.rs"),
         format!(
-            r#"//! `{pascal}` domain models.
+            r"//! `{pascal}` domain models.
 
 use serde::Serialize;
 
@@ -75,7 +75,7 @@ pub struct {pascal}Summary {{
     pub module: String,
     pub status: String,
 }}
-"#
+"
         ),
     )?;
 
@@ -106,7 +106,7 @@ impl {pascal}Repository {{
     fs::write(
         mod_dir.join("services.rs"),
         format!(
-            r#"//! `{pascal}` domain service layer.
+            r"//! `{pascal}` domain service layer.
 
 use syathir::orm::DbExec;
 use syathir::prelude::*;
@@ -121,7 +121,7 @@ impl {pascal}Service {{
         {pascal}Repository::summary(exec).await
     }}
 }}
-"#
+"
         ),
     )?;
 
@@ -151,7 +151,7 @@ impl {pascal}Controller {{
     fs::write(
         mod_dir.join("requests.rs"),
         format!(
-            r#"//! `{pascal}` request DTOs.
+            r"//! `{pascal}` request DTOs.
 
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -168,7 +168,7 @@ impl FormRequest for {pascal}FilterRequest {{
         true
     }}
 }}
-"#
+"
         ),
     )?;
 

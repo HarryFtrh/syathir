@@ -1,6 +1,7 @@
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
+/// `ResourceObject` type for resource.
 #[derive(Debug, Default, Clone)]
 pub struct ResourceObject {
     map: Map<String, Value>,
@@ -83,7 +84,7 @@ impl ResourceObject {
         self.when_some(key, opt)
     }
 
-    pub fn merge(mut self, other: ResourceObject) -> Self {
+    pub fn merge(mut self, other: Self) -> Self {
         for (k, v) in other.map {
             self.map.insert(k, v);
         }
@@ -127,6 +128,7 @@ impl axum::response::IntoResponse for ResourceObject {
     }
 }
 
+/// Trait defining `Resource` behavior for resource.
 pub trait Resource: Sized {
     type Model;
 

@@ -166,10 +166,7 @@ async fn test_postgres_rls_jsonb_fts_and_skip_locked() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-#[cfg(all(
-    feature = "redis",
-    feature = "services"
-))]
+#[cfg(all(feature = "redis", feature = "services"))]
 #[tokio::test]
 async fn test_redis_cache_feature_and_limiter_roundtrip() {
     let Ok(redis_url) = std::env::var("TEST_REDIS_URL") else {
@@ -209,11 +206,7 @@ async fn test_redis_cache_feature_and_limiter_roundtrip() {
     assert!(status.allowed);
 }
 
-#[cfg(all(
-    feature = "postgres",
-    feature = "services",
-    feature = "auth"
-))]
+#[cfg(all(feature = "postgres", feature = "services", feature = "auth"))]
 #[tokio::test]
 async fn test_postgres_migrator_seeder_outbox_and_rbac_integration() {
     let Ok(db_url) = std::env::var("TEST_DATABASE_URL") else {

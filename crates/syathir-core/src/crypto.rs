@@ -241,8 +241,7 @@ impl DomainKeyRing {
             .ok_or_else(|| {
                 let hint = domain
                     .override_env()
-                    .map(|e| format!("{e} or APP_KEY"))
-                    .unwrap_or_else(|| "APP_KEY".to_string());
+                    .map_or_else(|| "APP_KEY".to_string(), |e| format!("{e} or APP_KEY"));
                 SyathirError::Config(format!(
                     "{hint} must be set and non-empty for {}",
                     domain.purpose()
@@ -351,7 +350,8 @@ pub fn hkdf_sha256_expand(prk: &[u8; 32], info: &[u8], out: &mut [u8]) {
     prev_block.zeroize();
 }
 
-fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+/// Compute HMAC-SHA256 with automatic zeroization of intermediate key material.
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     use zeroize::Zeroize;
     let mut k_block = [0u8; 64];
     if key.len() > 64 {

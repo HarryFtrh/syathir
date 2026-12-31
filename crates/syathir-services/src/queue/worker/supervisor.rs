@@ -1,5 +1,6 @@
 use super::*;
 
+/// Configuration options for `WorkerPoolConfig` in supervisor.
 #[derive(Clone)]
 pub struct WorkerPoolConfig {
     pub name: String,
@@ -31,6 +32,7 @@ impl WorkerPoolConfig {
     }
 }
 
+/// `PoolSnapshot` type for supervisor.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PoolSnapshot {
     pub name: String,
@@ -39,6 +41,7 @@ pub struct PoolSnapshot {
     pub restarts: usize,
 }
 
+/// `SupervisorRegistry` type for supervisor.
 #[derive(Clone, Default)]
 pub struct SupervisorRegistry {
     pools: Arc<std::sync::RwLock<Vec<PoolSnapshot>>>,
@@ -50,11 +53,17 @@ impl SupervisorRegistry {
     }
 
     pub fn snapshot(&self) -> Vec<PoolSnapshot> {
-        self.pools.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.pools
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn upsert(&self, snap: PoolSnapshot) {
-        let mut pools = self.pools.write().unwrap_or_else(|e| e.into_inner());
+        let mut pools = self
+            .pools
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(existing) = pools.iter_mut().find(|p| p.name == snap.name) {
             *existing = snap;
         } else {
@@ -63,6 +72,7 @@ impl SupervisorRegistry {
     }
 }
 
+/// `WorkerSupervisor` type for supervisor.
 pub struct WorkerSupervisor {
     pools: Vec<WorkerPoolConfig>,
     registry: SupervisorRegistry,
@@ -140,6 +150,12 @@ impl WorkerSupervisor {
                         });
                         break;
                     }
+                    reg.upsert(PoolSnapshot {
+                        name: pool.name.clone(),
+                        concurrency: pool.concurrency,
+                        state: "running".to_string(),
+                        restarts,
+                    });
                     let worker_clone = pool.worker.clone();
                     let concurrency = pool.concurrency;
                     let drain_timeout = pool.worker.drain_timeout;
@@ -183,13 +199,47 @@ impl WorkerSupervisor {
                         res = &mut child => {
                             match res {
                                 Ok(Ok(())) => {
+                                    if *rx.borrow() {
+                                        reg.upsert(PoolSnapshot {
+                                            name: pool.name.clone(),
+                                            concurrency: pool.concurrency,
+                                            state: "stopped".to_string(),
+                                            restarts,
+                                        });
+                                        break;
+                                    }
+                                    tracing::info!(
+                                        pool = %pool.name,
+                                        "Worker pool exited cleanly (recycle) while supervisor is active — respawning"
+                                    );
                                     reg.upsert(PoolSnapshot {
                                         name: pool.name.clone(),
                                         concurrency: pool.concurrency,
-                                        state: "stopped".to_string(),
+                                        state: "restarting".to_string(),
                                         restarts,
                                     });
-                                    break;
+                                    let stop_during_backoff = async {
+                                        if *rx.borrow() {
+                                            return;
+                                        }
+                                        while rx.changed().await.is_ok() {
+                                            if *rx.borrow() {
+                                                return;
+                                            }
+                                        }
+                                    };
+                                    tokio::select! {
+                                        _ = stop_during_backoff => {
+                                            reg.upsert(PoolSnapshot {
+                                                name: pool.name.clone(),
+                                                concurrency: pool.concurrency,
+                                                state: "stopped".to_string(),
+                                                restarts,
+                                            });
+                                            break;
+                                        }
+                                        _ = tokio::time::sleep(pool.restart_backoff) => {}
+                                    }
                                 }
                                 Ok(Err(e)) => {
                                     tracing::error!(pool = %pool.name, error = %e, "Worker pool exited with error");
@@ -220,7 +270,20 @@ impl WorkerSupervisor {
                                         state: "restarting".to_string(),
                                         restarts,
                                     });
-                                    tokio::time::sleep(pool.restart_backoff).await;
+                                    let stop_during_backoff = async {
+                                        if *rx.borrow() {
+                                            return;
+                                        }
+                                        while rx.changed().await.is_ok() {
+                                            if *rx.borrow() {
+                                                return;
+                                            }
+                                        }
+                                    };
+                                    tokio::select! {
+                                        _ = stop_during_backoff => break,
+                                        _ = tokio::time::sleep(pool.restart_backoff) => {}
+                                    }
                                 }
                                 Err(join_err) => {
                                     tracing::error!(pool = %pool.name, error = %join_err, "Worker pool panicked — respawning");
@@ -251,13 +314,20 @@ impl WorkerSupervisor {
                                         state: "restarting".to_string(),
                                         restarts,
                                     });
-                                    tokio::time::sleep(pool.restart_backoff).await;
-                                    reg.upsert(PoolSnapshot {
-                                        name: pool.name.clone(),
-                                        concurrency: pool.concurrency,
-                                        state: "running".to_string(),
-                                        restarts,
-                                    });
+                                    let stop_during_backoff = async {
+                                        if *rx.borrow() {
+                                            return;
+                                        }
+                                        while rx.changed().await.is_ok() {
+                                            if *rx.borrow() {
+                                                return;
+                                            }
+                                        }
+                                    };
+                                    tokio::select! {
+                                        _ = stop_during_backoff => break,
+                                        _ = tokio::time::sleep(pool.restart_backoff) => {}
+                                    }
                                 }
                             }
                         }

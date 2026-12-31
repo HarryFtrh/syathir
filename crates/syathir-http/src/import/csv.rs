@@ -57,6 +57,7 @@ impl CsvImportOptions {
     }
 }
 
+/// `CsvSheet` type for csv.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CsvSheet {
     pub headers: Vec<String>,
@@ -113,6 +114,7 @@ pub fn parse_csv(input: &str, opts: &CsvImportOptions) -> Result<CsvSheet> {
     let mut current_row: Vec<String> = Vec::new();
     let mut cell = String::new();
     let mut in_quotes = false;
+    let mut after_closing_quote = false;
     let mut field_started = false;
     let mut chars = content.chars().peekable();
 
@@ -157,6 +159,7 @@ pub fn parse_csv(input: &str, opts: &CsvImportOptions) -> Result<CsvSheet> {
                     cell.push('"');
                 } else {
                     in_quotes = false;
+                    after_closing_quote = true;
                 }
             } else {
                 cell.push(ch);
@@ -167,12 +170,10 @@ pub fn parse_csv(input: &str, opts: &CsvImportOptions) -> Result<CsvSheet> {
                     opts.max_cell_bytes
                 )));
             }
-        } else if ch == '"' && !field_started {
-            in_quotes = true;
-            field_started = true;
         } else if ch == delim {
             push_cell(&mut current_row, &mut cell)?;
             field_started = false;
+            after_closing_quote = false;
         } else if ch == '\r' || ch == '\n' {
             if ch == '\r' && chars.peek() == Some(&'\n') {
                 chars.next();
@@ -180,6 +181,14 @@ pub fn parse_csv(input: &str, opts: &CsvImportOptions) -> Result<CsvSheet> {
             push_cell(&mut current_row, &mut cell)?;
             push_row(&mut all_rows, &mut current_row)?;
             field_started = false;
+            after_closing_quote = false;
+        } else if after_closing_quote {
+            return Err(SyathirError::Validation(
+                "Malformed CSV: unexpected character after closing quote".into(),
+            ));
+        } else if ch == '"' && !field_started {
+            in_quotes = true;
+            field_started = true;
         } else {
             field_started = true;
             cell.push(ch);
@@ -227,11 +236,11 @@ mod tests {
 
     #[test]
     fn csv_import_handles_bom_quotes_multiline_and_semicolon_locale() {
-        let input = "\u{FEFF}sku;name;price\r\n\"SKU-01\";\"Obat \"\"Keras\"\"\nBatch A\";15000\r\nSKU-02;Vitamin C;8500\r\n\r\n";
+        let input = "\u{FEFF}sku;name;price\r\n\"SKU-01\";\"Item \"\"Special\"\"\nBatch A\";15000\r\nSKU-02;Widget B;8500\r\n\r\n";
         let sheet = parse_csv(input, &CsvImportOptions::default().delimiter(b';')).unwrap();
         assert_eq!(sheet.headers, vec!["sku", "name", "price"]);
         assert_eq!(sheet.rows.len(), 2);
-        assert_eq!(sheet.rows[0][1], "Obat \"Keras\"\nBatch A");
+        assert_eq!(sheet.rows[0][1], "Item \"Special\"\nBatch A");
         let records = sheet.records();
         assert_eq!(records[1].get("sku").map(String::as_str), Some("SKU-02"));
         assert_eq!(records[1].get("price").map(String::as_str), Some("8500"));
@@ -244,5 +253,68 @@ mod tests {
         let many = "col\n1\n2\n3\n";
         let err = parse_csv(many, &CsvImportOptions::default().max_rows(2)).unwrap_err();
         assert!(matches!(err, SyathirError::Validation(_)));
+    }
+
+    #[test]
+    fn csv_import_validates_utf8_limits_delimiters_and_header_trim_options() {
+        // Invalid UTF-8 bytes
+        let err = parse_csv_bytes(&[0xFF, 0xFE, 0x80], &CsvImportOptions::default()).unwrap_err();
+        assert!(matches!(err, SyathirError::Validation(_)));
+
+        // max_bytes enforcement (both bytes and str entrypoints)
+        let err =
+            parse_csv_bytes(b"a,b,c,d", &CsvImportOptions::default().max_bytes(4)).unwrap_err();
+        assert!(matches!(err, SyathirError::Validation(_)));
+        let err = parse_csv("a,b,c,d", &CsvImportOptions::default().max_bytes(4)).unwrap_err();
+        assert!(matches!(err, SyathirError::Validation(_)));
+
+        // max_columns enforcement
+        let col_opts = CsvImportOptions {
+            max_columns: 2,
+            ..Default::default()
+        };
+        let err = parse_csv("a,b,c\n1,2,3", &col_opts).unwrap_err();
+        assert!(matches!(err, SyathirError::Validation(_)));
+
+        // max_cell_bytes enforcement (unquoted and quoted)
+        let cell_opts = CsvImportOptions {
+            max_cell_bytes: 4,
+            ..Default::default()
+        };
+        assert!(matches!(
+            parse_csv("h\nabcde", &cell_opts),
+            Err(SyathirError::Validation(_))
+        ));
+        assert!(matches!(
+            parse_csv("h\n\"abcde\"", &cell_opts),
+            Err(SyathirError::Validation(_))
+        ));
+
+        // Invalid delimiters: quote and newline
+        for bad_delim in *b"\"\n\r" {
+            let err = parse_csv(
+                "a,b\n1,2",
+                &CsvImportOptions::default().delimiter(bad_delim),
+            )
+            .unwrap_err();
+            assert!(matches!(err, SyathirError::Validation(_)));
+        }
+
+        // has_headers(false) and trim_cells(true)
+        let sheet = parse_csv(
+            "  alpha ,  beta  \n  10 ,  20  ",
+            &CsvImportOptions::default()
+                .has_headers(false)
+                .trim_cells(true),
+        )
+        .unwrap();
+        assert!(sheet.headers.is_empty());
+        assert_eq!(
+            sheet.rows,
+            vec![
+                vec!["alpha".to_string(), "beta".to_string()],
+                vec!["10".to_string(), "20".to_string()],
+            ]
+        );
     }
 }

@@ -20,6 +20,10 @@ pub mod early_data;
 pub mod embedded;
 pub mod etag;
 pub mod export;
+#[cfg(feature = "graphql")]
+pub mod graphql;
+#[cfg(feature = "grpc")]
+pub mod grpc;
 pub mod health;
 #[cfg(feature = "rfc-extras")]
 pub mod http_signatures;
@@ -33,6 +37,7 @@ pub mod maintenance;
 pub mod middleware;
 pub mod openapi_ui;
 pub mod ops;
+pub mod ops_ui;
 pub mod pagination;
 pub mod problem;
 #[cfg(feature = "rfc-extras")]
@@ -69,6 +74,8 @@ pub mod view;
 
 pub use acme::{acme_challenge_router, AcmeChallengeStore, AcmeConfig};
 pub use app::{serve_router, serve_router_on, static_mime_for_ext, App};
+#[cfg(feature = "barcode")]
+pub use barcode::{png_response, svg_response, Barcode, BarcodeKind, EcLevel, QrCode};
 pub use cache_control::{CacheControl, WithCacheControl};
 #[cfg(feature = "rfc-extras")]
 pub use cache_status::{CacheStatus, WithCacheStatus, HEADER_CACHE_STATUS};
@@ -98,12 +105,13 @@ pub use export::ndjson::{Ndjson, NdjsonStream, JSONLINES_MIME, NDJSON_MIME};
 pub use export::pdf::GotenbergPdfRenderer;
 #[cfg(feature = "pdf")]
 pub use export::pdf::{pdf_response, PdfDocument, PdfPageSize};
-#[cfg(feature = "barcode")]
-pub use barcode::{png_response, svg_response, Barcode, BarcodeKind, EcLevel, QrCode};
-#[cfg(feature = "import")]
-pub use import::{
-    parse_csv, parse_csv_bytes, parse_xlsx, CsvImportOptions, CsvSheet, XlsxImportOptions,
-    XlsxSheet, XlsxWorkbook,
+#[cfg(feature = "graphql")]
+pub use graphql::{
+    apply_graphql_limits, async_graphql, async_graphql_axum, graphql_router, GraphQlConfig,
+};
+#[cfg(feature = "grpc")]
+pub use grpc::{
+    extract_grpc_scopes, extract_grpc_traceparent, serve_grpc_with_tasks, tonic, GrpcServerConfig,
 };
 pub use health::{
     comprehensive_health_handler, liveness_probe_handler, readiness_probe_handler, ComponentHealth,
@@ -113,6 +121,11 @@ pub use health::{
 pub use http_signatures::{
     HttpMessageSigner, SignatureReplayGuard, DEFAULT_SIGNATURE_TOLERANCE_SECS, HEADER_SIGNATURE,
     HEADER_SIGNATURE_INPUT,
+};
+#[cfg(feature = "import")]
+pub use import::{
+    parse_csv, parse_csv_bytes, parse_xlsx, CsvImportOptions, CsvSheet, XlsxImportOptions,
+    XlsxSheet, XlsxWorkbook,
 };
 pub use limiter::{
     rate_limit_middleware, tiered_rate_limit_middleware, KeyExtractor, Limiter, LimiterDriver,
@@ -129,6 +142,10 @@ pub use openapi_ui::{
     OpenApiParamIn, OpenApiResponse, OpenApiSchema,
 };
 pub use ops::{is_sensitive_env_key, ops_router, OpsConfig};
+pub use ops_ui::{
+    ops_dashboard_router, OpsCircuitItem, OpsDashboardConfig, OpsDashboardProvider,
+    OpsDashboardSnapshot, OpsFlagItem,
+};
 pub use pagination::{PaginatedResponse, PaginationMeta, PaginationParams, SortDirection};
 pub use problem::{InvalidParam, ProblemDetails, PROBLEM_JSON_MIME};
 #[cfg(feature = "rfc-extras")]
@@ -201,8 +218,8 @@ pub use idempotency::{
 };
 pub use response::{
     bad_request, conflict, created, forbidden, internal_error, no_content, not_found, ok,
-    unauthorized, unprocessable, ApiError, ApiResponse, ApiResult, ClientIp, CreatedResult,
-    HttpResult, Inject, OptionApiExt, ResultApiExt,
+    resolve_request_client_ip, unauthorized, unprocessable, ApiError, ApiResponse, ApiResult,
+    ClientIp, CreatedResult, HttpResult, Inject, OptionApiExt, ResultApiExt,
 };
 pub use routing::{
     any, delete, get, head, options, patch, post, put, trace, GrantedPermissions, MethodFilter,

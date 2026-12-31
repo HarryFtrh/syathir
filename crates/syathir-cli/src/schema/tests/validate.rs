@@ -3,10 +3,10 @@ use super::super::validate::validate_schema;
 
 #[test]
 fn test_validate_duplicate_model_error() {
-    let source = r#"
+    let source = r"
         model User { id id @primary }
         model User { id id @primary }
-    "#;
+    ";
     let schema = parse_str(source).unwrap();
     let errs = validate_schema(&schema).unwrap_err();
     assert!(errs.iter().any(|e| e.code == "E0101"));
@@ -14,13 +14,13 @@ fn test_validate_duplicate_model_error() {
 
 #[test]
 fn test_validate_duplicate_field_error() {
-    let source = r#"
+    let source = r"
         model User {
             id id @primary
             name string
             name text
         }
-    "#;
+    ";
     let schema = parse_str(source).unwrap();
     let errs = validate_schema(&schema).unwrap_err();
     assert!(errs.iter().any(|e| e.code == "E0102"));
@@ -28,12 +28,12 @@ fn test_validate_duplicate_field_error() {
 
 #[test]
 fn test_validate_autoincrement_non_primary_error() {
-    let source = r#"
+    let source = r"
         model User {
             id id @primary
             counter int @autoincrement
         }
-    "#;
+    ";
     let schema = parse_str(source).unwrap();
     let errs = validate_schema(&schema).unwrap_err();
     assert!(errs.iter().any(|e| e.code == "E0302"));
@@ -41,12 +41,12 @@ fn test_validate_autoincrement_non_primary_error() {
 
 #[test]
 fn test_validate_multiple_primary_keys_error() {
-    let source = r#"
+    let source = r"
         model User {
             id id @primary
             alt_id id @primary
         }
-    "#;
+    ";
     let schema = parse_str(source).unwrap();
     let errs = validate_schema(&schema).unwrap_err();
     assert!(errs.iter().any(|e| e.code == "E0303"));
@@ -54,12 +54,12 @@ fn test_validate_multiple_primary_keys_error() {
 
 #[test]
 fn test_validate_default_now_non_datetime_error() {
-    let source = r#"
+    let source = r"
         model User {
             id id @primary
             name string @default(now)
         }
-    "#;
+    ";
     let schema = parse_str(source).unwrap();
     let errs = validate_schema(&schema).unwrap_err();
     assert!(errs.iter().any(|e| e.code == "E0301"));
@@ -80,12 +80,12 @@ fn test_validate_default_type_mismatch_error() {
 
 #[test]
 fn test_validate_unknown_referenced_model_error() {
-    let source = r#"
+    let source = r"
         model Order {
             id id @primary
             user_id id @references(UnknownUser.id)
         }
-    "#;
+    ";
     let schema = parse_str(source).unwrap();
     let errs = validate_schema(&schema).unwrap_err();
     assert!(errs.iter().any(|e| e.code == "E0201"));
@@ -93,7 +93,7 @@ fn test_validate_unknown_referenced_model_error() {
 
 #[test]
 fn test_validate_unknown_referenced_field_error() {
-    let source = r#"
+    let source = r"
         model User {
             id id @primary
         }
@@ -101,7 +101,7 @@ fn test_validate_unknown_referenced_field_error() {
             id id @primary
             user_id id @references(User.nonexistent_field)
         }
-    "#;
+    ";
     let schema = parse_str(source).unwrap();
     let errs = validate_schema(&schema).unwrap_err();
     assert!(errs.iter().any(|e| e.code == "E0202"));
@@ -109,7 +109,7 @@ fn test_validate_unknown_referenced_field_error() {
 
 #[test]
 fn test_validate_fk_type_mismatch_error() {
-    let source = r#"
+    let source = r"
         model User {
             id id @primary
         }
@@ -117,7 +117,7 @@ fn test_validate_fk_type_mismatch_error() {
             id id @primary
             user_code string @references(User.id)
         }
-    "#;
+    ";
     let schema = parse_str(source).unwrap();
     let errs = validate_schema(&schema).unwrap_err();
     assert!(errs.iter().any(|e| e.code == "E0203"));
@@ -147,11 +147,11 @@ fn test_validate_valid_schema() {
 
 #[test]
 fn test_validate_duplicate_enum_error() {
-    let source = r#"
+    let source = r"
         enum Role { Admin, User }
         enum Role { SuperAdmin }
         model User { id id @primary }
-    "#;
+    ";
     let schema = parse_str(source).unwrap();
     let errs = validate_schema(&schema).unwrap_err();
     assert!(errs.iter().any(|e| e.code == "E0103"));
@@ -159,10 +159,10 @@ fn test_validate_duplicate_enum_error() {
 
 #[test]
 fn test_validate_empty_enum_error() {
-    let source = r#"
+    let source = r"
         enum Role {}
         model User { id id @primary }
-    "#;
+    ";
     let schema = parse_str(source).unwrap();
     let errs = validate_schema(&schema).unwrap_err();
     assert!(errs.iter().any(|e| e.code == "E0104"));
@@ -170,12 +170,12 @@ fn test_validate_empty_enum_error() {
 
 #[test]
 fn test_validate_unknown_enum_type_error() {
-    let source = r#"
+    let source = r"
         model User {
             id id @primary
             role NonExistentRole
         }
-    "#;
+    ";
     let schema = parse_str(source).unwrap();
     let errs = validate_schema(&schema).unwrap_err();
     assert!(errs.iter().any(|e| e.code == "E0205"));
@@ -183,13 +183,13 @@ fn test_validate_unknown_enum_type_error() {
 
 #[test]
 fn test_validate_invalid_composite_column_error() {
-    let source = r#"
+    let source = r"
         model User {
             id id @primary
             email string
             @unique(email, non_existent_col)
         }
-    "#;
+    ";
     let schema = parse_str(source).unwrap();
     let errs = validate_schema(&schema).unwrap_err();
     assert!(errs.iter().any(|e| e.code == "E0204"));
@@ -231,13 +231,13 @@ fn test_validate_valid_enum_and_composite_constraints() {
 
 #[test]
 fn test_validate_undefined_scope_error() {
-    let source = r#"
+    let source = r"
         model Project {
             id id @primary
             org_id id @scope(organization)
             name string
         }
-    "#;
+    ";
 
     let ast = parse_str(source).unwrap();
     let res = validate_schema(&ast);
@@ -248,10 +248,10 @@ fn test_validate_undefined_scope_error() {
 
 #[test]
 fn test_validate_scope_self_parent_error() {
-    let source = r#"
+    let source = r"
         scope loop parent loop
         model Item { id id @primary }
-    "#;
+    ";
 
     let ast = parse_str(source).unwrap();
     let res = validate_schema(&ast);
@@ -262,14 +262,14 @@ fn test_validate_scope_self_parent_error() {
 
 #[test]
 fn test_validate_scope_multihop_cycle_and_m2m_target() {
-    let source = r#"
+    let source = r"
         scope a parent b
         scope b parent a
         model Item {
             id id @primary
             @manyToMany(MissingModel)
         }
-    "#;
+    ";
     let ast = parse_str(source).unwrap();
     let diags = validate_schema(&ast).unwrap_err();
     assert!(diags.iter().any(|d| d.code == "E0106"));

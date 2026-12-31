@@ -93,15 +93,9 @@ pub(crate) fn evaluate_app_key(app_key: Option<&str>) -> DoctorCheck {
 }
 
 fn extract_host_port(url: &str, default_port: u16) -> Option<String> {
-    let stripped = url
-        .trim()
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(url.trim());
-    let after_auth = stripped
-        .rsplit_once('@')
-        .map(|(_, h)| h)
-        .unwrap_or(stripped);
+    let trimmed = url.trim();
+    let stripped = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
+    let after_auth = stripped.rsplit_once('@').map_or(stripped, |(_, h)| h);
     let authority = after_auth
         .split(['/', '?', '#'])
         .next()
@@ -111,15 +105,12 @@ fn extract_host_port(url: &str, default_port: u16) -> Option<String> {
         return None;
     }
     if authority.starts_with('[') {
-        if let Some(close) = authority.find(']') {
-            let after_bracket = &authority[close + 1..];
-            if after_bracket.starts_with(':') && after_bracket.len() > 1 {
-                Some(authority.to_string())
-            } else {
-                Some(format!("{authority}:{default_port}"))
-            }
+        let close = authority.find(']')?;
+        let after_bracket = &authority[close + 1..];
+        if after_bracket.starts_with(':') && after_bracket.len() > 1 {
+            Some(authority.to_string())
         } else {
-            None
+            Some(format!("{authority}:{default_port}"))
         }
     } else if authority.contains(':') {
         Some(authority.to_string())
@@ -179,273 +170,234 @@ pub(crate) fn evaluate_database_role(db_url: &str) -> Option<DoctorCheck> {
 pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
     let mut checks = Vec::new();
 
-    // 1. Project manifest
-    let cargo_toml = root.join("Cargo.toml");
-    if cargo_toml.exists() {
-        checks.push(DoctorCheck {
-            name: "project".into(),
-            status: CheckStatus::Ok,
-            detail: format!("Cargo.toml found at {}", root.display()),
-        });
-    } else {
-        checks.push(DoctorCheck {
-            name: "project".into(),
-            status: CheckStatus::Warn,
-            detail: format!("No Cargo.toml found in {}", root.display()),
-        });
-    }
+    checks.push(check_project_manifest(root));
 
-    // 2. .env & APP_KEY
-    let env_path = root.join(".env");
-    let dotenv = if env_path.exists() {
-        let content = tokio::fs::read_to_string(&env_path)
-            .await
-            .unwrap_or_default();
-        checks.push(DoctorCheck {
-            name: "env_file".into(),
-            status: CheckStatus::Ok,
-            detail: ".env present".into(),
-        });
-        parse_dotenv_file(&content)
-    } else {
-        checks.push(DoctorCheck {
-            name: "env_file".into(),
-            status: CheckStatus::Warn,
-            detail: ".env not found (using process environment)".into(),
-        });
-        HashMap::new()
-    };
+    let (env_check, dotenv) = load_env_file(root).await;
+    checks.push(env_check);
 
     let app_key = lookup_env(&dotenv, "APP_KEY");
     checks.push(evaluate_app_key(app_key.as_deref()));
 
-    // 3. Database connectivity
-    if let Some(db_url) = lookup_env(&dotenv, "DATABASE_URL") {
+    checks.extend(check_databases(&dotenv).await);
+
+    if let Some(redis_check) = check_redis(&dotenv).await {
+        checks.push(redis_check);
+    }
+
+    checks.push(check_search(&dotenv).await);
+    checks.push(check_container_runtime());
+    checks.push(check_git_hygiene(root).await);
+    checks.push(check_security_audit(root));
+
+    let report = DoctorReport::from_checks(checks);
+    print_doctor_report(&report, json_output)?;
+
+    if !report.ok {
+        anyhow::bail!("syathir doctor detected one or more failing checks");
+    }
+    Ok(())
+}
+
+fn check_project_manifest(root: &Path) -> DoctorCheck {
+    if root.join("Cargo.toml").exists() {
+        DoctorCheck {
+            name: "project".into(),
+            status: CheckStatus::Ok,
+            detail: format!("Cargo.toml found at {}", root.display()),
+        }
+    } else {
+        DoctorCheck {
+            name: "project".into(),
+            status: CheckStatus::Warn,
+            detail: format!("No Cargo.toml found in {}", root.display()),
+        }
+    }
+}
+
+async fn load_env_file(root: &Path) -> (DoctorCheck, HashMap<String, String>) {
+    let env_path = root.join(".env");
+    if !env_path.exists() {
+        return (
+            DoctorCheck {
+                name: "env_file".into(),
+                status: CheckStatus::Warn,
+                detail: ".env not found (using process environment)".into(),
+            },
+            HashMap::new(),
+        );
+    }
+    let content = tokio::fs::read_to_string(&env_path)
+        .await
+        .unwrap_or_default();
+    let check = DoctorCheck {
+        name: "env_file".into(),
+        status: CheckStatus::Ok,
+        detail: ".env present".into(),
+    };
+    (check, parse_dotenv_file(&content))
+}
+
+async fn ping_database(name: &str, url: &str, err_prefix: &str) -> DoctorCheck {
+    let ping = tokio::time::timeout(Duration::from_secs(5), syathir_orm::Db::connect(url)).await;
+    match ping {
+        Ok(Ok(_)) => DoctorCheck {
+            name: name.into(),
+            status: CheckStatus::Ok,
+            detail: "connected successfully".into(),
+        },
+        Ok(Err(e)) => DoctorCheck {
+            name: name.into(),
+            status: CheckStatus::Fail,
+            detail: format!("{err_prefix}connection failed: {e}"),
+        },
+        Err(_) => DoctorCheck {
+            name: name.into(),
+            status: CheckStatus::Fail,
+            detail: format!("{err_prefix}connection timed out after 5s"),
+        },
+    }
+}
+
+async fn check_databases(dotenv: &HashMap<String, String>) -> Vec<DoctorCheck> {
+    let mut checks = Vec::new();
+    if let Some(db_url) = lookup_env(dotenv, "DATABASE_URL") {
         if let Some(role_check) = evaluate_database_role(&db_url) {
             checks.push(role_check);
         }
-        let ping =
-            tokio::time::timeout(Duration::from_secs(5), syathir_orm::Db::connect(&db_url)).await;
-        match ping {
-            Ok(Ok(_)) => {
-                checks.push(DoctorCheck {
-                    name: "database".into(),
-                    status: CheckStatus::Ok,
-                    detail: "connected successfully".into(),
-                });
-            }
-            Ok(Err(e)) => checks.push(DoctorCheck {
-                name: "database".into(),
-                status: CheckStatus::Fail,
-                detail: format!("connection failed: {e}"),
-            }),
-            Err(_) => checks.push(DoctorCheck {
-                name: "database".into(),
-                status: CheckStatus::Fail,
-                detail: "connection timed out after 5s".into(),
-            }),
-        }
+        checks.push(ping_database("database", &db_url, "").await);
     } else {
         checks.push(evaluate_database_url_missing());
     }
 
-    // 3b. Read replica connectivity (if configured)
-    if let Some(replica_url) = lookup_env(&dotenv, "DATABASE_REPLICA_URL") {
-        let ping = tokio::time::timeout(
-            Duration::from_secs(5),
-            syathir_orm::Db::connect(&replica_url),
-        )
-        .await;
-        match ping {
-            Ok(Ok(_)) => checks.push(DoctorCheck {
-                name: "database_replica".into(),
-                status: CheckStatus::Ok,
-                detail: "connected successfully".into(),
-            }),
-            Ok(Err(e)) => checks.push(DoctorCheck {
-                name: "database_replica".into(),
-                status: CheckStatus::Fail,
-                detail: format!("replica connection failed: {e}"),
-            }),
-            Err(_) => checks.push(DoctorCheck {
-                name: "database_replica".into(),
-                status: CheckStatus::Fail,
-                detail: "replica connection timed out after 5s".into(),
-            }),
-        }
+    if let Some(replica_url) = lookup_env(dotenv, "DATABASE_REPLICA_URL") {
+        checks.push(ping_database("database_replica", &replica_url, "replica ").await);
     }
+    checks
+}
 
-    // 4. Redis connectivity
-    if let Some(redis_url) = lookup_env(&dotenv, "REDIS_URL") {
-        if let Some(addr) = extract_host_port(&redis_url, 6379) {
-            if tcp_reachable(&addr).await {
-                checks.push(DoctorCheck {
-                    name: "redis".into(),
-                    status: CheckStatus::Ok,
-                    detail: format!("reachable at {addr}"),
-                });
-            } else {
-                checks.push(DoctorCheck {
-                    name: "redis".into(),
-                    status: CheckStatus::Fail,
-                    detail: format!("unreachable at {addr}"),
-                });
-            }
-        }
-    } else {
-        checks.push(DoctorCheck {
+async fn check_redis(dotenv: &HashMap<String, String>) -> Option<DoctorCheck> {
+    let Some(redis_url) = lookup_env(dotenv, "REDIS_URL") else {
+        return Some(DoctorCheck {
             name: "redis".into(),
             status: CheckStatus::Ok,
             detail: "not configured (optional)".into(),
         });
-    }
+    };
+    let addr = extract_host_port(&redis_url, 6379)?;
+    let (status, detail) = if tcp_reachable(&addr).await {
+        (CheckStatus::Ok, format!("reachable at {addr}"))
+    } else {
+        (CheckStatus::Fail, format!("unreachable at {addr}"))
+    };
+    Some(DoctorCheck {
+        name: "redis".into(),
+        status,
+        detail,
+    })
+}
 
-    // 5. Search engine
-    let search_driver = lookup_env(&dotenv, "SEARCH_DRIVER")
+async fn check_search_endpoint(engine: &str, host: &str, default_port: u16) -> DoctorCheck {
+    let reachable = match extract_host_port(host, default_port) {
+        Some(addr) => tcp_reachable(&addr).await,
+        None => false,
+    };
+    let safe_host = syathir_core::proxy::redact_url_credentials(host);
+    DoctorCheck {
+        name: "search".into(),
+        status: if reachable {
+            CheckStatus::Ok
+        } else {
+            CheckStatus::Fail
+        },
+        detail: format!(
+            "{engine} ({safe_host}) {}",
+            if reachable {
+                "reachable"
+            } else {
+                "unreachable"
+            }
+        ),
+    }
+}
+
+async fn check_search(dotenv: &HashMap<String, String>) -> DoctorCheck {
+    let search_driver = lookup_env(dotenv, "SEARCH_DRIVER")
         .unwrap_or_else(|| syathir_core::DEFAULT_SEARCH_DRIVER.to_string());
     match search_driver.to_ascii_lowercase().as_str() {
-        "memory" | "database" => checks.push(DoctorCheck {
+        "memory" | "database" => DoctorCheck {
             name: "search".into(),
             status: CheckStatus::Ok,
             detail: format!("driver '{search_driver}' (embedded)"),
-        }),
+        },
         "meilisearch" => {
-            let host = lookup_env(&dotenv, "MEILISEARCH_HOST")
-                .or_else(|| lookup_env(&dotenv, "MEILISEARCH_URL"))
+            let host = lookup_env(dotenv, "MEILISEARCH_HOST")
+                .or_else(|| lookup_env(dotenv, "MEILISEARCH_URL"))
                 .unwrap_or_else(|| syathir_core::DEFAULT_MEILISEARCH_HOST.to_string());
-            let ok = extract_host_port(&host, 7700).map(|a| async move { tcp_reachable(&a).await });
-            let reachable = match ok {
-                Some(fut) => fut.await,
-                None => false,
-            };
-            checks.push(DoctorCheck {
-                name: "search".into(),
-                status: if reachable {
-                    CheckStatus::Ok
-                } else {
-                    CheckStatus::Fail
-                },
-                detail: format!(
-                    "meilisearch ({host}) {}",
-                    if reachable {
-                        "reachable"
-                    } else {
-                        "unreachable"
-                    }
-                ),
-            });
+            check_search_endpoint("meilisearch", &host, 7700).await
         }
         "opensearch" => {
-            let host = lookup_env(&dotenv, "OPENSEARCH_URL")
-                .or_else(|| lookup_env(&dotenv, "OPENSEARCH_HOST"))
+            let host = lookup_env(dotenv, "OPENSEARCH_URL")
+                .or_else(|| lookup_env(dotenv, "OPENSEARCH_HOST"))
                 .unwrap_or_else(|| syathir_core::DEFAULT_OPENSEARCH_URL.to_string());
-            let reachable = match extract_host_port(&host, 9200) {
-                Some(a) => tcp_reachable(&a).await,
-                None => false,
-            };
-            checks.push(DoctorCheck {
-                name: "search".into(),
-                status: if reachable {
-                    CheckStatus::Ok
-                } else {
-                    CheckStatus::Fail
-                },
-                detail: format!(
-                    "opensearch ({host}) {}",
-                    if reachable {
-                        "reachable"
-                    } else {
-                        "unreachable"
-                    }
-                ),
-            });
+            check_search_endpoint("opensearch", &host, 9200).await
         }
         "elasticsearch" => {
-            let host = lookup_env(&dotenv, "ELASTICSEARCH_URL")
-                .or_else(|| lookup_env(&dotenv, "ELASTICSEARCH_HOST"))
+            let host = lookup_env(dotenv, "ELASTICSEARCH_URL")
+                .or_else(|| lookup_env(dotenv, "ELASTICSEARCH_HOST"))
                 .unwrap_or_else(|| syathir_core::DEFAULT_ELASTICSEARCH_URL.to_string());
-            let reachable = match extract_host_port(&host, 9200) {
-                Some(a) => tcp_reachable(&a).await,
-                None => false,
-            };
-            checks.push(DoctorCheck {
-                name: "search".into(),
-                status: if reachable {
-                    CheckStatus::Ok
-                } else {
-                    CheckStatus::Fail
-                },
-                detail: format!(
-                    "elasticsearch ({host}) {}",
-                    if reachable {
-                        "reachable"
-                    } else {
-                        "unreachable"
-                    }
-                ),
-            });
+            check_search_endpoint("elasticsearch", &host, 9200).await
         }
-        other => checks.push(DoctorCheck {
+        other => DoctorCheck {
             name: "search".into(),
             status: CheckStatus::Fail,
             detail: format!("unsupported SEARCH_DRIVER '{other}'"),
-        }),
+        },
     }
+}
 
-    // 6. Container runtime (Docker / Podman)
-    if std::process::Command::new("docker")
-        .arg("info")
+fn command_succeeds(program: &str, args: &[&str]) -> bool {
+    std::process::Command::new(program)
+        .args(args)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-    {
-        checks.push(DoctorCheck {
+        .is_ok_and(|s| s.success())
+}
+
+fn check_container_runtime() -> DoctorCheck {
+    if command_succeeds("docker", &["info"]) {
+        DoctorCheck {
             name: "container_runtime".into(),
             status: CheckStatus::Ok,
             detail: "Docker daemon active".into(),
-        });
-    } else if std::process::Command::new("podman")
-        .arg("info")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-    {
-        checks.push(DoctorCheck {
+        }
+    } else if command_succeeds("podman", &["info"]) {
+        DoctorCheck {
             name: "container_runtime".into(),
             status: CheckStatus::Ok,
             detail: "Podman runtime active".into(),
-        });
+        }
     } else {
-        checks.push(DoctorCheck {
+        DoctorCheck {
             name: "container_runtime".into(),
             status: CheckStatus::Warn,
             detail: "No container runtime (Docker/Podman) detected".into(),
-        });
+        }
     }
+}
 
-    // 7. Git & secret hygiene (.env ignored)
-    let has_git = std::process::Command::new("git")
-        .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    let gitignore_protects_env = tokio::fs::read_to_string(root.join(".gitignore"))
-        .await
-        .map(|s| s.lines().any(|l| l.trim() == ".env"))
-        .unwrap_or(false);
-    checks.push(if !has_git {
-        DoctorCheck {
+async fn check_git_hygiene(root: &Path) -> DoctorCheck {
+    if !command_succeeds("git", &["--version"]) {
+        return DoctorCheck {
             name: "git_hygiene".into(),
             status: CheckStatus::Warn,
             detail: "git not found in PATH".into(),
-        }
-    } else if !gitignore_protects_env {
+        };
+    }
+    let gitignore_protects_env = tokio::fs::read_to_string(root.join(".gitignore"))
+        .await
+        .is_ok_and(|s| s.lines().any(|l| l.trim() == ".env"));
+    if !gitignore_protects_env {
         DoctorCheck {
             name: "git_hygiene".into(),
             status: CheckStatus::Fail,
@@ -457,89 +409,90 @@ pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
             status: CheckStatus::Ok,
             detail: "git available & .env protected in .gitignore".into(),
         }
-    });
+    }
+}
 
-    // 8. Dependency CVE scan (cargo-audit)
-    let has_cargo_audit = std::process::Command::new("cargo-audit")
-        .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !has_cargo_audit {
-        checks.push(DoctorCheck {
+fn parse_cargo_audit_vulns(stdout: &[u8], success: bool) -> u64 {
+    serde_json::from_slice::<serde_json::Value>(stdout)
+        .ok()
+        .and_then(|v| {
+            let found = v.pointer("/vulnerabilities/found")?.as_bool()?;
+            if found {
+                Some(
+                    v.pointer("/vulnerabilities/count")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(1),
+                )
+            } else {
+                Some(0)
+            }
+        })
+        .unwrap_or_else(|| u64::from(!success))
+}
+
+fn check_security_audit(root: &Path) -> DoctorCheck {
+    if !command_succeeds("cargo-audit", &["--version"]) {
+        return DoctorCheck {
             name: "security_audit".into(),
             status: CheckStatus::Warn,
             detail: "cargo-audit not installed (install via `cargo install cargo-audit`)".into(),
-        });
-    } else if root.join("Cargo.lock").exists() {
-        let out = std::process::Command::new("cargo-audit")
-            .args(["audit", "--json", "--file"])
-            .arg(root.join("Cargo.lock"))
-            .output();
-        match out {
-            Ok(res) => {
-                let vuln_count = serde_json::from_slice::<serde_json::Value>(&res.stdout)
-                    .ok()
-                    .and_then(|v| {
-                        v.pointer("/vulnerabilities/found")
-                            .and_then(|x| x.as_bool())
-                            .map(|found| {
-                                if found {
-                                    v.pointer("/vulnerabilities/count")
-                                        .and_then(|c| c.as_u64())
-                                        .unwrap_or(1)
-                                } else {
-                                    0
-                                }
-                            })
-                    })
-                    .unwrap_or(if res.status.success() { 0 } else { 1 });
-                if vuln_count == 0 {
-                    checks.push(DoctorCheck {
-                        name: "security_audit".into(),
-                        status: CheckStatus::Ok,
-                        detail: "cargo-audit: 0 known CVE vulnerabilities".into(),
-                    });
-                } else {
-                    checks.push(DoctorCheck {
-                        name: "security_audit".into(),
-                        status: CheckStatus::Fail,
-                        detail: format!("cargo-audit detected {vuln_count} CVE vulnerability(ies) — run `cargo audit`"),
-                    });
-                }
-            }
-            Err(e) => checks.push(DoctorCheck {
-                name: "security_audit".into(),
-                status: CheckStatus::Warn,
-                detail: format!("cargo-audit failed to run: {e}"),
-            }),
-        }
-    } else {
-        checks.push(DoctorCheck {
+        };
+    }
+
+    let lockfile = root.join("Cargo.lock");
+    if !lockfile.exists() {
+        return DoctorCheck {
             name: "security_audit".into(),
             status: CheckStatus::Ok,
             detail: "cargo-audit available (no Cargo.lock yet)".into(),
-        });
+        };
     }
 
-    let report = DoctorReport::from_checks(checks);
-    if json_output {
-        println!("{}", serde_json::to_string_pretty(&report)?);
-    } else {
-        println!("\x1b[1;36msyathir doctor\x1b[0m — environment preflight");
-        for c in &report.checks {
-            let badge = match c.status {
-                CheckStatus::Ok => "\x1b[1;32m[OK]\x1b[0m  ",
-                CheckStatus::Warn => "\x1b[1;33m[WARN]\x1b[0m",
-                CheckStatus::Fail => "\x1b[1;31m[FAIL]\x1b[0m",
-            };
-            println!("  {badge} {:<18} {}", c.name, c.detail);
+    let out = std::process::Command::new("cargo-audit")
+        .args(["audit", "--json", "--file"])
+        .arg(&lockfile)
+        .output();
+    match out {
+        Ok(res) => {
+            let vuln_count = parse_cargo_audit_vulns(&res.stdout, res.status.success());
+            if vuln_count == 0 {
+                DoctorCheck {
+                    name: "security_audit".into(),
+                    status: CheckStatus::Ok,
+                    detail: "cargo-audit: 0 known CVE vulnerabilities".into(),
+                }
+            } else {
+                DoctorCheck {
+                    name: "security_audit".into(),
+                    status: CheckStatus::Fail,
+                    detail: format!(
+                        "cargo-audit detected {vuln_count} CVE vulnerability(ies) — run `cargo audit`"
+                    ),
+                }
+            }
         }
+        Err(e) => DoctorCheck {
+            name: "security_audit".into(),
+            status: CheckStatus::Warn,
+            detail: format!("cargo-audit failed to run: {e}"),
+        },
     }
-    if !report.ok {
-        anyhow::bail!("syathir doctor detected one or more failing checks");
+}
+
+fn print_doctor_report(report: &DoctorReport, json_output: bool) -> Result<()> {
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(report)?);
+        return Ok(());
+    }
+
+    println!("\x1b[1;36msyathir doctor\x1b[0m — environment preflight");
+    for c in &report.checks {
+        let badge = match c.status {
+            CheckStatus::Ok => "\x1b[1;32m[OK]\x1b[0m  ",
+            CheckStatus::Warn => "\x1b[1;33m[WARN]\x1b[0m",
+            CheckStatus::Fail => "\x1b[1;31m[FAIL]\x1b[0m",
+        };
+        println!("  {badge} {:<18} {}", c.name, c.detail);
     }
     Ok(())
 }

@@ -26,8 +26,7 @@ const RESTART_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_sec
 fn now_unix_millis() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_millis())
 }
 
 pub fn signal_queue_restart(marker_path: impl AsRef<std::path::Path>) -> std::io::Result<u128> {
@@ -44,8 +43,7 @@ pub fn restart_requested_since(marker_path: &std::path::Path, started_at_ms: u12
     std::fs::read_to_string(marker_path)
         .ok()
         .and_then(|s| s.trim().parse::<u128>().ok())
-        .map(|ts| ts > started_at_ms)
-        .unwrap_or(false)
+        .is_some_and(|ts| ts > started_at_ms)
 }
 
 async fn restart_requested_since_async(marker_path: &std::path::Path, started_at_ms: u128) -> bool {
@@ -53,8 +51,7 @@ async fn restart_requested_since_async(marker_path: &std::path::Path, started_at
         .await
         .ok()
         .and_then(|s| s.trim().parse::<u128>().ok())
-        .map(|ts| ts > started_at_ms)
-        .unwrap_or(false)
+        .is_some_and(|ts| ts > started_at_ms)
 }
 
 pub fn signal_queue_pause(marker_path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
@@ -197,6 +194,7 @@ async fn wait_for_stop(
     }
 }
 
+/// `Worker` type for worker.
 #[derive(Clone)]
 pub struct Worker {
     queue: Arc<dyn Queue>,
@@ -222,6 +220,12 @@ struct WorkerLoopOptions<'a> {
     max_memory_bytes: Option<usize>,
     max_jobs: Option<usize>,
     cancel_poll_on_stop: bool,
+}
+
+enum JobStep {
+    Empty,
+    Succeeded,
+    Failed(SyathirError),
 }
 
 impl Worker {
@@ -292,10 +296,7 @@ impl Worker {
     }
 
     pub fn is_paused(&self) -> bool {
-        self.pause_file
-            .as_deref()
-            .map(is_queue_paused)
-            .unwrap_or(false)
+        self.pause_file.as_deref().is_some_and(is_queue_paused)
     }
 
     async fn is_paused_async(&self) -> bool {
@@ -321,11 +322,19 @@ impl Worker {
     }
 
     pub async fn process_next(&self) -> Result<bool> {
+        match self.process_next_outcome().await? {
+            JobStep::Succeeded => Ok(true),
+            JobStep::Empty => Ok(false),
+            JobStep::Failed(err) => Err(err),
+        }
+    }
+
+    async fn process_next_outcome(&self) -> Result<JobStep> {
         let maybe_job = self.queue.pop().await?;
         match maybe_job {
             Some(job) => {
                 let name = job.job_name().to_string();
-                let job_id = job.job_id().map(|s| s.to_string());
+                let job_id = job.job_id().map(std::string::ToString::to_string);
                 let attempts = job.attempts();
                 let max_attempts = job.max_retries().max(1);
                 let backoff_ms = job.base_backoff_ms();
@@ -372,7 +381,9 @@ impl Worker {
                         LeaseHeartbeatGuard(Some(tokio::spawn(async move {
                             loop {
                                 tokio::time::sleep(hb_iv).await;
-                                if let Err(err) = hb_q.extend_lease(&hb_id).await {
+                                if let Err(err) =
+                                    hb_q.extend_lease_fenced(&hb_id, Some(attempts)).await
+                                {
                                     tracing::warn!(job_id = %hb_id, error = %err, "Failed to extend queue job lease");
                                 }
                             }
@@ -411,20 +422,48 @@ impl Worker {
 
                 if let Some(h) = _hb_guard.0.take() {
                     h.abort();
+                    let _ = h.await;
                 }
 
                 match handle_res {
                     Ok(()) => {
                         tracing::info!(job = %name, "queue worker job completed successfully");
                         if let Some(ref id) = job_id {
-                            self.queue.ack(id).await?;
+                            let mut last_err = None;
+                            for retry in 0..3u32 {
+                                match self.queue.ack_fenced(id, Some(attempts)).await {
+                                    Ok(()) => {
+                                        last_err = None;
+                                        break;
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            job_id = %id,
+                                            job = %name,
+                                            attempt = retry + 1,
+                                            error = %err,
+                                            "transient error acknowledging completed job"
+                                        );
+                                        last_err = Some(err);
+                                        if retry < 2 {
+                                            tokio::time::sleep(std::time::Duration::from_millis(
+                                                50 * u64::from(retry + 1),
+                                            ))
+                                            .await;
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(err) = last_err {
+                                return Ok(JobStep::Failed(err));
+                            }
                         }
-                        Ok(true)
+                        Ok(JobStep::Succeeded)
                     }
                     Err(err) => {
                         let err_msg = err.to_string();
                         tracing::error!(job = %name, attempt = attempts, error = %err_msg, "queue worker job failed");
-                        let (should_retry, delay_ms) = match retry_policy {
+                        let (should_retry, mut delay_ms) = match retry_policy {
                             Some(ref policy) => (
                                 policy.should_retry(&err, attempts),
                                 policy.delay_for_attempt(attempts).as_millis() as u64,
@@ -434,12 +473,40 @@ impl Worker {
                                 calculate_backoff_ms(attempts, backoff_ms),
                             ),
                         };
+                        // Honor explicit cooldown duration from ThrottlesExceptions / rate-limit errors.
+                        if let syathir_core::SyathirError::TooManyRequests(secs) = err {
+                            if secs > 0 {
+                                delay_ms = delay_ms.max(secs.saturating_mul(1000));
+                            }
+                        }
 
                         if let Some(ref id) = job_id {
                             if should_retry {
-                                if let Err(fail_err) =
-                                    self.queue.fail(id, &err_msg, Some(delay_ms)).await
-                                {
+                                let mut last_fail_err = None;
+                                for retry in 0..3u32 {
+                                    match self
+                                        .queue
+                                        .fail_fenced(id, Some(attempts), &err_msg, Some(delay_ms))
+                                        .await
+                                    {
+                                        Ok(()) => {
+                                            last_fail_err = None;
+                                            break;
+                                        }
+                                        Err(fail_err) => {
+                                            last_fail_err = Some(fail_err);
+                                            if retry < 2 {
+                                                tokio::time::sleep(
+                                                    std::time::Duration::from_millis(
+                                                        50 * u64::from(retry + 1),
+                                                    ),
+                                                )
+                                                .await;
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(fail_err) = last_fail_err {
                                     tracing::error!(
                                         job_id = %id,
                                         job = %name,
@@ -448,7 +515,31 @@ impl Worker {
                                     );
                                 }
                             } else {
-                                if let Err(dlq_err) = self.queue.dead_letter(id, &err_msg).await {
+                                let mut last_dlq_err = None;
+                                for retry in 0..3u32 {
+                                    match self
+                                        .queue
+                                        .dead_letter_fenced(id, Some(attempts), &err_msg)
+                                        .await
+                                    {
+                                        Ok(()) => {
+                                            last_dlq_err = None;
+                                            break;
+                                        }
+                                        Err(dlq_err) => {
+                                            last_dlq_err = Some(dlq_err);
+                                            if retry < 2 {
+                                                tokio::time::sleep(
+                                                    std::time::Duration::from_millis(
+                                                        50 * u64::from(retry + 1),
+                                                    ),
+                                                )
+                                                .await;
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(dlq_err) = last_dlq_err {
                                     tracing::error!(
                                         job_id = %id,
                                         job = %name,
@@ -481,11 +572,11 @@ impl Worker {
                             });
                             dispatch_alerts(&self.alert_sinks, &ev).await;
                         }
-                        Err(err)
+                        Ok(JobStep::Failed(err))
                     }
                 }
             }
-            None => Ok(false),
+            None => Ok(JobStep::Empty),
         }
     }
 
@@ -496,15 +587,19 @@ impl Worker {
                 tokio::time::sleep(self.sleep_interval).await;
                 continue;
             }
-            match self.process_next().await {
-                Ok(true) => {
+            match self.process_next_outcome().await {
+                Ok(JobStep::Succeeded) => {
                     continue;
                 }
-                Ok(false) => {
+                Ok(JobStep::Failed(err)) => {
+                    tracing::warn!(error = %err, "job failed, continuing to next job");
+                    continue;
+                }
+                Ok(JobStep::Empty) => {
                     tokio::time::sleep(self.sleep_interval).await;
                 }
                 Err(err) => {
-                    tracing::warn!(error = %err, "error processing job, backing off");
+                    tracing::warn!(error = %err, "error polling queue, backing off");
                     tokio::time::sleep(self.sleep_interval).await;
                 }
             }
@@ -561,10 +656,8 @@ impl Worker {
                 }
                 continue;
             }
-            let _ = cancel_poll_on_stop;
-            let job_res = self.process_next().await;
-            match job_res {
-                Ok(true) => {
+            match self.process_next_outcome().await {
+                Ok(JobStep::Succeeded) => {
                     let count = jobs_processed.fetch_add(1, Ordering::SeqCst) + 1;
                     if let Some(limit) = max_jobs {
                         if count >= limit {
@@ -584,14 +677,35 @@ impl Worker {
                     }
                     continue;
                 }
-                Ok(false) => {
+                Ok(JobStep::Failed(err)) => {
+                    tracing::warn!(?worker_id, error = %err, "Worker job failed");
+                    let count = jobs_processed.fetch_add(1, Ordering::SeqCst) + 1;
+                    if let Some(limit) = max_jobs {
+                        if count >= limit {
+                            tracing::info!(
+                                ?worker_id,
+                                jobs = count,
+                                limit,
+                                "Worker reached max_jobs limit. Exiting..."
+                            );
+                            shutdown.store(true, Ordering::Release);
+                            shutdown_notify.notify_waiters();
+                            break;
+                        }
+                    }
+                    if cancel_poll_on_stop && shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
+                    continue;
+                }
+                Ok(JobStep::Empty) => {
                     if Self::sleep_or_shutdown(self.sleep_interval, shutdown, shutdown_notify).await
                     {
                         break;
                     }
                 }
                 Err(err) => {
-                    tracing::warn!(?worker_id, error = %err, "Worker encountered error, backing off");
+                    tracing::warn!(?worker_id, error = %err, "Worker encountered queue poll error, backing off");
                     if Self::sleep_or_shutdown(self.sleep_interval, shutdown, shutdown_notify).await
                     {
                         break;
@@ -631,35 +745,58 @@ impl Worker {
             tracing::info!("Queue worker daemon running (Ctrl+C / SIGTERM / `syathir queue restart` to stop)...");
             let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let shutdown_notify = Arc::new(tokio::sync::Notify::new());
-            let shutdown_clone = shutdown.clone();
-            let notify_clone = shutdown_notify.clone();
-            let stop_listener = tokio::spawn(async move {
-                let reason = wait_for_stop(restart_file, started_at_ms, external_stop).await;
-                tracing::info!(
-                    reason,
-                    "Stop signal received. Finishing current job, then shutting down..."
-                );
-                shutdown_clone.store(true, Ordering::Release);
-                notify_clone.notify_waiters();
-            });
-
             let jobs_processed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let started_instant = std::time::Instant::now();
 
-            self.run_worker_loop(WorkerLoopOptions {
-                worker_id: None,
-                shutdown: &shutdown,
-                shutdown_notify: &shutdown_notify,
-                jobs_processed: &jobs_processed,
-                started_instant,
-                max_time: self.max_time,
-                max_memory_bytes: self.max_memory_bytes,
-                max_jobs: self.max_jobs,
-                cancel_poll_on_stop: true,
-            })
-            .await;
+            let worker = self.clone();
+            let stop_flag = shutdown.clone();
+            let notify = shutdown_notify.clone();
+            let jobs_counter = jobs_processed.clone();
+            // Use JoinSet so dropping/cancelling `run_pool_inner` aborts the worker task
+            // instead of detaching and leaking it.
+            let mut single_set = tokio::task::JoinSet::new();
+            single_set.spawn(async move {
+                worker
+                    .run_worker_loop(WorkerLoopOptions {
+                        worker_id: None,
+                        shutdown: &stop_flag,
+                        shutdown_notify: &notify,
+                        jobs_processed: &jobs_counter,
+                        started_instant,
+                        max_time: worker.max_time,
+                        max_memory_bytes: worker.max_memory_bytes,
+                        max_jobs: worker.max_jobs,
+                        cancel_poll_on_stop: true,
+                    })
+                    .await;
+            });
 
-            stop_listener.abort();
+            let stop_reason: Option<&'static str> = tokio::select! {
+                reason = wait_for_stop(restart_file, started_at_ms, external_stop) => Some(reason),
+                _ = single_set.join_next() => None,
+            };
+
+            if let Some(reason) = stop_reason {
+                let drain_timeout = self.drain_timeout;
+                tracing::info!(
+                    reason,
+                    ?drain_timeout,
+                    "Stop signal received. Finishing current job, then shutting down..."
+                );
+                shutdown.store(true, Ordering::Release);
+                shutdown_notify.notify_waiters();
+                if tokio::time::timeout(drain_timeout, single_set.join_next())
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!(
+                        ?drain_timeout,
+                        "Queue worker drain timeout elapsed; aborting in-flight job."
+                    );
+                    single_set.abort_all();
+                }
+            }
+
             tracing::info!("Queue worker stopped gracefully.");
             return Ok(());
         }
@@ -688,7 +825,7 @@ impl Worker {
             let notify = shutdown_notify.clone();
             let jobs_counter = jobs_processed.clone();
             set.spawn(async move {
-                let mut worker = Worker::new(queue)
+                let mut worker = Self::new(queue)
                     .with_sleep_interval(sleep_interval)
                     .with_lease_heartbeat_interval(lease_hb)
                     .with_drain_timeout(drain_timeout)

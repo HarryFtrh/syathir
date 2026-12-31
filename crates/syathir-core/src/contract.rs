@@ -1,3 +1,4 @@
+/// Trait defining `DomainEvent` behavior for contract.
 pub trait DomainEvent: Send + Sync + 'static {
     fn event_name() -> &'static str
     where

@@ -2,6 +2,7 @@ use crate::event::bus::EventBus;
 use crate::event::Event;
 use std::sync::Arc;
 
+/// `EventFake` type for fake.
 #[derive(Clone)]
 pub struct EventFake {
     inner: EventBus,

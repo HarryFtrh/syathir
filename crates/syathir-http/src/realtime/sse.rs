@@ -14,6 +14,7 @@ use serde::Serialize;
 
 pub const HEADER_LAST_EVENT_ID: &str = "last-event-id";
 
+/// `LastEventId` type for sse.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LastEventId(pub Option<String>);
 
@@ -56,6 +57,7 @@ fn format_sse_item<E: std::error::Error>(item: Result<SseEvent, E>) -> Result<St
     }
 }
 
+/// Event or record entry `SseEvent` for sse.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SseEvent {
     data: String,
@@ -147,6 +149,7 @@ impl SseEvent {
     }
 }
 
+/// `SseStream` type for sse.
 pub struct SseStream<S> {
     stream: S,
     keep_alive_interval: Option<Duration>,
@@ -229,6 +232,7 @@ struct ReplayEntry {
 #[derive(Default)]
 struct ReplayState {
     channels: HashMap<String, VecDeque<ReplayEntry>>,
+    global_order: VecDeque<(u64, String)>,
     total_bytes: usize,
 }
 
@@ -243,6 +247,7 @@ fn approx_event_bytes(event: &SseEvent) -> usize {
         + std::mem::size_of::<SseEvent>()
 }
 
+/// `SseReplayBuffer` type for sse.
 #[derive(Clone)]
 pub struct SseReplayBuffer {
     state: Arc<tokio::sync::RwLock<ReplayState>>,
@@ -309,22 +314,18 @@ impl SseReplayBuffer {
             }
         }
         while state.total_bytes.saturating_add(entry_bytes) > self.max_bytes {
-            let oldest_ch = state
-                .channels
-                .iter()
-                .filter_map(|(ch, q)| q.front().map(|e| (ch.clone(), e.seq)))
-                .min_by_key(|(_, seq)| *seq)
-                .map(|(ch, _)| ch);
-            let Some(ch_key) = oldest_ch else {
+            let Some((oldest_seq, ch_key)) = state.global_order.pop_front() else {
                 break;
             };
             let mut evicted_bytes = 0usize;
             let mut remove_channel = false;
             if let Some(q) = state.channels.get_mut(&ch_key) {
-                if let Some(evicted) = q.pop_front() {
-                    evicted_bytes = evicted.bytes;
+                if q.front().is_some_and(|e| e.seq == oldest_seq) {
+                    if let Some(evicted) = q.pop_front() {
+                        evicted_bytes = evicted.bytes;
+                    }
+                    remove_channel = q.is_empty();
                 }
-                remove_channel = q.is_empty();
             }
             if evicted_bytes > 0 {
                 state.total_bytes = state.total_bytes.saturating_sub(evicted_bytes);
@@ -347,10 +348,22 @@ impl SseReplayBuffer {
                 bytes: entry_bytes,
             });
         }
+        state.global_order.push_back((id_num, channel.to_string()));
         state.total_bytes = state
             .total_bytes
             .saturating_sub(evicted_channel_bytes)
             .saturating_add(entry_bytes);
+        let state = &mut *state;
+        let live_entries: usize = state.channels.values().map(VecDeque::len).sum();
+        if state.global_order.len() > live_entries.saturating_mul(2).saturating_add(64) {
+            let channels = &state.channels;
+            state.global_order.retain(|(seq, ch)| {
+                channels
+                    .get(ch)
+                    .and_then(VecDeque::front)
+                    .is_some_and(|front| *seq >= front.seq)
+            });
+        }
         event
     }
 
@@ -365,8 +378,9 @@ impl SseReplayBuffer {
         let Some(buf) = state.channels.get(channel) else {
             return Vec::new();
         };
+        let start = buf.partition_point(|entry| entry.seq <= since_seq);
         buf.iter()
-            .filter(|entry| entry.seq > since_seq)
+            .skip(start)
             .map(|entry| entry.event.clone())
             .collect()
     }
@@ -423,7 +437,7 @@ pub async fn collect_sse_bytes(
                 let take = (max_bytes - buf.len()).min(chunk.len());
                 buf.extend_from_slice(&chunk[..take]);
             }
-            Ok(Some(Err(_))) | Ok(None) | Err(_) => break,
+            Ok(Some(Err(_)) | None) | Err(_) => break,
         }
     }
     axum::body::Bytes::from(buf)
@@ -618,5 +632,23 @@ mod tests {
         let huge = buffer.push("feed", SseEvent::new("y".repeat(4096))).await;
         assert!(huge.id.is_some());
         assert!(buffer.total_bytes().await <= cap);
+    }
+
+    #[tokio::test]
+    async fn test_sse_replay_buffer_compacts_global_order_under_per_channel_eviction() {
+        let buffer = SseReplayBuffer::new(16).with_max_bytes(1024 * 1024);
+        for i in 0..500 {
+            buffer
+                .push("hot-channel", SseEvent::new(format!("msg-{i}")))
+                .await;
+        }
+        let state = buffer.state.read().await;
+        let live = state.channels.get("hot-channel").unwrap().len();
+        assert_eq!(live, 16);
+        assert!(
+            state.global_order.len() <= live * 2 + 64,
+            "global_order grew unbounded: {}",
+            state.global_order.len()
+        );
     }
 }

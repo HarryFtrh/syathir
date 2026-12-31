@@ -6,6 +6,7 @@ use super::defaults::*;
 use super::{Env, EnvSource};
 use crate::error::{Result, SyathirError};
 
+/// Configuration options for `ServerConfig` in server.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerConfig {
     pub name: String,
@@ -43,10 +44,7 @@ impl ServerConfig {
     }
 
     pub(super) fn from_source(src: &EnvSource<'_>, strict: bool) -> Result<Self> {
-        let env = src
-            .var("APP_ENV")
-            .map(|v| Env::parse(&v))
-            .unwrap_or(Env::Local);
+        let env = src.var("APP_ENV").map_or(Env::Local, |v| Env::parse(&v));
         let trusted_proxies = src
             .var("TRUSTED_PROXIES")
             .or_else(|| src.var("APP_TRUSTED_PROXIES"))
@@ -75,6 +73,7 @@ impl Default for ServerConfig {
     }
 }
 
+/// Configuration options for `LimiterConfig` in server.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LimiterConfig {
     pub max: u32,
@@ -129,6 +128,7 @@ impl Default for LimiterConfig {
     }
 }
 
+/// Configuration options for `CorsConfig` in server.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CorsConfig {
     pub allowed_origins: Vec<String>,
@@ -154,10 +154,10 @@ impl CorsConfig {
                 .var("CORS_ALLOWED_ORIGINS")
                 .map(|s| super::split_csv(&s))
                 .unwrap_or_default(),
-            allowed_methods: src
-                .var("CORS_ALLOWED_METHODS")
-                .map(|s| super::split_csv(&s))
-                .unwrap_or_else(|| super::split_csv(DEFAULT_CORS_ALLOWED_METHODS)),
+            allowed_methods: src.var("CORS_ALLOWED_METHODS").map_or_else(
+                || super::split_csv(DEFAULT_CORS_ALLOWED_METHODS),
+                |s| super::split_csv(&s),
+            ),
             allowed_headers: src
                 .var("CORS_ALLOWED_HEADERS")
                 .map(|s| super::split_csv(&s))
@@ -167,6 +167,7 @@ impl CorsConfig {
     }
 }
 
+/// Configuration options for `SecurityConfig` in server.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecurityConfig {
     pub body_limit_bytes: usize,

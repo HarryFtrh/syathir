@@ -20,14 +20,6 @@ pub use crate::enqueue;
 pub use crate::AppAuthExt;
 #[cfg(feature = "telemetry")]
 pub use crate::AppTelemetryExt;
-pub use crate::{AppCoreExt, AppI18nExt};
-#[cfg(feature = "inertia")]
-pub use crate::{AppInertiaExt, AppViewExt};
-#[cfg(feature = "services")]
-pub use crate::{
-    AppCacheExt, AppEventExt, AppFeatureExt, AppLimiterExt, AppMailExt, AppNotifyExt, AppQueueExt,
-    AppScheduleExt, AppSearchExt, AppStorageExt,
-};
 pub use crate::{
     current_trace_context, current_trace_headers, env_bool, env_or, env_parse, env_required,
     with_trace_context, ActiveTrace, AppConfig, AuthConfig, CacheConfig, CorsConfig,
@@ -35,8 +27,16 @@ pub use crate::{
     ServerConfig, ServiceContainer, StorageConfig, SyathirError, UuidV7, W3cBaggage,
     W3cTraceContext,
 };
+#[cfg(feature = "services")]
+pub use crate::{
+    AppAuditExt, AppCacheExt, AppEventExt, AppFeatureExt, AppLimiterExt, AppMailExt, AppNotifyExt,
+    AppQueueExt, AppScheduleExt, AppSearchExt, AppStorageExt,
+};
+pub use crate::{AppCoreExt, AppI18nExt};
 #[cfg(feature = "orm")]
 pub use crate::{AppDatabaseExt, RouteGroupAutoCrudExt};
+#[cfg(feature = "inertia")]
+pub use crate::{AppInertiaExt, AppViewExt};
 
 pub use syathir_http::{
     browser_reports_handler, client_hints_middleware, early_data_middleware, BrowserReport,
@@ -57,13 +57,14 @@ pub use syathir_auth::RedisTokenStore;
 pub use syathir_auth::{
     auth_router, bearer_auth, build_clear_session_cookie, build_session_cookie, define_policy,
     extract_session_token, generate_email_verification_token, generate_magic_link_token,
-    generate_reset_token, hash_password, require_active_user, require_auth, require_verified_email,
-    verify_email_verification_token, verify_magic_link_token, verify_password, verify_reset_token,
-    Argon2Hasher, Auth, AuthUser, Authorizable, Authorized, Credentials, CurrentUser,
-    DeviceSession, Gate, Hasher, ImpersonationAuditEvent, ImpersonationContext, JwksKey, JwksSet,
-    LoginThrottler, MaybeUser, MemoryTokenStore, MemoryUserProvider, PermissionSpec, Policy,
-    PolicyRule, RbacPolicy, RequirePermission, RequireRole, RoleSpec, SessionRegistry,
-    ThrottleConfig, TokenStore, Totp, User, UserProvider, UserRecord, SESSION_COOKIE_NAME,
+    generate_reset_token, hash_password, hash_password_async, require_active_user, require_auth,
+    require_verified_email, verify_email_verification_token, verify_magic_link_token,
+    verify_password, verify_password_async, verify_reset_token, Argon2Hasher, Auth, AuthUser,
+    Authorizable, Authorized, Credentials, CurrentUser, DeviceSession, Gate, Hasher,
+    ImpersonationAuditEvent, ImpersonationContext, JwksKey, JwksSet, LoginThrottler, MaybeUser,
+    MemoryTokenStore, MemoryUserProvider, PermissionSpec, Policy, PolicyRule, RbacPolicy,
+    RequirePermission, RequireRole, RoleSpec, SessionRegistry, ThrottleConfig, TokenStore, Totp,
+    User, UserProvider, UserRecord, SESSION_COOKIE_NAME,
 };
 #[cfg(feature = "auth")]
 pub use syathir_auth::{
@@ -103,35 +104,39 @@ pub use syathir_http::i18n::{
 };
 #[cfg(feature = "inertia")]
 pub use syathir_http::inertia::{
-    Inertia, InertiaConfig, InertiaError, InertiaPage, InertiaResponse, InertiaSharedProps,
+    build_clear_flash_cookie, decode_flash_cookie, encode_flash_cookie, FlashPayload, Inertia,
+    InertiaConfig, InertiaError, InertiaPage, InertiaResponse, InertiaSharedProps,
+    FLASH_COOKIE_NAME,
 };
+#[cfg(all(feature = "documents", feature = "http-client"))]
+pub use syathir_http::GotenbergPdfRenderer;
 pub use syathir_http::{
     any, api_version_middleware, bad_request, conflict, connection_drain_middleware, created,
-    csv_response, define_routes, delete, forbidden, from_fn, from_fn_with_state, get, head, header,
-    internal_error, ndjson, no_content, not_found, ok, options, patch, post, put,
-    render_scalar_html, render_sitemap_xml, render_swagger_html, robots_txt_router,
-    serve_realtime_ws_stream, serve_router, serve_router_on, signed_middleware, sitemap_xml_router,
-    static_mime_for_ext, trace, unauthorized, unprocessable, xlsx_response, AcmeChallengeStore,
-    AcmeConfig, ApiError, ApiResponse, ApiResult, ApiVersion, ApiVersionConfig, ApiVersionStrategy,
-    App, AppendHeaders, Body, BranchScope, BroadcastHub, BroadcastMessage, ByteRange, Bytes,
-    CacheControl, ClientCert, ClientIp, ComponentHealth, ConnectInfo, ConnectionDrainState,
-    ContentDisposition, CreatedResult, CsrfConfig, CsrfProtection, CsrfToken, CsvBuilder, CsvStream, csv_stream,
-    DispositionType, Extension, FileResponse, Form, FromRequest, FromRequestParts,
-    GrantedPermissions, HeaderMap, HeaderName, HeaderValue, HealthCheckRegistry, HealthReport,
-    HealthStatus, Html, HttpResult, IdempotencyStore, Inject, IntoResponse, IsolationScopes, Json,
-    LastEventId, LocationContext, LocationScope, MatchedPath, MaybeClientCert, Method,
-    MethodFilter, MethodRouter, Multipart, Ndjson, NdjsonStream, Next, OpenApiSchema, OptionApiExt,
-    OptionalLocationContext, OptionalScopeContext, OptionalTenantContext, OrganizationScope,
-    OriginalUri, PageSize, PaginationParams, Path, PresenceDiff, PresenceMember, PresenceTracker,
-    PrintDocument, Query, QueryScope, RawQuery, RealtimeCommand, RealtimeServerFrame,
-    RealtimeSession, Redirect, Request, RequestParts, RequireClientCert, Response, ResultApiExt,
-    RobotsConfig, RobotsGroup, Route, RouteGroup, Router, ScopeContext, ScopeMarker,
-    SecurityTxtConfig, ServiceMeshScope, SitemapUrl, SortDirection, State, StatusCode,
-    SubdomainScope, SubdomainTenancyConfig, TenantContext, TenantScope, TrustedScopeHeaders, Uri,
-    ValidSignature, WebSocketHub, WithCacheControl, WorkspaceScope, WsMessage, XlsxBuilder,
-    XlsxCell, ACCEPT_RANGES_BYTES, HEADER_CLIENT_CERT, HEADER_CLIENT_CERT_CHAIN,
-    HEADER_LAST_EVENT_ID, HEADER_WEBHOOK_ID, HEADER_WEBHOOK_SIGNATURE, HEADER_WEBHOOK_TIMESTAMP,
-    HEALTH_JSON_MIME, JSONLINES_MIME, NDJSON_MIME,
+    csv_response, csv_stream, define_routes, delete, forbidden, from_fn, from_fn_with_state, get,
+    head, header, internal_error, ndjson, no_content, not_found, ok, options, patch, post, put,
+    render_scalar_html, render_sitemap_xml, render_swagger_html, resolve_request_client_ip,
+    robots_txt_router, serve_realtime_ws_stream, serve_router, serve_router_on, signed_middleware,
+    sitemap_xml_router, static_mime_for_ext, trace, unauthorized, unprocessable, xlsx_response,
+    AcmeChallengeStore, AcmeConfig, ApiError, ApiResponse, ApiResult, ApiVersion, ApiVersionConfig,
+    ApiVersionStrategy, App, AppendHeaders, Body, BranchScope, BroadcastHub, BroadcastMessage,
+    ByteRange, Bytes, CacheControl, ClientCert, ClientIp, ComponentHealth, ConnectInfo,
+    ConnectionDrainState, ContentDisposition, CreatedResult, CsrfConfig, CsrfProtection, CsrfToken,
+    CsvBuilder, CsvStream, DispositionType, Extension, FileResponse, Form, FromRequest,
+    FromRequestParts, GrantedPermissions, HeaderMap, HeaderName, HeaderValue, HealthCheckRegistry,
+    HealthReport, HealthStatus, Html, HttpResult, IdempotencyStore, Inject, IntoResponse,
+    IsolationScopes, Json, LastEventId, LocationContext, LocationScope, MatchedPath,
+    MaybeClientCert, Method, MethodFilter, MethodRouter, Multipart, Ndjson, NdjsonStream, Next,
+    OpenApiSchema, OptionApiExt, OptionalLocationContext, OptionalScopeContext,
+    OptionalTenantContext, OrganizationScope, OriginalUri, PageSize, PaginationParams, Path,
+    PresenceDiff, PresenceMember, PresenceTracker, PrintDocument, Query, QueryScope, RawQuery,
+    RealtimeCommand, RealtimeServerFrame, RealtimeSession, Redirect, Request, RequestParts,
+    RequireClientCert, Response, ResultApiExt, RobotsConfig, RobotsGroup, Route, RouteGroup,
+    Router, ScopeContext, ScopeMarker, SecurityTxtConfig, ServiceMeshScope, SitemapUrl,
+    SortDirection, State, StatusCode, SubdomainScope, SubdomainTenancyConfig, TenantContext,
+    TenantScope, TrustedScopeHeaders, Uri, ValidSignature, WebSocketHub, WithCacheControl,
+    WorkspaceScope, WsMessage, XlsxBuilder, XlsxCell, ACCEPT_RANGES_BYTES, HEADER_CLIENT_CERT,
+    HEADER_CLIENT_CERT_CHAIN, HEADER_LAST_EVENT_ID, HEADER_WEBHOOK_ID, HEADER_WEBHOOK_SIGNATURE,
+    HEADER_WEBHOOK_TIMESTAMP, HEALTH_JSON_MIME, JSONLINES_MIME, NDJSON_MIME,
 };
 #[cfg(feature = "documents")]
 pub use syathir_http::{
@@ -139,8 +144,6 @@ pub use syathir_http::{
     BarcodeKind, CsvImportOptions, CsvSheet, EcLevel, PdfDocument, PdfPageSize, QrCode,
     XlsxImportOptions, XlsxSheet, XlsxWorkbook,
 };
-#[cfg(all(feature = "documents", feature = "http-client"))]
-pub use syathir_http::GotenbergPdfRenderer;
 #[cfg(feature = "orm")]
 pub use syathir_orm::{
     boot_database, boot_database_url, boot_sqlite, chrono, create_range_partition,
@@ -149,12 +152,12 @@ pub use syathir_orm::{
     refresh_materialized_view, rollback, AuditLog, AuditLogger, Auditable, Backend, Blueprint,
     Column, ColumnDef, CompatibleParam, ConnectionTrait, CursorPage, CursorPoint, CursorQuery,
     DatabaseBackend, DatabaseConnection, DatabaseTransaction, Db, DbErr, DbExec, DbManager,
-    DbOptions, DbRule, Decimal, EagerSchema, ExecResult, FromQueryResult, FromRow, FromRowValue, RoundingMode,
+    DbOptions, DbRule, Decimal, EagerSchema, ExecResult, FromQueryResult, FromRow, FromRowValue,
     GlobalScope, IntoParam, IntoParams, IsolationLevel, KeysetPage, MemoryStore, Migration,
     MigrationWarning, Migrator, Model, ModelQuery, NPlusOneAlert, Page, ProfilerReport,
     QueryBuilder, QueryProfiler, QueryRecord, QueryResult, Record, RelationKind, RelationSpec,
-    ReplicatedDb, Row, RowExt, RustMigrator, Schema, SchemaStatement, ScopedDb, ScopedTx,
-    SimplePage, SoftDeletable, SoftDeleteQuery, SqlBuilder, SqlExt, SqlSeeder, Statement,
+    ReplicatedDb, RoundingMode, Row, RowExt, RustMigrator, Schema, SchemaStatement, ScopedDb,
+    ScopedTx, SimplePage, SoftDeletable, SoftDeleteQuery, SqlBuilder, SqlExt, SqlSeeder, Statement,
     TransactionTrait, TryGetable, Tx, TxOptions, Uuid, Value, WhereGroup, MAX_PER_PAGE,
 };
 #[cfg(all(feature = "orm", feature = "clickhouse"))]
@@ -180,7 +183,8 @@ pub use syathir_services::limiter::{
 pub use syathir_services::mail::SmtpMailer;
 #[cfg(feature = "services")]
 pub use syathir_services::mail::{
-    register_mail_jobs, Mail, Mailable, Message, PendingMail, SendQueuedMailJob, SmtpConfig,
+    register_mail_jobs, Mail, MailTemplate, Mailable, Message, PendingMail, SendQueuedMailJob,
+    SmtpConfig,
 };
 #[cfg(all(feature = "services", feature = "http-client"))]
 pub use syathir_services::mail::{HttpMailProvider, HttpMailer};
@@ -190,9 +194,9 @@ pub use syathir_services::notify::channels::{
 };
 #[cfg(feature = "services")]
 pub use syathir_services::notify::{
-    Channel, CustomChannel, DatabaseChannel, DatabaseNotification, LogDatabase, LogWebhookChannel,
-    MemoryDatabase, MemoryWebhookChannel, Notifiable, Notification, Notifier, SqlDatabaseChannel,
-    WebhookChannel,
+    BroadcastChannel, BroadcastPublisher, Channel, CustomChannel, DatabaseChannel,
+    DatabaseNotification, LogDatabase, LogWebhookChannel, MemoryDatabase, MemoryWebhookChannel,
+    Notifiable, Notification, Notifier, SqlDatabaseChannel, WebhookChannel,
 };
 
 #[cfg(feature = "orm")]
@@ -215,13 +219,13 @@ pub mod __private {
     pub use serde_json;
     pub use tokio;
 }
+#[cfg(all(feature = "services", feature = "http-client"))]
+pub use syathir_services::alerts::WebhookAlertSink;
 #[cfg(feature = "services")]
 pub use syathir_services::alerts::{
     AlertEvent, AlertKind, AlertSeverity, AlertSource, CallbackAlertSink, InMemoryAlertSink,
     NotifierAlertSink, ScheduleAlertSink, TracingAlertSink,
 };
-#[cfg(all(feature = "services", feature = "http-client"))]
-pub use syathir_services::alerts::WebhookAlertSink;
 #[cfg(feature = "services")]
 pub use syathir_services::queue::DatabaseQueue;
 #[cfg(all(feature = "services", feature = "redis"))]
@@ -262,7 +266,7 @@ pub use syathir_http::validation::{
     Regex, Validate, Validated, ValidatedForm, ValidatedJson, ValidatedPath, ValidatedQuery,
     ValidationBag, ValidationError, ValidationErrors, ValidationRejection,
 };
-#[cfg(feature = "inertia")]
+#[cfg(feature = "view")]
 pub use syathir_http::view::{render, render_template, view, View, ViewEngine};
 #[cfg(all(feature = "macros", not(feature = "orm")))]
 pub use syathir_macros::FromQueryResult;

@@ -1,17 +1,11 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use syathir_core::{Result, SyathirError};
 
 use crate::limiter::driver::{LimiterDriver, RateLimitStatus};
 
-fn now_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
+/// `RedisLimiter` type for redis.
 #[derive(Clone)]
 pub struct RedisLimiter {
     conn: syathir_redis::SharedRedisConn,
@@ -45,23 +39,25 @@ impl RedisLimiter {
 impl LimiterDriver for RedisLimiter {
     async fn hit(&self, key: &str, limit: u64, window: Duration) -> Result<RateLimitStatus> {
         let redis_key = format!("{}{}", self.prefix, key);
-        let now = now_millis();
+        let fallback_now = syathir_core::now_ms();
         let window_ms = window.as_millis() as u64;
-        let window_start = now.saturating_sub(window_ms);
         let expire_secs = (window.as_secs() + 1).max(2);
 
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nonce = uuid::Uuid::new_v4();
-        let member = format!("{now}:{seq}:{nonce}");
+        let member = format!("{seq}:{nonce}");
 
-        let lua_script = r#"
+        let lua_script = r"
             local key = KEYS[1]
-            local now = tonumber(ARGV[1])
-            local window_start = tonumber(ARGV[2])
-            local limit = tonumber(ARGV[3])
-            local expire_secs = tonumber(ARGV[4])
-            local member = ARGV[5]
+            local window_ms = tonumber(ARGV[1])
+            local limit = tonumber(ARGV[2])
+            local expire_secs = tonumber(ARGV[3])
+            local member_suffix = ARGV[4]
+
+            local t = redis.call('TIME')
+            local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+            local window_start = now - window_ms
 
             redis.call('ZREMRANGEBYSCORE', key, '-inf', window_start)
             local current_count = redis.call('ZCARD', key)
@@ -69,22 +65,21 @@ impl LimiterDriver for RedisLimiter {
             if current_count >= limit then
                 local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
                 local oldest_score = tonumber(oldest[2]) or now
-                return {0, current_count, oldest_score}
+                return {0, current_count, oldest_score, now}
             else
-                redis.call('ZADD', key, now, member)
+                redis.call('ZADD', key, now, tostring(now) .. ':' .. member_suffix)
                 redis.call('EXPIRE', key, expire_secs)
                 local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
                 local oldest_score = tonumber(oldest[2]) or now
-                return {1, current_count + 1, oldest_score}
+                return {1, current_count + 1, oldest_score, now}
             end
-        "#;
+        ";
 
         let mut cmd = redis::cmd("EVAL");
         cmd.arg(lua_script)
             .arg(1)
             .arg(&redis_key)
-            .arg(now)
-            .arg(window_start)
+            .arg(window_ms)
             .arg(limit)
             .arg(expire_secs)
             .arg(&member);
@@ -99,19 +94,21 @@ impl LimiterDriver for RedisLimiter {
 
         if result.len() < 3 {
             tracing::warn!(
-                "Malformed Redis rate limiter Lua response for key '{redis_key}': expected 3 elements, received {:?}",
+                "Malformed Redis rate limiter Lua response for key '{redis_key}': expected 4 elements, received {:?}",
                 result
             );
             return Err(SyathirError::Internal(format!(
-                "Malformed Redis rate limiter Lua response for key '{redis_key}': expected at least 3 elements, got {:?}",
-                result
+                "Malformed Redis rate limiter Lua response for key '{redis_key}': expected at least 3 elements, got {result:?}"
             )));
         }
 
         let allowed = result.first().copied().unwrap_or(0) == 1;
         let count = result.get(1).copied().unwrap_or(0) as u64;
-        let oldest_score = result.get(2).copied().unwrap_or(now as i64) as u64;
-        let time_until_reset = oldest_score.saturating_add(window_ms).saturating_sub(now);
+        let server_now = result.get(3).copied().unwrap_or(fallback_now as i64) as u64;
+        let oldest_score = result.get(2).copied().unwrap_or(server_now as i64) as u64;
+        let time_until_reset = oldest_score
+            .saturating_add(window_ms)
+            .saturating_sub(server_now);
         let reset_after_secs = time_until_reset.div_ceil(1000).max(1);
 
         if allowed {

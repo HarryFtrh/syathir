@@ -4,6 +4,7 @@ use std::time::Duration;
 use axum::http::header::{HeaderValue, CACHE_CONTROL, VARY};
 use axum::response::Response;
 
+/// `CacheControl` type for cache control.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CacheControl {
     pub is_public: bool,
@@ -172,6 +173,7 @@ impl From<CacheControl> for HeaderValue {
     }
 }
 
+/// Trait defining `WithCacheControl` behavior for cache control.
 pub trait WithCacheControl {
     fn with_cache_control(self, cc: CacheControl) -> Self;
 

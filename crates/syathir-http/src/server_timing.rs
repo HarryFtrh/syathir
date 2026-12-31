@@ -7,6 +7,7 @@ use axum::response::Response;
 
 pub const HEADER_SERVER_TIMING: &str = "server-timing";
 
+/// `ServerTimingMetric` type for server timing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServerTimingMetric {
     pub name: String,
@@ -35,17 +36,18 @@ impl ServerTimingMetric {
 
     pub fn format_entry(&self) -> String {
         let mut out = self.name.clone();
-        if let Some(dur) = self.dur_ms {
-            out.push_str(&format!(";dur={:.2}", dur));
+        if let Some(dur) = self.dur_ms.filter(|d| d.is_finite() && *d >= 0.0) {
+            out.push_str(&format!(";dur={dur:.2}"));
         }
         if let Some(ref desc) = self.desc {
-            let clean = desc.replace('"', "\\\"");
-            out.push_str(&format!(";desc=\"{}\"", clean));
+            let clean = desc.replace('\\', "\\\\").replace('"', "\\\"");
+            out.push_str(&format!(";desc=\"{clean}\""));
         }
         out
     }
 }
 
+/// `ServerTiming` type for server timing.
 #[derive(Debug, Clone, Default)]
 pub struct ServerTiming {
     entries: Arc<Mutex<Vec<ServerTimingMetric>>>,
@@ -93,7 +95,7 @@ impl ServerTiming {
         } else {
             Some(
                 lock.iter()
-                    .map(|m| m.format_entry())
+                    .map(ServerTimingMetric::format_entry)
                     .collect::<Vec<String>>()
                     .join(", "),
             )
@@ -139,6 +141,14 @@ mod tests {
             .with_duration(14.25)
             .with_desc("PostgreSQL Query");
         assert_eq!(m.format_entry(), "db;dur=14.25;desc=\"PostgreSQL Query\"");
+
+        let escaped = ServerTimingMetric::new("io")
+            .with_duration(f64::NAN)
+            .with_desc("path \"a\"\\");
+        assert_eq!(escaped.format_entry(), "io;desc=\"path \\\"a\\\"\\\\\"");
+
+        let neg = ServerTimingMetric::new("neg").with_duration(-1.0);
+        assert_eq!(neg.format_entry(), "neg");
     }
 
     #[tokio::test]

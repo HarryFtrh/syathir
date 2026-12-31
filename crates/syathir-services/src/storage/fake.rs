@@ -1,6 +1,7 @@
 use crate::storage::{Disk, MemoryDisk};
 use std::sync::Arc;
 
+/// `StorageFake` type for fake.
 #[derive(Clone)]
 pub struct StorageFake {
     disk: Disk,
@@ -30,8 +31,7 @@ impl StorageFake {
         let exists = self.disk.exists(path).await.unwrap_or(false);
         assert!(
             exists,
-            "Expected file `{}` to exist on storage disk, but it does not.",
-            path
+            "Expected file `{path}` to exist on storage disk, but it does not."
         );
     }
 
@@ -39,8 +39,7 @@ impl StorageFake {
         let exists = self.disk.exists(path).await.unwrap_or(false);
         assert!(
             !exists,
-            "Expected file `{}` NOT to exist on storage disk, but it was found.",
-            path
+            "Expected file `{path}` NOT to exist on storage disk, but it was found."
         );
     }
 
@@ -48,8 +47,7 @@ impl StorageFake {
         let actual = self.disk.size(path).await.expect("File does not exist");
         assert_eq!(
             actual, expected_bytes,
-            "Expected file `{}` to have size {} bytes, but found {} bytes.",
-            path, expected_bytes, actual
+            "Expected file `{path}` to have size {expected_bytes} bytes, but found {actual} bytes."
         );
     }
 
@@ -62,8 +60,7 @@ impl StorageFake {
         assert_eq!(
             data.as_slice(),
             expected_content,
-            "File `{}` content does not match expected bytes.",
-            path
+            "File `{path}` content does not match expected bytes."
         );
     }
 
@@ -84,8 +81,7 @@ impl StorageFake {
         let count = self.memory.len().await;
         assert_eq!(
             count, expected,
-            "Expected {} file(s) stored on disk, but found {}.",
-            expected, count
+            "Expected {expected} file(s) stored on disk, but found {count}."
         );
     }
 

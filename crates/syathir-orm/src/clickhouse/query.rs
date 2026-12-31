@@ -94,6 +94,7 @@ impl IntoClickHouseParam for f64 {
     }
 }
 
+/// `ClickHouseQuery` type for query.
 #[derive(Clone)]
 pub struct ClickHouseQuery<'a> {
     client: &'a ClickHouseClient,

@@ -1,6 +1,3 @@
-use std::collections::{HashMap, HashSet};
-use std::hash::Hash;
-
 use crate::driver::{QueryResult, Value};
 use async_trait::async_trait;
 use syathir_core::{Result, SyathirError};
@@ -8,98 +5,14 @@ use syathir_core::{Result, SyathirError};
 use crate::query_builder::{DbExec, QueryBuilder};
 use crate::sql::IntoParam;
 
+use support::{
+    bind_scopes_to_qb, create_with_pg_tx_savepoint, enforce_write_scopes_dyn,
+    enforce_write_scopes_with_resolved, is_unsaved_pk, resolve_scope_pairs,
+};
+
 pub type Row = QueryResult;
 
-pub trait FromRow: Sized {
-    fn from_row(row: &Row) -> Result<Self>;
-}
-
-pub trait FromRowValue: Sized {
-    fn from_row_col(row: &Row, col: &str) -> Result<Self>;
-}
-
-macro_rules! impl_from_row_primitive {
-    ($($ty:ty),* $(,)?) => {
-        $(
-            impl FromRowValue for $ty {
-                fn from_row_col(row: &Row, col: &str) -> Result<Self> {
-                    row.try_get("", col).map_err(|e| {
-                        SyathirError::Database(format!("Failed to decode column `{col}`: {e}"))
-                    })
-                }
-            }
-        )*
-    };
-}
-
-impl_from_row_primitive!(
-    i64,
-    i32,
-    i16,
-    f64,
-    f32,
-    bool,
-    String,
-    Vec<u8>,
-    chrono::NaiveDate,
-    chrono::NaiveDateTime,
-    chrono::DateTime<chrono::Utc>,
-);
-
-impl FromRowValue for serde_json::Value {
-    fn from_row_col(row: &Row, col: &str) -> Result<Self> {
-        let s = row.try_get::<String>("", col).map_err(|e| {
-            SyathirError::Database(format!("Failed to decode JSON column `{col}`: {e}"))
-        })?;
-        serde_json::from_str(&s).map_err(|e| {
-            SyathirError::Database(format!("Failed to parse JSON column `{col}`: {e}"))
-        })
-    }
-}
-
-impl FromRowValue for uuid::Uuid {
-    fn from_row_col(row: &Row, col: &str) -> Result<Self> {
-        let s = row.try_get::<String>("", col).map_err(|e| {
-            SyathirError::Database(format!("Failed to decode UUID column `{col}`: {e}"))
-        })?;
-        uuid::Uuid::parse_str(&s).map_err(|e| {
-            SyathirError::Database(format!("Failed to parse UUID column `{col}` (`{s}`): {e}"))
-        })
-    }
-}
-
-impl FromRowValue for crate::Decimal {
-    fn from_row_col(row: &Row, col: &str) -> Result<Self> {
-        if let Ok(s) = row.try_get::<String>("", col) {
-            return s.trim().parse::<crate::Decimal>().map_err(|e| {
-                SyathirError::Database(format!(
-                    "Failed to parse Decimal column `{col}` (`{s}`): {e}"
-                ))
-            });
-        }
-        if let Ok(i) = row.try_get::<i64>("", col) {
-            return Ok(crate::Decimal::from(i));
-        }
-        if let Ok(f) = row.try_get::<f64>("", col) {
-            return format!("{f}").parse::<crate::Decimal>().map_err(|e| {
-                SyathirError::Database(format!("Failed to parse Decimal column `{col}`: {e}"))
-            });
-        }
-        Err(SyathirError::Database(format!(
-            "Failed to decode Decimal column `{col}`"
-        )))
-    }
-}
-
-impl<T: FromRowValue> FromRowValue for Option<T> {
-    fn from_row_col(row: &Row, col: &str) -> Result<Self> {
-        if row.is_null(col) {
-            return Ok(None);
-        }
-        T::from_row_col(row, col).map(Some)
-    }
-}
-
+/// Active-record model trait providing CRUD, scoping, soft-delete, and relation helpers.
 #[async_trait]
 pub trait Record: Sized + Send + Sync {
     const TABLE: &'static str;
@@ -107,6 +20,9 @@ pub trait Record: Sized + Send + Sync {
     const PK: &'static str = "id";
 
     const SELECT_COLS: &'static [&'static str] = &["*"];
+
+    /// Exhaustive list of mapped database columns for this record (populated by `#[derive(Record)]`).
+    const COLUMNS: &'static [&'static str] = &[];
 
     fn select_cols_for_backend(_backend: crate::db::Backend) -> Vec<&'static str> {
         Self::SELECT_COLS.to_vec()
@@ -302,11 +218,126 @@ pub trait Record: Sized + Send + Sync {
     }
 
     async fn save<E: DbExec>(&mut self, exec: &E) -> Result<Self> {
+        let pk = self.pk_value();
+        if is_unsaved_pk(&pk) {
+            self.before_create(exec).await?;
+            let mut pairs: Vec<(&str, Value)> = self
+                .insert_fields()
+                .into_iter()
+                .filter(|(c, _)| *c != Self::PK)
+                .collect();
+            enforce_write_scopes_dyn(exec, Self::SCOPE_COLS, Self::TABLE, &mut pairs)?;
+            let now = now_timestamp_param(exec.as_query_conn().backend());
+            if let Some(col) = Self::CREATED_AT_COL {
+                if !pairs.iter().any(|(c, _)| *c == col) {
+                    pairs.push((col, now.clone()));
+                }
+            }
+            if let Some(col) = Self::UPDATED_AT_COL {
+                if !pairs.iter().any(|(c, _)| *c == col) {
+                    pairs.push((col, now));
+                }
+            }
+            let row = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
+                .insert_returning_row_with_pk(&pairs, Self::PK)
+                .await?;
+            let created = Self::from_row(&row)?;
+            created.after_create(exec).await?;
+            return Ok(created);
+        }
+
+        let scope_pairs = resolve_scope_pairs(exec, Self::SCOPE_COLS, Self::TABLE)?;
+        let existing = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
+            .where_eq(Self::PK, pk.clone())
+            .limit(1)
+            .rows()
+            .await?
+            .into_iter()
+            .next();
+
+        if let Some(existing_row) = existing {
+            for (scol, sval) in &scope_pairs {
+                let row_matches = match sval {
+                    Value::BigInt(Some(n)) => {
+                        existing_row.try_get::<i64>("", scol).ok() == Some(*n)
+                    }
+                    Value::Int(Some(n)) => {
+                        existing_row.try_get::<i64>("", scol).ok() == Some(i64::from(*n))
+                    }
+                    Value::SmallInt(Some(n)) => {
+                        existing_row.try_get::<i64>("", scol).ok() == Some(i64::from(*n))
+                    }
+                    Value::TinyInt(Some(n)) => {
+                        existing_row.try_get::<i64>("", scol).ok() == Some(i64::from(*n))
+                    }
+                    Value::String(Some(s)) => {
+                        existing_row.try_get::<String>("", scol).ok().as_deref() == Some(s.as_str())
+                    }
+                    Value::Uuid(Some(u)) => {
+                        existing_row.try_get::<uuid::Uuid>("", scol).ok() == Some(*u)
+                    }
+                    Value::Decimal(Some(d)) => {
+                        existing_row.try_get::<String>("", scol).ok().as_deref() == Some(d.as_str())
+                    }
+                    _ => false,
+                };
+                if !row_matches {
+                    return Err(SyathirError::Forbidden);
+                }
+            }
+
+            self.before_update(exec).await?;
+            let mut pairs: Vec<(&str, Value)> = self.update_fields().into_iter().collect();
+            enforce_write_scopes_dyn(exec, Self::SCOPE_COLS, Self::TABLE, &mut pairs)?;
+            if let Some(col) = Self::UPDATED_AT_COL {
+                let now = now_timestamp_param(exec.as_query_conn().backend());
+                if let Some(slot) = pairs.iter_mut().find(|(c, _)| *c == col) {
+                    slot.1 = now;
+                } else {
+                    pairs.push((col, now));
+                }
+            }
+            let mut qb =
+                QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE).where_eq(Self::PK, pk);
+            qb = bind_scopes_to_qb(exec, qb, Self::SCOPE_COLS, Self::TABLE, false);
+            if let (Some(vcol), Some(cur_ver)) = (Self::VERSION_COL, self.version_value()) {
+                let next_ver = cur_ver.checked_add(1).ok_or_else(|| {
+                    SyathirError::Validation(format!(
+                        "Optimistic lock version overflow on `{}`",
+                        Self::TABLE
+                    ))
+                })?;
+                if let Some(slot) = pairs.iter_mut().find(|(c, _)| *c == vcol) {
+                    slot.1 = next_ver.into_param();
+                } else {
+                    pairs.push((vcol, next_ver.into_param()));
+                }
+                qb = qb.where_eq(vcol, cur_ver);
+                let mut rows = qb.update_returning_rows(&pairs).await?;
+                let row = rows.pop().ok_or_else(|| {
+                    SyathirError::Conflict(format!(
+                        "Optimistic lock conflict on `{}`: record was modified by another transaction",
+                        Self::TABLE
+                    ))
+                })?;
+                let saved = Self::from_row(&row)?;
+                saved.after_update(exec).await?;
+                return Ok(saved);
+            }
+            let mut rows = qb.update_returning_rows(&pairs).await?;
+            let row = rows
+                .pop()
+                .ok_or_else(|| SyathirError::NotFound(format!("{} not found", Self::TABLE)))?;
+            let saved = Self::from_row(&row)?;
+            saved.after_update(exec).await?;
+            return Ok(saved);
+        }
+
         self.before_create(exec).await?;
         let mut pairs: Vec<(&str, Value)> = self.insert_fields().into_iter().collect();
         enforce_write_scopes_dyn(exec, Self::SCOPE_COLS, Self::TABLE, &mut pairs)?;
         if !pairs.iter().any(|(c, _)| *c == Self::PK) {
-            pairs.insert(0, (Self::PK, self.pk_value()));
+            pairs.insert(0, (Self::PK, pk));
         }
         let now = now_timestamp_param(exec.as_query_conn().backend());
         if let Some(col) = Self::CREATED_AT_COL {
@@ -319,36 +350,6 @@ pub trait Record: Sized + Send + Sync {
                 slot.1 = now;
             } else {
                 pairs.push((col, now));
-            }
-        }
-        let scope_pairs = resolve_scope_pairs(exec, Self::SCOPE_COLS, Self::TABLE)?;
-        if !scope_pairs.is_empty() {
-            let existing = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
-                .where_eq(Self::PK, self.pk_value())
-                .limit(1)
-                .rows()
-                .await?
-                .into_iter()
-                .next();
-            if let Some(existing_row) = existing {
-                for (scol, sval) in &scope_pairs {
-                    let row_matches = match sval {
-                        Value::BigInt(Some(n)) => {
-                            existing_row.try_get::<i64>("", scol).ok() == Some(*n)
-                        }
-                        Value::Int(Some(n)) => {
-                            existing_row.try_get::<i64>("", scol).ok() == Some(i64::from(*n))
-                        }
-                        Value::String(Some(s)) => {
-                            existing_row.try_get::<String>("", scol).ok().as_deref()
-                                == Some(s.as_str())
-                        }
-                        _ => false,
-                    };
-                    if !row_matches {
-                        return Err(SyathirError::Forbidden);
-                    }
-                }
             }
         }
         let update_cols: Vec<&str> = pairs
@@ -413,7 +414,7 @@ pub trait Record: Sized + Send + Sync {
                 all_fields.push((*col, val.clone()));
             }
         }
-        match Self::create(exec, &all_fields).await {
+        match create_with_pg_tx_savepoint::<Self, _>(exec, &all_fields).await {
             Ok(created) => Ok(created),
             Err(err) => {
                 let mut retry = Self::query(exec);
@@ -454,7 +455,7 @@ pub trait Record: Sized + Send + Sync {
                 all_fields.push((*col, val.clone()));
             }
         }
-        match Self::create(exec, &all_fields).await {
+        match create_with_pg_tx_savepoint::<Self, _>(exec, &all_fields).await {
             Ok(created) => Ok(created),
             Err(err) => {
                 let mut retry = Self::query(exec);
@@ -646,292 +647,62 @@ pub trait Record: Sized + Send + Sync {
             .first()
             .await
     }
-}
 
-pub async fn preload_has_many<C, K, E, F>(
-    exec: &E,
-    parent_ids: impl IntoIterator<Item = K>,
-    fk_col: &str,
-    child_fk: F,
-) -> Result<HashMap<K, Vec<C>>>
-where
-    C: Record,
-    K: Eq + Hash + Clone + IntoParam + Send,
-    E: DbExec,
-    F: Fn(&C) -> K,
-{
-    let unique: Vec<K> = parent_ids
-        .into_iter()
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    if unique.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let children = C::query(exec).where_in(fk_col, unique).get().await?;
-    let mut map: HashMap<K, Vec<C>> = HashMap::new();
-    for child in children {
-        let key = child_fk(&child);
-        map.entry(key).or_default().push(child);
-    }
-    Ok(map)
-}
-
-pub async fn preload_belongs_to<P, K, E, F>(
-    exec: &E,
-    fk_ids: impl IntoIterator<Item = K>,
-    parent_pk: F,
-) -> Result<HashMap<K, P>>
-where
-    P: Record,
-    K: Eq + Hash + Clone + IntoParam + Send,
-    E: DbExec,
-    F: Fn(&P) -> K,
-{
-    let unique: Vec<K> = fk_ids
-        .into_iter()
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    if unique.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let parents = P::query(exec).where_in(P::PK, unique).get().await?;
-    let mut map: HashMap<K, P> = HashMap::with_capacity(parents.len());
-    for parent in parents {
-        let key = parent_pk(&parent);
-        map.insert(key, parent);
-    }
-    Ok(map)
-}
-
-pub async fn preload_many_to_many<T, K, E>(
-    exec: &E,
-    owner_ids: impl IntoIterator<Item = K>,
-    pivot_table: &str,
-    self_fk_col: &str,
-    target_fk_col: &str,
-) -> Result<HashMap<K, Vec<T>>>
-where
-    T: Record,
-    K: Eq + Hash + Clone + IntoParam + FromRowValue + Send,
-    E: DbExec,
-{
-    let unique: Vec<K> = owner_ids
-        .into_iter()
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    if unique.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let target_star = format!("{}.*", T::TABLE);
-    let owner_alias = format!("{pivot_table}.{self_fk_col} AS __syathir_pivot_owner_id");
-    let target_pk = format!("{}.{}", T::TABLE, T::PK);
-    let pivot_target = format!("{pivot_table}.{target_fk_col}");
-    let pivot_self = format!("{pivot_table}.{self_fk_col}");
-
-    let mut qb = QueryBuilder::new_conn(exec.as_query_conn(), T::TABLE)
-        .select(&[&target_star, &owner_alias])
-        .join(pivot_table, &target_pk, &pivot_target)
-        .where_in(&pivot_self, unique);
-    qb = bind_scopes_to_qb(exec, qb, T::SCOPE_COLS, T::TABLE, true);
-    if let Some(sd_col) = T::SOFT_DELETE_COL {
-        qb = qb.with_global_scope_null(&format!("{}.{sd_col}", T::TABLE));
-    }
-    let rows = qb.rows().await?;
-
-    let mut map: HashMap<K, Vec<T>> = HashMap::new();
-    for row in &rows {
-        let owner_key = K::from_row_col(row, "__syathir_pivot_owner_id")?;
-        let item = T::from_row(row)?;
-        map.entry(owner_key).or_default().push(item);
-    }
-    Ok(map)
-}
-
-pub async fn preload_morph_many<C, K, E, F>(
-    exec: &E,
-    parent_table: &str,
-    parent_ids: impl IntoIterator<Item = K>,
-    morph_prefix: &str,
-    child_morph_id: F,
-) -> Result<HashMap<K, Vec<C>>>
-where
-    C: Record,
-    K: Eq + Hash + Clone + IntoParam + Send,
-    E: DbExec,
-    F: Fn(&C) -> K,
-{
-    let unique: Vec<K> = parent_ids
-        .into_iter()
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    if unique.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let mp = crate::validate_sql_ident(morph_prefix)?;
-    let type_col = format!("{mp}_type");
-    let id_col = format!("{mp}_id");
-    let children = C::query(exec)
-        .where_eq(&type_col, parent_table.to_string())
-        .where_in(&id_col, unique)
-        .get()
-        .await?;
-    let mut map: HashMap<K, Vec<C>> = HashMap::new();
-    for child in children {
-        let key = child_morph_id(&child);
-        map.entry(key).or_default().push(child);
-    }
-    Ok(map)
-}
-
-pub(crate) fn now_timestamp_param(backend: crate::driver::DatabaseBackend) -> Value {
-    let now = chrono::Utc::now();
-    match backend {
-        crate::driver::DatabaseBackend::Postgres => Value::DateTime(Some(now)),
-        crate::driver::DatabaseBackend::MySql => Value::String(Some(Box::new(
-            now.format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
-        ))),
-        crate::driver::DatabaseBackend::Sqlite => Value::String(Some(Box::new(now.to_rfc3339()))),
-    }
-}
-
-fn parse_scope_param(raw: &str) -> Value {
-    crate::scoped::parse_scope_value(raw)
-}
-
-fn resolve_scope_pairs<E: DbExec>(
-    exec: &E,
-    scope_cols: &[(&'static str, &'static str)],
-    table: &str,
-) -> Result<Vec<(&'static str, Value)>> {
-    if scope_cols.is_empty() {
-        return Ok(Vec::new());
-    }
-    let active = exec.active_scopes();
-    let mut resolved = Vec::with_capacity(scope_cols.len());
-    for &(scope_name, col_name) in scope_cols {
-        let Some((matched_k, val)) = active
-            .iter()
-            .find(|(k, _)| crate::scoped::scope_key_matches(k, scope_name))
-        else {
-            tracing::warn!(
-                scope = %scope_name,
-                table = %table,
-                "Missing required scope for `{table}` — use `ScopedDb`/`ScopedTx` or explicit `unscoped_query`"
-            );
-            return Err(SyathirError::Forbidden);
-        };
-        if val.trim().is_empty() {
-            tracing::warn!(scope = %scope_name, table = %table, "Empty scope value");
-            return Err(SyathirError::Forbidden);
-        }
-        let param = if exec.is_string_scope(matched_k) || exec.is_string_scope(col_name) {
-            Value::from(val.trim().to_string())
+    /// Verifies at startup or in tests that `Self::TABLE` and all columns in
+    /// `Self::select_columns_for_backend(...)` exist in the connected database.
+    ///
+    /// Executes a zero-row `SELECT <cols> FROM <table> WHERE 1 = 0` probe so schema
+    /// drift between Rust `#[derive(Record)]` structs and SQL migrations fails fast.
+    async fn verify_schema<E: DbExec>(exec: &E) -> Result<()> {
+        use crate::driver::ConnectionTrait as _;
+        let conn = exec.as_query_conn();
+        let backend = conn.backend();
+        let select_list = if !Self::COLUMNS.is_empty() {
+            let mut validated = Vec::with_capacity(Self::COLUMNS.len());
+            for col in Self::COLUMNS {
+                validated.push(crate::validate_sql_ident(col)?);
+            }
+            validated.join(", ")
         } else {
-            parse_scope_param(val)
+            let cols = Self::select_cols_for_backend(backend.into());
+            if cols.is_empty() {
+                "*".to_string()
+            } else {
+                cols.join(", ")
+            }
         };
-        resolved.push((col_name, param));
-    }
-    Ok(resolved)
-}
-
-fn bind_scopes_to_qb<'a, E: DbExec>(
-    exec: &E,
-    mut qb: QueryBuilder<'a>,
-    scope_cols: &[(&'static str, &'static str)],
-    table: &str,
-    qualify_table: bool,
-) -> QueryBuilder<'a> {
-    match resolve_scope_pairs(exec, scope_cols, table) {
-        Ok(pairs) => {
-            for (col, val) in pairs {
-                let target_col = if qualify_table {
-                    format!("{table}.{col}")
-                } else {
-                    col.to_string()
-                };
-                qb = qb.with_global_scope(crate::query_builder::GlobalScope::eq_locked(
-                    target_col, val,
-                ));
-            }
-            qb
-        }
-        Err(err) => qb.with_scope_error(err.to_string()),
-    }
-}
-
-fn is_empty_scope_placeholder(v: &Value) -> bool {
-    matches!(
-        v,
-        Value::BigInt(Some(0)) | Value::BigInt(None) | Value::Int(Some(0)) | Value::Int(None)
-    ) || matches!(v, Value::String(Some(s)) if s.is_empty())
-        || matches!(v, Value::String(None))
-}
-
-fn enforce_write_scopes_with_resolved(
-    resolved: &[(&'static str, Value)],
-    table: &str,
-    pairs: &mut Vec<(&str, Value)>,
-) -> Result<()> {
-    for &(col_name, ref expected_val) in resolved {
-        let mut matched_any = false;
-        for (c, v) in pairs.iter_mut() {
-            let unqualified = c.rsplit('.').next().unwrap_or(c);
-            if unqualified.eq_ignore_ascii_case(col_name) {
-                matched_any = true;
-                if is_empty_scope_placeholder(v) {
-                    *v = expected_val.clone();
-                } else if v != expected_val {
-                    tracing::warn!(table = %table, col = %col_name, "Cross-scope write rejected");
-                    return Err(SyathirError::Forbidden);
-                }
+        let table = crate::validate_sql_ident(Self::TABLE)?;
+        let sql = format!("SELECT {select_list} FROM {table} WHERE 1 = 0");
+        let stmt = crate::driver::Statement::from_string(backend, sql);
+        match conn {
+            crate::query_builder::QueryConn::Db(c) => c.query_all(stmt).await,
+            crate::query_builder::QueryConn::Tx(t) => t.query_all(stmt).await,
+            crate::query_builder::QueryConn::Replicated(r) => {
+                r.primary().conn.query_all(stmt).await
             }
         }
-        if !matched_any {
-            pairs.push((col_name, expected_val.clone()));
-        }
+        .map_err(|e| {
+            SyathirError::Database(format!(
+                "Schema verification failed for Record '{}' (table '{}'): {e}",
+                std::any::type_name::<Self>(),
+                Self::TABLE
+            ))
+        })?;
+        Ok(())
     }
-    Ok(())
-}
-
-fn enforce_write_scopes_dyn<E: DbExec>(
-    exec: &E,
-    scope_cols: &[(&'static str, &'static str)],
-    table: &str,
-    pairs: &mut Vec<(&str, Value)>,
-) -> Result<()> {
-    let resolved = resolve_scope_pairs(exec, scope_cols, table)?;
-    enforce_write_scopes_with_resolved(&resolved, table, pairs)
 }
 
 mod column;
 pub mod eager;
 mod model_query;
 pub mod pivot;
+mod support;
 pub use column::{Column, CompatibleParam};
 pub use eager::{resolve_eager_relations, EagerSchema, RelationKind, RelationSpec};
 pub use model_query::ModelQuery;
 pub use pivot::{Pivot, SyncReport};
-
-#[cfg(all(test, feature = "sqlite"))]
-mod scope_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn resolve_scope_pairs_honors_string_scope_and_id_suffix() {
-        let db = crate::Db::memory().await.unwrap();
-        let scoped = db
-            .scoped(&[("tenant_id", "42")])
-            .unwrap()
-            .with_string_scope("tenant_id", "42")
-            .unwrap();
-
-        let pairs = resolve_scope_pairs(&scoped, &[("tenant", "tenant_id")], "orders").unwrap();
-        assert_eq!(pairs.len(), 1);
-        assert_eq!(pairs[0].0, "tenant_id");
-        assert_eq!(pairs[0].1, Value::from("42".to_string()));
-    }
-}
+pub(crate) use support::now_timestamp_param;
+pub use support::{
+    preload_belongs_to, preload_has_many, preload_many_to_many, preload_morph_many, FromRow,
+    FromRowValue,
+};

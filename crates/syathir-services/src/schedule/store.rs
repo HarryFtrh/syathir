@@ -7,6 +7,7 @@ use syathir_core::Result;
 #[cfg(feature = "database-schedule")]
 use syathir_core::SyathirError;
 
+/// Variants representing `ScheduleRunStatus` in store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScheduleRunStatus {
@@ -46,6 +47,7 @@ impl ScheduleRunStatus {
     }
 }
 
+/// Event or record entry `ScheduleRunRecord` for store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduleRunRecord {
     pub run_id: String,
@@ -64,6 +66,7 @@ pub struct ScheduleRunRecord {
     pub baggage: Option<String>,
 }
 
+/// `ScheduleDeadLetter` type for store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduleDeadLetter {
     pub id: String,
@@ -80,6 +83,7 @@ pub struct ScheduleDeadLetter {
     pub replayed_at_ms: Option<i64>,
 }
 
+/// Trait defining `ScheduleStore` behavior for store.
 #[async_trait]
 pub trait ScheduleStore: Send + Sync {
     async fn record_run(&self, record: &ScheduleRunRecord) -> Result<()>;
@@ -99,6 +103,7 @@ pub trait ScheduleStore: Send + Sync {
 
 const MAX_MEMORY_ENTRIES: usize = 2_000;
 
+/// Storage or driver implementation `InMemoryScheduleStore` for store.
 #[derive(Default, Clone)]
 pub struct InMemoryScheduleStore {
     runs: Arc<RwLock<VecDeque<ScheduleRunRecord>>>,
@@ -114,7 +119,10 @@ impl InMemoryScheduleStore {
 #[async_trait]
 impl ScheduleStore for InMemoryScheduleStore {
     async fn record_run(&self, record: &ScheduleRunRecord) -> Result<()> {
-        let mut runs = self.runs.write().unwrap_or_else(|e| e.into_inner());
+        let mut runs = self
+            .runs
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(existing) = runs
             .iter_mut()
             .find(|r| r.run_id == record.run_id && r.attempt == record.attempt)
@@ -134,19 +142,25 @@ impl ScheduleStore for InMemoryScheduleStore {
         task_name: Option<&str>,
         limit: u64,
     ) -> Result<Vec<ScheduleRunRecord>> {
-        let runs = self.runs.read().unwrap_or_else(|e| e.into_inner());
+        let runs = self
+            .runs
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let cap = usize::try_from(limit.max(1)).unwrap_or(usize::MAX);
         Ok(runs
             .iter()
             .rev()
-            .filter(|r| task_name.map(|t| r.task_name == t).unwrap_or(true))
+            .filter(|r| task_name.is_none_or(|t| r.task_name == t))
             .take(cap)
             .cloned()
             .collect())
     }
 
     async fn prune_runs(&self, older_than_ms: u64) -> Result<u64> {
-        let mut runs = self.runs.write().unwrap_or_else(|e| e.into_inner());
+        let mut runs = self
+            .runs
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = runs.len();
         let cutoff = i64::try_from(older_than_ms).unwrap_or(i64::MAX);
         runs.retain(|r| r.started_at_ms > cutoff);
@@ -154,7 +168,10 @@ impl ScheduleStore for InMemoryScheduleStore {
     }
 
     async fn record_dead_letter(&self, entry: &ScheduleDeadLetter) -> Result<()> {
-        let mut dlq = self.dead_letters.write().unwrap_or_else(|e| e.into_inner());
+        let mut dlq = self
+            .dead_letters
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if dlq.len() >= MAX_MEMORY_ENTRIES {
             dlq.pop_front();
         }
@@ -163,18 +180,27 @@ impl ScheduleStore for InMemoryScheduleStore {
     }
 
     async fn list_dead_letters(&self, limit: u64) -> Result<Vec<ScheduleDeadLetter>> {
-        let dlq = self.dead_letters.read().unwrap_or_else(|e| e.into_inner());
+        let dlq = self
+            .dead_letters
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let cap = usize::try_from(limit.max(1)).unwrap_or(usize::MAX);
         Ok(dlq.iter().rev().take(cap).cloned().collect())
     }
 
     async fn get_dead_letter(&self, id: &str) -> Result<Option<ScheduleDeadLetter>> {
-        let dlq = self.dead_letters.read().unwrap_or_else(|e| e.into_inner());
+        let dlq = self
+            .dead_letters
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(dlq.iter().find(|d| d.id == id).cloned())
     }
 
     async fn mark_dead_letter_replayed(&self, id: &str, replayed_at_ms: i64) -> Result<bool> {
-        let mut dlq = self.dead_letters.write().unwrap_or_else(|e| e.into_inner());
+        let mut dlq = self
+            .dead_letters
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = dlq.iter_mut().find(|d| d.id == id) {
             entry.replayed_at_ms = Some(replayed_at_ms);
             Ok(true)
@@ -184,11 +210,14 @@ impl ScheduleStore for InMemoryScheduleStore {
     }
 
     async fn purge_dead_letters(&self, older_than_ms: Option<u64>) -> Result<u64> {
-        let mut dlq = self.dead_letters.write().unwrap_or_else(|e| e.into_inner());
+        let mut dlq = self
+            .dead_letters
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = dlq.len();
         match older_than_ms {
             Some(cutoff) => {
-                dlq.retain(|d| d.failed_at_ms > i64::try_from(cutoff).unwrap_or(i64::MAX))
+                dlq.retain(|d| d.failed_at_ms > i64::try_from(cutoff).unwrap_or(i64::MAX));
             }
             None => dlq.clear(),
         }
@@ -201,6 +230,7 @@ pub const DEFAULT_SCHEDULE_RUNS_TABLE: &str = "schedule_runs";
 #[cfg(feature = "database-schedule")]
 pub const DEFAULT_SCHEDULE_DEAD_LETTERS_TABLE: &str = "schedule_dead_letters";
 
+/// Storage or driver implementation `DatabaseScheduleStore` for store.
 #[cfg(feature = "database-schedule")]
 #[derive(Clone)]
 pub struct DatabaseScheduleStore {
@@ -243,48 +273,85 @@ impl DatabaseScheduleStore {
             _ => "INTEGER",
         };
 
-        let mut stmts = vec![
-            format!(
-                "CREATE TABLE IF NOT EXISTS {runs} (
-                    id VARCHAR(128) PRIMARY KEY,
-                    run_id VARCHAR(96) NOT NULL,
-                    task_name VARCHAR(128) NOT NULL,
-                    attempt {int_type} NOT NULL,
-                    max_attempts {int_type} NOT NULL,
-                    status VARCHAR(32) NOT NULL,
-                    started_at_ms BIGINT NOT NULL,
-                    finished_at_ms BIGINT,
-                    duration_ms BIGINT,
-                    error TEXT,
-                    node_id VARCHAR(128) NOT NULL,
-                    traceparent VARCHAR(128),
-                    baggage TEXT
-                )"
-            ),
-            format!(
-                "CREATE TABLE IF NOT EXISTS {dlq} (
-                    id VARCHAR(96) PRIMARY KEY,
-                    task_name VARCHAR(128) NOT NULL,
-                    trigger_desc VARCHAR(128) NOT NULL,
-                    attempts {int_type} NOT NULL,
-                    max_attempts {int_type} NOT NULL,
-                    last_error TEXT NOT NULL,
-                    failed_at_ms BIGINT NOT NULL,
-                    traceparent VARCHAR(128),
-                    baggage TEXT,
-                    replayed_at_ms BIGINT
-                )"
-            ),
-        ];
-
-        if backend != syathir_orm::DatabaseBackend::MySql {
-            stmts.push(format!(
-                "CREATE INDEX IF NOT EXISTS idx_{runs}_task_started ON {runs} (task_name, started_at_ms DESC)"
-            ));
-            stmts.push(format!(
-                "CREATE INDEX IF NOT EXISTS idx_{dlq}_failed ON {dlq} (failed_at_ms DESC)"
-            ));
-        }
+        let stmts = if backend == syathir_orm::DatabaseBackend::MySql {
+            vec![
+                format!(
+                    "CREATE TABLE IF NOT EXISTS {runs} (
+                        id VARCHAR(128) PRIMARY KEY,
+                        run_id VARCHAR(96) NOT NULL,
+                        task_name VARCHAR(128) NOT NULL,
+                        attempt {int_type} NOT NULL,
+                        max_attempts {int_type} NOT NULL,
+                        status VARCHAR(32) NOT NULL,
+                        started_at_ms BIGINT NOT NULL,
+                        finished_at_ms BIGINT,
+                        duration_ms BIGINT,
+                        error TEXT,
+                        node_id VARCHAR(128) NOT NULL,
+                        traceparent VARCHAR(128),
+                        baggage TEXT,
+                        INDEX idx_{runs}_task_started (task_name, started_at_ms, attempt),
+                        INDEX idx_{runs}_started (started_at_ms, attempt)
+                    )"
+                ),
+                format!(
+                    "CREATE TABLE IF NOT EXISTS {dlq} (
+                        id VARCHAR(96) PRIMARY KEY,
+                        task_name VARCHAR(128) NOT NULL,
+                        trigger_desc VARCHAR(128) NOT NULL,
+                        attempts {int_type} NOT NULL,
+                        max_attempts {int_type} NOT NULL,
+                        last_error TEXT NOT NULL,
+                        failed_at_ms BIGINT NOT NULL,
+                        traceparent VARCHAR(128),
+                        baggage TEXT,
+                        replayed_at_ms BIGINT,
+                        INDEX idx_{dlq}_failed (failed_at_ms)
+                    )"
+                ),
+            ]
+        } else {
+            vec![
+                format!(
+                    "CREATE TABLE IF NOT EXISTS {runs} (
+                        id VARCHAR(128) PRIMARY KEY,
+                        run_id VARCHAR(96) NOT NULL,
+                        task_name VARCHAR(128) NOT NULL,
+                        attempt {int_type} NOT NULL,
+                        max_attempts {int_type} NOT NULL,
+                        status VARCHAR(32) NOT NULL,
+                        started_at_ms BIGINT NOT NULL,
+                        finished_at_ms BIGINT,
+                        duration_ms BIGINT,
+                        error TEXT,
+                        node_id VARCHAR(128) NOT NULL,
+                        traceparent VARCHAR(128),
+                        baggage TEXT
+                    )"
+                ),
+                format!(
+                    "CREATE TABLE IF NOT EXISTS {dlq} (
+                        id VARCHAR(96) PRIMARY KEY,
+                        task_name VARCHAR(128) NOT NULL,
+                        trigger_desc VARCHAR(128) NOT NULL,
+                        attempts {int_type} NOT NULL,
+                        max_attempts {int_type} NOT NULL,
+                        last_error TEXT NOT NULL,
+                        failed_at_ms BIGINT NOT NULL,
+                        traceparent VARCHAR(128),
+                        baggage TEXT,
+                        replayed_at_ms BIGINT
+                    )"
+                ),
+                format!(
+                    "CREATE INDEX IF NOT EXISTS idx_{runs}_task_started ON {runs} (task_name, started_at_ms DESC, attempt DESC)"
+                ),
+                format!(
+                    "CREATE INDEX IF NOT EXISTS idx_{runs}_started ON {runs} (started_at_ms DESC, attempt DESC)"
+                ),
+                format!("CREATE INDEX IF NOT EXISTS idx_{dlq}_failed ON {dlq} (failed_at_ms DESC)"),
+            ]
+        };
 
         for sql in stmts {
             self.db

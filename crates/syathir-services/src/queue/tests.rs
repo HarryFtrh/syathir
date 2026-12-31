@@ -742,4 +742,57 @@ mod database_queue_tests {
             .unwrap();
         assert_eq!(queue.count().await.unwrap(), 1);
     }
+
+    #[tokio::test]
+    async fn database_queue_saturates_large_delays_without_negative_wrap() {
+        let queue = sqlite_queue().await;
+
+        struct DelayJob;
+        #[async_trait]
+        impl Job for DelayJob {
+            async fn handle(&self) -> Result<()> {
+                Ok(())
+            }
+            fn job_name(&self) -> &str {
+                "DelayJob"
+            }
+            fn max_retries(&self) -> u32 {
+                3
+            }
+        }
+
+        // 1. `fail_fenced` with u64::MAX delay must saturate `available_at` to i64::MAX.
+        queue.push(Box::new(DelayJob)).await.unwrap();
+        let popped = queue.pop_payload().await.unwrap().expect("job popped");
+        queue
+            .fail_fenced(&popped.id, Some(1), "transient", Some(u64::MAX))
+            .await
+            .unwrap();
+        assert!(
+            queue.pop_payload().await.unwrap().is_none(),
+            "saturated retry delay must not be immediately runnable"
+        );
+
+        // 2. `push_payload_delay_conn` with u64::MAX delay must also saturate to i64::MAX.
+        let id2 = queue
+            .push_payload_delay_conn(&queue.db, "DelayJob", "{}", 3, u64::MAX)
+            .await
+            .unwrap();
+        assert!(
+            queue.pop_payload().await.unwrap().is_none(),
+            "saturated push delay must not wrap negative and become immediately runnable"
+        );
+        let row = queue
+            .db
+            .query_one(syathir_orm::Statement::from_sql_and_values(
+                syathir_orm::DatabaseBackend::Sqlite,
+                "SELECT available_at FROM _syathir_jobs WHERE id = ?",
+                [id2.into()],
+            ))
+            .await
+            .unwrap()
+            .expect("row present");
+        let avail: i64 = row.try_get("", "available_at").unwrap();
+        assert_eq!(avail, i64::MAX);
+    }
 }

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+/// Configuration options for `InertiaConfig` in config.
 #[derive(Debug, Clone)]
 pub struct InertiaConfig {
     pub version: String,
@@ -119,7 +120,7 @@ pub fn render_tags_from_manifest(manifest_json: &str) -> Option<String> {
         .or_else(|| obj.get("resources/js/app.tsx"))
         .or_else(|| {
             obj.values()
-                .find(|v| v.get("isEntry").and_then(|b| b.as_bool()) == Some(true))
+                .find(|v| v.get("isEntry").and_then(serde_json::Value::as_bool) == Some(true))
         })?;
 
     let mut tags = Vec::new();

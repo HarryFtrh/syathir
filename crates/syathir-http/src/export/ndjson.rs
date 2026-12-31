@@ -13,6 +13,7 @@ pub const NDJSON_MIME: &str = "application/x-ndjson";
 
 pub const JSONLINES_MIME: &str = "application/jsonlines";
 
+/// `NdjsonStream` type for ndjson.
 pub struct NdjsonStream<S> {
     stream: S,
 }
@@ -90,6 +91,7 @@ where
     }
 }
 
+/// `Ndjson` type for ndjson.
 #[derive(Debug, Clone)]
 pub struct Ndjson<T>(pub Vec<T>);
 
@@ -224,7 +226,7 @@ where
             }
         }
 
-        Ok(Ndjson(items))
+        Ok(Self(items))
     }
 }
 

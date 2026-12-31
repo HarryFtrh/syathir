@@ -103,24 +103,28 @@ impl Pivot {
         }
         let (table, owner_col, related_col) = self.validated_idents()?;
         let backend = conn.get_database_backend();
-        let p1 = Self::placeholder(backend, 1);
-        let p2 = Self::placeholder(backend, 2);
-        let sql = match backend {
-            DatabaseBackend::Postgres | DatabaseBackend::Sqlite => format!(
-                "INSERT INTO {table} ({owner_col}, {related_col}) VALUES ({p1}, {p2}) ON CONFLICT DO NOTHING"
-            ),
-            DatabaseBackend::MySql => format!(
-                "INSERT IGNORE INTO {table} ({owner_col}, {related_col}) VALUES ({p1}, {p2})"
-            ),
-        };
         let mut inserted = 0usize;
-        for rel in related_ids {
+        for chunk in related_ids.chunks(250) {
+            let mut tuples = Vec::with_capacity(chunk.len());
+            let mut vals = Vec::with_capacity(chunk.len() * 2);
+            for (idx, rel) in chunk.iter().enumerate() {
+                let p1 = Self::placeholder(backend, idx * 2 + 1);
+                let p2 = Self::placeholder(backend, idx * 2 + 2);
+                tuples.push(format!("({p1}, {p2})"));
+                vals.push(owner_id.clone().into_param());
+                vals.push(rel.clone().into_param());
+            }
+            let values_sql = tuples.join(", ");
+            let sql = match backend {
+                DatabaseBackend::Postgres | DatabaseBackend::Sqlite => format!(
+                    "INSERT INTO {table} ({owner_col}, {related_col}) VALUES {values_sql} ON CONFLICT DO NOTHING"
+                ),
+                DatabaseBackend::MySql => format!(
+                    "INSERT IGNORE INTO {table} ({owner_col}, {related_col}) VALUES {values_sql}"
+                ),
+            };
             let res = conn
-                .execute(Statement::from_sql_and_values(
-                    backend,
-                    &sql,
-                    [owner_id.clone().into_param(), rel.clone().into_param()],
-                ))
+                .execute(Statement::from_sql_and_values(backend, &sql, vals))
                 .await
                 .map_err(|e| SyathirError::Database(format!("Pivot attach failed: {e}")))?;
             inserted += res.rows_affected() as usize;
@@ -187,16 +191,22 @@ impl Pivot {
         let (table, owner_col, related_col) = self.validated_idents()?;
         let backend = conn.get_database_backend();
         let p1 = Self::placeholder(backend, 1);
-        let p2 = Self::placeholder(backend, 2);
-        let sql = format!("DELETE FROM {table} WHERE {owner_col} = {p1} AND {related_col} = {p2}");
         let mut deleted = 0usize;
-        for rel in related_ids {
+        for chunk in related_ids.chunks(500) {
+            let placeholders: Vec<String> = (0..chunk.len())
+                .map(|i| Self::placeholder(backend, i + 2))
+                .collect();
+            let in_list = placeholders.join(", ");
+            let sql = format!(
+                "DELETE FROM {table} WHERE {owner_col} = {p1} AND {related_col} IN ({in_list})"
+            );
+            let mut vals = Vec::with_capacity(chunk.len() + 1);
+            vals.push(owner_id.clone().into_param());
+            for rel in chunk {
+                vals.push(rel.clone().into_param());
+            }
             let res = conn
-                .execute(Statement::from_sql_and_values(
-                    backend,
-                    &sql,
-                    [owner_id.clone().into_param(), rel.clone().into_param()],
-                ))
+                .execute(Statement::from_sql_and_values(backend, &sql, vals))
                 .await
                 .map_err(|e| SyathirError::Database(format!("Pivot detach failed: {e}")))?;
             deleted += res.rows_affected() as usize;
@@ -244,8 +254,12 @@ impl Pivot {
             .map_err(|e| SyathirError::Database(format!("Pivot sync tx begin failed: {e}")))?;
 
         let p1 = Self::placeholder(backend, 1);
-        let p2 = Self::placeholder(backend, 2);
-        let sel_sql = format!("SELECT {related_col} FROM {table} WHERE {owner_col} = {p1}");
+        let lock_suffix = match backend {
+            DatabaseBackend::Postgres | DatabaseBackend::MySql => " FOR UPDATE",
+            DatabaseBackend::Sqlite => "",
+        };
+        let sel_sql =
+            format!("SELECT {related_col} FROM {table} WHERE {owner_col} = {p1}{lock_suffix}");
         let rows = txn
             .query_all(Statement::from_sql_and_values(
                 backend,
@@ -261,37 +275,51 @@ impl Pivot {
         }
         let desired: HashSet<R> = desired_ids.iter().cloned().collect();
 
-        let del_sql =
-            format!("DELETE FROM {table} WHERE {owner_col} = {p1} AND {related_col} = {p2}");
+        let to_detach: Vec<R> = existing.difference(&desired).cloned().collect();
         let mut detached = 0usize;
-        for rem in existing.difference(&desired) {
+        for chunk in to_detach.chunks(500) {
+            let placeholders: Vec<String> = (0..chunk.len())
+                .map(|i| Self::placeholder(backend, i + 2))
+                .collect();
+            let in_list = placeholders.join(", ");
+            let del_sql = format!(
+                "DELETE FROM {table} WHERE {owner_col} = {p1} AND {related_col} IN ({in_list})"
+            );
+            let mut vals = Vec::with_capacity(chunk.len() + 1);
+            vals.push(owner_id.clone().into_param());
+            for rem in chunk {
+                vals.push(rem.clone().into_param());
+            }
             let res = txn
-                .execute(Statement::from_sql_and_values(
-                    backend,
-                    &del_sql,
-                    [owner_id.clone().into_param(), rem.clone().into_param()],
-                ))
+                .execute(Statement::from_sql_and_values(backend, &del_sql, vals))
                 .await
                 .map_err(|e| SyathirError::Database(format!("Pivot sync detach failed: {e}")))?;
             detached += res.rows_affected() as usize;
         }
 
-        let ins_sql = match backend {
-            DatabaseBackend::Postgres | DatabaseBackend::Sqlite => format!(
-                "INSERT INTO {table} ({owner_col}, {related_col}) VALUES ({p1}, {p2}) ON CONFLICT DO NOTHING"
-            ),
-            DatabaseBackend::MySql => format!(
-                "INSERT IGNORE INTO {table} ({owner_col}, {related_col}) VALUES ({p1}, {p2})"
-            ),
-        };
+        let to_attach: Vec<R> = desired.difference(&existing).cloned().collect();
         let mut attached = 0usize;
-        for add in desired.difference(&existing) {
+        for chunk in to_attach.chunks(250) {
+            let mut tuples = Vec::with_capacity(chunk.len());
+            let mut vals = Vec::with_capacity(chunk.len() * 2);
+            for (idx, add) in chunk.iter().enumerate() {
+                let pa = Self::placeholder(backend, idx * 2 + 1);
+                let pb = Self::placeholder(backend, idx * 2 + 2);
+                tuples.push(format!("({pa}, {pb})"));
+                vals.push(owner_id.clone().into_param());
+                vals.push(add.clone().into_param());
+            }
+            let values_sql = tuples.join(", ");
+            let ins_sql = match backend {
+                DatabaseBackend::Postgres | DatabaseBackend::Sqlite => format!(
+                    "INSERT INTO {table} ({owner_col}, {related_col}) VALUES {values_sql} ON CONFLICT DO NOTHING"
+                ),
+                DatabaseBackend::MySql => format!(
+                    "INSERT IGNORE INTO {table} ({owner_col}, {related_col}) VALUES {values_sql}"
+                ),
+            };
             let res = txn
-                .execute(Statement::from_sql_and_values(
-                    backend,
-                    &ins_sql,
-                    [owner_id.clone().into_param(), add.clone().into_param()],
-                ))
+                .execute(Statement::from_sql_and_values(backend, &ins_sql, vals))
                 .await
                 .map_err(|e| SyathirError::Database(format!("Pivot sync attach failed: {e}")))?;
             attached += res.rows_affected() as usize;
@@ -325,8 +353,12 @@ impl Pivot {
             .map_err(|e| SyathirError::Database(format!("Pivot toggle tx begin failed: {e}")))?;
 
         let p1 = Self::placeholder(backend, 1);
-        let p2 = Self::placeholder(backend, 2);
-        let sel_sql = format!("SELECT {related_col} FROM {table} WHERE {owner_col} = {p1}");
+        let lock_suffix = match backend {
+            DatabaseBackend::Postgres | DatabaseBackend::MySql => " FOR UPDATE",
+            DatabaseBackend::Sqlite => "",
+        };
+        let sel_sql =
+            format!("SELECT {related_col} FROM {table} WHERE {owner_col} = {p1}{lock_suffix}");
         let rows = txn
             .query_all(Statement::from_sql_and_values(
                 backend,
@@ -341,49 +373,66 @@ impl Pivot {
             current.insert(R::from_row_col(row, related_col)?);
         }
 
-        let del_sql =
-            format!("DELETE FROM {table} WHERE {owner_col} = {p1} AND {related_col} = {p2}");
-        let ins_sql = match backend {
-            DatabaseBackend::Postgres | DatabaseBackend::Sqlite => format!(
-                "INSERT INTO {table} ({owner_col}, {related_col}) VALUES ({p1}, {p2}) ON CONFLICT DO NOTHING"
-            ),
-            DatabaseBackend::MySql => format!(
-                "INSERT IGNORE INTO {table} ({owner_col}, {related_col}) VALUES ({p1}, {p2})"
-            ),
-        };
-
-        let mut detached = 0usize;
-        let mut attached = 0usize;
-        let mut seen = HashSet::new();
+        let mut to_detach = Vec::new();
+        let mut to_attach = Vec::new();
+        let mut seen = HashSet::with_capacity(ids.len());
         for id in ids {
             if !seen.insert(id.clone()) {
                 continue;
             }
             if current.contains(id) {
-                let res = txn
-                    .execute(Statement::from_sql_and_values(
-                        backend,
-                        &del_sql,
-                        [owner_id.clone().into_param(), id.clone().into_param()],
-                    ))
-                    .await
-                    .map_err(|e| {
-                        SyathirError::Database(format!("Pivot toggle detach failed: {e}"))
-                    })?;
-                detached += res.rows_affected() as usize;
+                to_detach.push(id.clone());
             } else {
-                let res = txn
-                    .execute(Statement::from_sql_and_values(
-                        backend,
-                        &ins_sql,
-                        [owner_id.clone().into_param(), id.clone().into_param()],
-                    ))
-                    .await
-                    .map_err(|e| {
-                        SyathirError::Database(format!("Pivot toggle attach failed: {e}"))
-                    })?;
-                attached += res.rows_affected() as usize;
+                to_attach.push(id.clone());
             }
+        }
+
+        let mut detached = 0usize;
+        for chunk in to_detach.chunks(500) {
+            let placeholders: Vec<String> = (0..chunk.len())
+                .map(|i| Self::placeholder(backend, i + 2))
+                .collect();
+            let in_list = placeholders.join(", ");
+            let del_sql = format!(
+                "DELETE FROM {table} WHERE {owner_col} = {p1} AND {related_col} IN ({in_list})"
+            );
+            let mut vals = Vec::with_capacity(chunk.len() + 1);
+            vals.push(owner_id.clone().into_param());
+            for id in chunk {
+                vals.push(id.clone().into_param());
+            }
+            let res = txn
+                .execute(Statement::from_sql_and_values(backend, &del_sql, vals))
+                .await
+                .map_err(|e| SyathirError::Database(format!("Pivot toggle detach failed: {e}")))?;
+            detached += res.rows_affected() as usize;
+        }
+
+        let mut attached = 0usize;
+        for chunk in to_attach.chunks(250) {
+            let mut tuples = Vec::with_capacity(chunk.len());
+            let mut vals = Vec::with_capacity(chunk.len() * 2);
+            for (idx, id) in chunk.iter().enumerate() {
+                let pa = Self::placeholder(backend, idx * 2 + 1);
+                let pb = Self::placeholder(backend, idx * 2 + 2);
+                tuples.push(format!("({pa}, {pb})"));
+                vals.push(owner_id.clone().into_param());
+                vals.push(id.clone().into_param());
+            }
+            let values_sql = tuples.join(", ");
+            let ins_sql = match backend {
+                DatabaseBackend::Postgres | DatabaseBackend::Sqlite => format!(
+                    "INSERT INTO {table} ({owner_col}, {related_col}) VALUES {values_sql} ON CONFLICT DO NOTHING"
+                ),
+                DatabaseBackend::MySql => format!(
+                    "INSERT IGNORE INTO {table} ({owner_col}, {related_col}) VALUES {values_sql}"
+                ),
+            };
+            let res = txn
+                .execute(Statement::from_sql_and_values(backend, &ins_sql, vals))
+                .await
+                .map_err(|e| SyathirError::Database(format!("Pivot toggle attach failed: {e}")))?;
+            attached += res.rows_affected() as usize;
         }
         txn.commit()
             .await
@@ -392,7 +441,7 @@ impl Pivot {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
 

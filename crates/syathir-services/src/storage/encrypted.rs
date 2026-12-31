@@ -106,6 +106,7 @@ fn derive_legacy_storage_key(secret: &str) -> [u8; 32] {
     key
 }
 
+/// `EncryptedDisk` type for encrypted.
 #[derive(Clone)]
 pub struct EncryptedDisk<D: Driver> {
     inner: D,
@@ -339,7 +340,12 @@ impl<D: Driver> EncryptedDisk<D> {
         Ok(total_plain)
     }
 
-    fn decrypt_v2_chunks(&self, path: &str, blob: &[u8]) -> Result<Vec<u8>> {
+    fn decrypt_v2_chunks_with_keys(
+        key: &[u8; 32],
+        previous_keys: &[[u8; 32]],
+        path: &str,
+        blob: &[u8],
+    ) -> Result<Vec<u8>> {
         if blob.len() < V2_HEADER_LEN {
             return Err(SyathirError::Internal(
                 "Stored SYENC2 object is truncated".into(),
@@ -354,7 +360,7 @@ impl<D: Driver> EncryptedDisk<D> {
                 .map_err(|_| SyathirError::Internal("Invalid SYENC2 length header".into()))?,
         );
 
-        for candidate in std::iter::once(&self.key).chain(self.previous_keys.iter()) {
+        for candidate in std::iter::once(key).chain(previous_keys.iter()) {
             let cipher = Aes256Gcm::new_from_slice(candidate)
                 .map_err(|e| SyathirError::Internal(format!("Cipher init failed: {e}")))?;
             let mut pos = V2_HEADER_LEN;
@@ -398,9 +404,14 @@ impl<D: Driver> EncryptedDisk<D> {
         ))
     }
 
-    fn decrypt_bytes(&self, path: &str, blob: &[u8]) -> Result<Vec<u8>> {
+    fn decrypt_bytes_with_keys(
+        key: &[u8; 32],
+        previous_keys: &[[u8; 32]],
+        path: &str,
+        blob: &[u8],
+    ) -> Result<Vec<u8>> {
         if blob.len() >= ENC_MAGIC_V2.len() && &blob[..ENC_MAGIC_V2.len()] == ENC_MAGIC_V2 {
-            return self.decrypt_v2_chunks(path, blob);
+            return Self::decrypt_v2_chunks_with_keys(key, previous_keys, path, blob);
         }
         let min_len = ENC_MAGIC.len() + NONCE_LEN + 16;
         if blob.len() < min_len || &blob[..ENC_MAGIC.len()] != ENC_MAGIC {
@@ -412,7 +423,7 @@ impl<D: Driver> EncryptedDisk<D> {
         let ct_start = nonce_start + NONCE_LEN;
         let nonce = Nonce::try_from(&blob[nonce_start..ct_start])
             .map_err(|_| SyathirError::Internal("Invalid storage nonce".into()))?;
-        for candidate in std::iter::once(&self.key).chain(self.previous_keys.iter()) {
+        for candidate in std::iter::once(key).chain(previous_keys.iter()) {
             let cipher = Aes256Gcm::new_from_slice(candidate)
                 .map_err(|e| SyathirError::Internal(format!("Cipher init failed: {e}")))?;
             let payload = aes_gcm::aead::Payload {
@@ -428,18 +439,77 @@ impl<D: Driver> EncryptedDisk<D> {
                 .into(),
         ))
     }
+
+    fn decrypt_bytes(&self, path: &str, blob: &[u8]) -> Result<Vec<u8>> {
+        Self::decrypt_bytes_with_keys(&self.key, &self.previous_keys, path, blob)
+    }
 }
 
 #[async_trait]
 impl<D: Driver> Driver for EncryptedDisk<D> {
     async fn put(&self, path: &str, bytes: &[u8]) -> Result<()> {
-        let encrypted = self.encrypt_bytes(path, bytes)?;
+        const ASYNC_OFFLOAD_THRESHOLD: usize = 64 * 1024;
+        let encrypted = if bytes.len() >= ASYNC_OFFLOAD_THRESHOLD {
+            let mut key = self.key;
+            let path_owned = path.to_string();
+            let plain = bytes.to_vec();
+            tokio::task::spawn_blocking(move || {
+                use zeroize::Zeroize;
+
+                let res = (|| -> Result<Vec<u8>> {
+                    let cipher = Aes256Gcm::new_from_slice(&key)
+                        .map_err(|e| SyathirError::Internal(format!("Cipher init failed: {e}")))?;
+                    let mut nonce_bytes = [0u8; NONCE_LEN];
+                    getrandom::fill(&mut nonce_bytes)
+                        .map_err(|e| SyathirError::Internal(format!("CSPRNG failure: {e}")))?;
+                    let nonce = Nonce::from(nonce_bytes);
+                    let payload = aes_gcm::aead::Payload {
+                        msg: &plain,
+                        aad: path_owned.as_bytes(),
+                    };
+                    let ciphertext = cipher.encrypt(&nonce, payload).map_err(|e| {
+                        SyathirError::Internal(format!("Storage encryption failed: {e}"))
+                    })?;
+                    let mut out =
+                        Vec::with_capacity(ENC_MAGIC.len() + NONCE_LEN + ciphertext.len());
+                    out.extend_from_slice(ENC_MAGIC);
+                    out.extend_from_slice(&nonce_bytes);
+                    out.extend_from_slice(&ciphertext);
+                    Ok(out)
+                })();
+                key.zeroize();
+                res
+            })
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Storage encryption task failed: {e}")))??
+        } else {
+            self.encrypt_bytes(path, bytes)?
+        };
         self.inner.put(path, &encrypted).await
     }
 
     async fn get(&self, path: &str) -> Result<Vec<u8>> {
+        const ASYNC_OFFLOAD_THRESHOLD: usize = 64 * 1024;
         let blob = self.inner.get(path).await?;
-        self.decrypt_bytes(path, &blob)
+        if blob.len() >= ASYNC_OFFLOAD_THRESHOLD {
+            let mut key = self.key;
+            let mut prev = self.previous_keys.clone();
+            let path_owned = path.to_string();
+            tokio::task::spawn_blocking(move || {
+                use zeroize::Zeroize;
+
+                let res = Self::decrypt_bytes_with_keys(&key, &prev, &path_owned, &blob);
+                key.zeroize();
+                for k in &mut prev {
+                    k.zeroize();
+                }
+                res
+            })
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Storage decryption task failed: {e}")))?
+        } else {
+            self.decrypt_bytes(path, &blob)
+        }
     }
 
     async fn delete(&self, path: &str) -> Result<()> {
@@ -459,7 +529,7 @@ impl<D: Driver> Driver for EncryptedDisk<D> {
         path: &str,
         mut reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
     ) -> Result<()> {
-        EncryptedDisk::put_stream(self, path, &mut reader).await?;
+        Self::put_stream(self, path, &mut reader).await?;
         Ok(())
     }
 
@@ -469,7 +539,7 @@ impl<D: Driver> Driver for EncryptedDisk<D> {
         mut reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
         max_bytes: u64,
     ) -> Result<()> {
-        EncryptedDisk::put_stream_with_limit(self, path, &mut reader, max_bytes).await?;
+        Self::put_stream_with_limit(self, path, &mut reader, max_bytes).await?;
         Ok(())
     }
 
@@ -639,23 +709,20 @@ impl<D: Driver> Driver for EncryptedDisk<D> {
 
                 let nonce = Nonce::from(derive_chunk_nonce(&base_nonce, chunk_idx));
                 let aad = chunk_aad(&path_owned, chunk_idx, chunk_is_final);
-                let pt = match cipher.decrypt(
+                let Ok(pt) = cipher.decrypt(
                     &nonce,
                     aes_gcm::aead::Payload {
                         msg: &ct,
                         aad: &aad,
                     },
-                ) {
-                    Ok(pt) => pt,
-                    Err(_) => {
-                        let _ = tx
-                            .send(Err(std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                "Storage SYENC2 chunk authentication failed",
-                            )))
-                            .await;
-                        return;
-                    }
+                ) else {
+                    let _ = tx
+                        .send(Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "Storage SYENC2 chunk authentication failed",
+                        )))
+                        .await;
+                    return;
                 };
 
                 total_plain = total_plain.saturating_add(pt.len() as u64);
@@ -696,9 +763,8 @@ impl<D: Driver> Driver for EncryptedDisk<D> {
             let mut read = 0usize;
             while read < V2_HEADER_LEN {
                 match stream.read(&mut hdr[read..]).await {
-                    Ok(0) => break,
-                    Ok(n) => read += n,
-                    Err(_) => break,
+                    Ok(n) if n > 0 => read += n,
+                    Ok(_) | Err(_) => break,
                 }
             }
             if read == V2_HEADER_LEN && &hdr[..ENC_MAGIC_V2.len()] == ENC_MAGIC_V2 {
@@ -866,5 +932,42 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, SyathirError::Validation(_)));
         assert!(!disk.exists("too/big.bin").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn large_syenc1_and_syenc2_offload_decrypt_and_key_rotation_roundtrip() {
+        let old_key = syathir_core::derive_domain_key(
+            "old-large-key-32-bytes-long!!!!!",
+            syathir_core::KeyDomain::Storage,
+        );
+        let new_key = syathir_core::derive_domain_key(
+            "new-large-key-32-bytes-long!!!!!",
+            syathir_core::KeyDomain::Storage,
+        );
+
+        let writer = EncryptedDisk::new(MemoryDisk::default(), old_key);
+
+        // >= 64 KiB triggers spawn_blocking offload for both SYENC1 (put) and SYENC2 (put_stream).
+        let payload_v1: Vec<u8> = (0..(96 * 1024)).map(|i| (i % 251) as u8).collect();
+        let payload_v2: Vec<u8> = (0..(160 * 1024)).map(|i| ((i * 7) % 251) as u8).collect();
+
+        writer.put("large/v1.bin", &payload_v1).await.unwrap();
+        let drv: &dyn Driver = &writer;
+        drv.put_stream(
+            "large/v2.bin",
+            Box::new(std::io::Cursor::new(payload_v2.clone())),
+        )
+        .await
+        .unwrap();
+
+        let raw_v1 = writer.inner().get("large/v1.bin").await.unwrap();
+        let raw_v2 = writer.inner().get("large/v2.bin").await.unwrap();
+        let mem2 = MemoryDisk::default();
+        mem2.put("large/v1.bin", &raw_v1).await.unwrap();
+        mem2.put("large/v2.bin", &raw_v2).await.unwrap();
+
+        let reader = EncryptedDisk::new(mem2, new_key).with_previous_key(old_key);
+        assert_eq!(reader.get("large/v1.bin").await.unwrap(), payload_v1);
+        assert_eq!(reader.get("large/v2.bin").await.unwrap(), payload_v2);
     }
 }

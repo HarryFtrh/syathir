@@ -16,6 +16,7 @@ use crate::driver::{
 };
 use syathir_core::{Result, SyathirError};
 
+/// `Db` type for db.
 #[derive(Clone)]
 pub struct Db {
     pub conn: DatabaseConnection,
@@ -29,7 +30,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Db {
         parts: &mut axum::http::request::Parts,
         _state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
-        parts.extensions.get::<Db>().cloned().ok_or((
+        parts.extensions.get::<Self>().cloned().ok_or((
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             "Db extension missing — call app.with_database(db)",
         ))
@@ -123,28 +124,7 @@ impl Db {
     /// Begin a transaction with explicit [`TxOptions`] (isolation level, read-only, deferrable, timeouts).
     pub async fn begin_with_options(&self, opts: TxOptions) -> Result<crate::Tx> {
         let tx = self.begin().await?;
-        if self.backend() == Backend::Postgres {
-            let sql = opts.postgres_set_transaction_sql();
-            tx.0.execute_unprepared(&sql)
-                .await
-                .map_err(|e| SyathirError::Database(e.to_string()))?;
-            for timeout_sql in opts.postgres_timeout_sqls() {
-                tx.0.execute_unprepared(&timeout_sql)
-                    .await
-                    .map_err(|e| SyathirError::Database(e.to_string()))?;
-            }
-        } else if opts.read_only
-            || opts.isolation != IsolationLevel::ReadCommitted
-            || opts.lock_timeout.is_some()
-            || opts.statement_timeout.is_some()
-        {
-            tracing::warn!(
-                backend = self.backend().as_str(),
-                isolation = ?opts.isolation,
-                read_only = opts.read_only,
-                "TxOptions isolation/read_only/timeout settings are only enforced on PostgreSQL"
-            );
-        }
+        apply_tx_options(&tx.0, self.backend(), &opts).await?;
         Ok(tx)
     }
 
@@ -474,6 +454,65 @@ pub(crate) fn format_rls_guc_key(prefix: &str, scope_name: &str) -> String {
     }
 }
 
+pub(crate) async fn apply_tx_options(
+    txn: &crate::driver::DatabaseTransaction,
+    backend: Backend,
+    opts: &TxOptions,
+) -> Result<()> {
+    match backend {
+        Backend::Postgres => {
+            let sql = opts.postgres_set_transaction_sql();
+            txn.execute_unprepared(&sql)
+                .await
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+            for timeout_sql in opts.postgres_timeout_sqls() {
+                txn.execute_unprepared(&timeout_sql)
+                    .await
+                    .map_err(|e| SyathirError::Database(e.to_string()))?;
+            }
+        }
+        Backend::MySql => {
+            // MySQL requires SET TRANSACTION before START TRANSACTION; restart the
+            // empty initial transaction on this same connection so the requested
+            // isolation level and read-only mode always apply (MySQL/InnoDB defaults
+            // to REPEATABLE READ, not READ COMMITTED) without mutating session defaults.
+            txn.execute_unprepared("ROLLBACK")
+                .await
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+            txn.execute_unprepared(&opts.mysql_set_transaction_sql())
+                .await
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+            txn.execute_unprepared("START TRANSACTION")
+                .await
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+            let timeout_sqls = opts.mysql_timeout_sqls();
+            if !timeout_sqls.is_empty() {
+                txn.add_cleanup_sqls(opts.mysql_reset_timeout_sqls()).await;
+                for timeout_sql in timeout_sqls {
+                    txn.execute_unprepared(&timeout_sql)
+                        .await
+                        .map_err(|e| SyathirError::Database(e.to_string()))?;
+                }
+            }
+        }
+        Backend::Sqlite => {
+            if opts.read_only
+                || opts.isolation != IsolationLevel::ReadCommitted
+                || opts.lock_timeout.is_some()
+                || opts.statement_timeout.is_some()
+            {
+                tracing::warn!(
+                    backend = backend.as_str(),
+                    isolation = ?opts.isolation,
+                    read_only = opts.read_only,
+                    "TxOptions isolation/read_only/timeout settings are only enforced on PostgreSQL/MySQL"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn apply_postgres_rls_scopes(
     txn: &DatabaseTransaction,
     scopes: &[(String, String)],
@@ -543,6 +582,7 @@ mod tests {
         assert!(retry_backoff_delay(Duration::from_secs(2), 20) <= Duration::from_millis(7500));
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn transaction_with_retry_recovers_from_transient_failure() {
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -705,6 +745,21 @@ mod tests {
             vec![
                 "SET LOCAL lock_timeout = '3000ms'".to_string(),
                 "SET LOCAL statement_timeout = '10000ms'".to_string(),
+            ]
+        );
+        assert_eq!(
+            TxOptions::serializable().mysql_set_transaction_sql(),
+            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ WRITE"
+        );
+        assert_eq!(
+            TxOptions::snapshot().mysql_set_transaction_sql(),
+            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+        );
+        assert_eq!(
+            with_timeouts.mysql_timeout_sqls(),
+            vec![
+                "SET SESSION innodb_lock_wait_timeout = 3".to_string(),
+                "SET SESSION max_execution_time = 10000".to_string(),
             ]
         );
         let disabled_timeouts = TxOptions::default()

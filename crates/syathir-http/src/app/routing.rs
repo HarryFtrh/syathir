@@ -267,11 +267,21 @@ impl App {
     }
 
     pub fn with_openapi_spec(self, route_path: &str, spec: serde_json::Value) -> Self {
+        let bytes =
+            axum::body::Bytes::from(serde_json::to_vec(&spec).unwrap_or_else(|_| b"{}".to_vec()));
         self.route(
             route_path,
             crate::routing::get(move || {
-                let s = spec.clone();
-                async move { axum::Json(s) }
+                let body = bytes.clone();
+                async move {
+                    (
+                        [(
+                            axum::http::header::CONTENT_TYPE,
+                            axum::http::HeaderValue::from_static("application/json"),
+                        )],
+                        body,
+                    )
+                }
             }),
         )
     }
@@ -380,12 +390,9 @@ impl App {
                     let mut layer = CorsLayer::new()
                         .allow_origin(tower_http::cors::AllowOrigin::predicate(
                             move |origin: &HeaderValue, _req_parts| {
-                                origin
-                                    .to_str()
-                                    .map(|o| {
-                                        patterns.iter().any(|pat| origin_matches_pattern(o, pat))
-                                    })
-                                    .unwrap_or(false)
+                                origin.to_str().is_ok_and(|o| {
+                                    patterns.iter().any(|pat| origin_matches_pattern(o, pat))
+                                })
                             },
                         ))
                         .allow_methods(methods);
@@ -478,8 +485,7 @@ impl App {
                 move |origin: &HeaderValue, _req_parts| {
                     origin
                         .to_str()
-                        .map(|o| patterns.iter().any(|pat| origin_matches_pattern(o, pat)))
-                        .unwrap_or(false)
+                        .is_ok_and(|o| patterns.iter().any(|pat| origin_matches_pattern(o, pat)))
                 },
             ))
             .allow_methods(tower_http::cors::AllowMethods::mirror_request())
@@ -526,9 +532,31 @@ impl App {
 
         let mut router = self.router;
 
-        if let Some(limit) = self.body_limit_bytes {
-            router = router.layer(axum::extract::DefaultBodyLimit::max(limit));
-        }
+        let effective_body_limit = self
+            .body_limit_bytes
+            .unwrap_or(self.state.app_config.security.body_limit_bytes);
+        router =
+            router
+                .layer(axum::extract::DefaultBodyLimit::max(effective_body_limit))
+                .layer(axum::middleware::from_fn(
+                    move |req: axum::http::Request<axum::body::Body>,
+                          next: axum::middleware::Next| async move {
+                        if let Some(cl) = req
+                            .headers()
+                            .get(axum::http::header::CONTENT_LENGTH)
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|s| s.trim().parse::<usize>().ok())
+                        {
+                            if cl > effective_body_limit {
+                                return axum::response::IntoResponse::into_response((
+                                    axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+                                    "Request payload exceeds maximum allowed size",
+                                ));
+                            }
+                        }
+                        next.run(req).await
+                    },
+                ));
         for layer_fn in self.middleware_stack {
             router = layer_fn(router);
         }
@@ -547,9 +575,9 @@ impl App {
             .layer(Extension(probes))
             .layer(Extension(self.state.app_config.security.clone()))
             .layer(Extension(self.state));
-        if let Some(limit) = self.body_limit_bytes {
-            router = router.layer(Extension(crate::idempotency::AppBodyLimit(limit)));
-        }
+        router = router.layer(Extension(crate::idempotency::AppBodyLimit(
+            effective_body_limit,
+        )));
         router
     }
 
@@ -588,10 +616,21 @@ impl App {
         let name = self.state.app_config.server.name.clone();
         let hooks = std::mem::take(&mut self.shutdown_hooks);
         let drain_state = self.drain_state.clone();
+        let tasks = self.state.tasks.clone();
         let router = self.with_defaults().into_router();
         let res = serve_router_with_drain(name, addr, router, Some(drain_state)).await;
         for hook in hooks {
             hook().await;
+        }
+        let drain_secs = syathir_core::env_parse("HTTP_DRAIN_TIMEOUT_SECS", 15u64).unwrap_or(15);
+        if !tasks
+            .cancel_and_drain(std::time::Duration::from_secs(drain_secs.max(1)))
+            .await
+        {
+            tracing::warn!(
+                remaining = tasks.len(),
+                "Background tasks did not finish within graceful drain timeout"
+            );
         }
         res
     }
@@ -650,8 +689,7 @@ impl App {
                 let payload = serde_json::json!({
                     "time": std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0),
+                        .map_or(0, |d| d.as_secs()),
                     "message": "Application is under maintenance. Please check back shortly.",
                     "retry": 60,
                     "secret": serde_json::Value::Null,
@@ -734,7 +772,7 @@ mod tests {
     async fn readyz_redacts_probe_errors_in_production_like_mode() {
         let probes = vec![(
             "postgres".to_string(),
-            failing_probe("password authentication failed for user \"admin\" at 10.0.0.5:5432"),
+            failing_probe("password authentication failed for user \"admin\" at 192.0.2.5:5432"),
         )];
 
         let (status, axum::Json(body)) = evaluate_readiness_probes(probes.clone(), true).await;
@@ -748,7 +786,7 @@ mod tests {
             REDACTED_READINESS_ERROR
         );
         let serialized = body.to_string();
-        assert!(!serialized.contains("10.0.0.5"));
+        assert!(!serialized.contains("192.0.2.5"));
         assert!(!serialized.contains("password"));
 
         let (dev_status, axum::Json(dev_body)) = evaluate_readiness_probes(probes, false).await;
@@ -756,7 +794,7 @@ mod tests {
         assert!(dev_body["error"]
             .as_str()
             .unwrap()
-            .contains("10.0.0.5:5432"));
+            .contains("192.0.2.5:5432"));
         assert!(dev_body["checks"]["postgres"]["error"]
             .as_str()
             .unwrap()

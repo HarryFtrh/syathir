@@ -115,6 +115,12 @@ if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', tonumber(ARGV[2])) then \
   return nil; \
 end \
 local existing = redis.call('GET', KEYS[1]); \
+if not existing then \
+  if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', tonumber(ARGV[2])) then \
+    return nil; \
+  end \
+  existing = redis.call('GET', KEYS[1]); \
+end \
 if existing then \
   local ok, parsed = pcall(cjson.decode, existing); \
   if ok and type(parsed) == 'table' and parsed.state == 'processing' and parsed.owner == ARGV[3] then \

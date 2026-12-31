@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+/// `CursorQuery` type for cursor.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CursorQuery {
     pub cursor_date: Option<String>,
@@ -28,12 +29,14 @@ impl CursorQuery {
     }
 }
 
+/// `CursorPoint` type for cursor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CursorPoint {
     pub cursor_date: Option<String>,
     pub cursor_id: Option<i64>,
 }
 
+/// `CursorPage` type for cursor.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CursorPage<T> {
     pub items: Vec<T>,
@@ -144,7 +147,7 @@ pub fn build_prefix_ids_sql_for_backend(
         crate::db::Backend::Postgres => Ok(format!(
             "WITH hits AS MATERIALIZED ( \
                 SELECT {id_col} FROM {table} \
-                WHERE {soft_filter}LOWER({search_col}) LIKE $2 \
+                WHERE {soft_filter}LOWER({search_col}) LIKE $2 ESCAPE '\\' \
                 ORDER BY LOWER({search_col}) ASC LIMIT {cap} \
              ) \
              SELECT {id_col} FROM hits \
@@ -154,7 +157,7 @@ pub fn build_prefix_ids_sql_for_backend(
         crate::db::Backend::Sqlite => Ok(format!(
             "WITH hits AS ( \
                 SELECT {id_col} FROM {table} \
-                WHERE {soft_filter}LOWER({search_col}) LIKE ?2 \
+                WHERE {soft_filter}LOWER({search_col}) LIKE ?2 ESCAPE '\\' \
                 ORDER BY LOWER({search_col}) ASC LIMIT {cap} \
              ) \
              SELECT {id_col} FROM hits \
@@ -164,13 +167,31 @@ pub fn build_prefix_ids_sql_for_backend(
         crate::db::Backend::MySql => Ok(format!(
             "SELECT {id_col} FROM ( \
                 SELECT {id_col} FROM {table} \
-                WHERE {soft_filter}LOWER({search_col}) LIKE ? \
+                WHERE {soft_filter}LOWER({search_col}) LIKE ? ESCAPE '\\\\' \
                 ORDER BY LOWER({search_col}) ASC LIMIT {cap} \
              ) AS hits \
              WHERE (? IS NULL OR {id_col} {cmp} ?) \
              ORDER BY {id_col} {order} LIMIT ?"
         )),
     }
+}
+
+/// Escape SQL `LIKE` wildcards (`\`, `%`, `_`) in `term` and append `%` for safe prefix matching
+/// with [`build_prefix_ids_sql_for_backend`] / [`build_materialized_prefix_ids_sql`].
+pub fn escape_like_prefix(term: &str) -> String {
+    let lower = term.to_lowercase();
+    let mut escaped = String::with_capacity(lower.len() + 1);
+    for ch in lower.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                escaped.push('\\');
+                escaped.push(ch);
+            }
+            _ => escaped.push(ch),
+        }
+    }
+    escaped.push('%');
+    escaped
 }
 
 #[cfg(test)]

@@ -913,9 +913,7 @@ async fn suite_b_sustained_load_2000_requests_rss_and_fd_leak_check() {
     use syathir::http::{App, HttpClient};
 
     fn open_fd_count() -> usize {
-        std::fs::read_dir("/proc/self/fd")
-            .map(|rd| rd.count())
-            .unwrap_or(0)
+        std::fs::read_dir("/proc/self/fd").map_or(0, std::iter::Iterator::count)
     }
 
     fn rss_kib() -> usize {

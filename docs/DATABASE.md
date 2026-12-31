@@ -75,7 +75,7 @@ let page = Product::query(&db)
 - **Advanced queries**: `WhereGroup` (nested AND/OR), `with_cte` / `with_recursive_cte`, `union` / `union_all`, `with_count`, window functions (`select_window`, `select_row_number`, `select_running_sum`), `join_lateral` / `left_join_lateral`, full-text search (`where_fulltext`), JSONB (`where_json_eq`, `where_json_contains`, `where_json_has_key`), and keyset batching (`chunk_by_id`).
 - **Batch & Upsert**: `insert_many`, `insert_many_returning` / `insert_many_returning_rows`, `upsert`, `upsert_many`, and atomic single-query `update_many`.
 - **Row locking & concurrency**: `for_update()`, `for_update_skip_locked()`, `for_update_nowait()`, optimistic locking (`update_versioned` returning `409 Conflict`), per-transaction `TxOptions::lock_timeout` / `statement_timeout`, and `is_retryable_tx_error`.
-- **Transactional Outbox**: `DatabaseOutbox::from_db(&db)`, `ensure_table()`, `record_in_tx(&tx, topic, &payload)`, `poll_and_dispatch(...)`, and `relay().run_until(...)` (requires `features = ["event", "database-queue"]`).
+- **Transactional Outbox**: `DatabaseOutbox::from_db(&db)`, `ensure_table()`, `record_in_tx(&tx, topic, &payload)`, `poll_and_dispatch(...)`, and `relay().run_until(...)` (included in `services` [default]).
 - **Eager loading (nested & anti N+1)**: dot-nested `Model::query(&db).with("items.product")` via `EagerSchema`, plus `preload_belongs_to`, `preload_has_many`, `preload_many_to_many`, `preload_morph_many`, `QueryProfiler`, and `NPlusOneAlert`.
 - **Soft deletes**: `SoftDeletable`, `SoftDeleteQuery`.
 - **Global & tenant scopes**: `GlobalScope`, `ScopedDb`, `ScopedTx`.
@@ -85,7 +85,7 @@ let page = Product::query(&db)
 ### 4. Transactions, Savepoints & Snapshot Isolation
 
 ```rust
-// Standard OLTP / POS write with row lock + nested savepoint
+// Standard OLTP / concurrent transactional write with row lock + nested savepoint
 let tx = db.begin().await?;
 let product = Product::query(&tx).where_eq("id", id).for_update().first_or_fail().await?;
 tx.with_savepoint("sp_item", async {
@@ -94,7 +94,7 @@ tx.with_savepoint("sp_item", async {
 }).await?;
 tx.commit().await?; // auto-rolls back on drop if not committed
 
-// Consistent point-in-time Snapshot (`REPEATABLE READ READ ONLY`) for POS shift closing / financial reports
+// Consistent point-in-time Snapshot (`REPEATABLE READ READ ONLY`) for End-of-Day (EOD) reporting / financial reports
 let snap = db.begin_snapshot().await?;
 // All reads inside `snap` see the exact same point-in-time snapshot without blocking live writes
 snap.commit().await?;
@@ -233,10 +233,10 @@ let page = Product::query(&db)
 ```
 
 **Kemampuan ORM bawaan:**
-- **Query lanjutan**: `WhereGroup` (AND/OR bersarang), `with_cte` / `with_recursive_cte`, `union` / `union_all`, `with_count`, window functions (`select_window`, `select_row_number`, `select_running_sum`), `join_lateral` / `left_join_lateral`, full-text search (`where_fulltext`), JSONB (`where_json_eq`, `where_json_contains`, `where_json_has_key`), dan batching (`chunk_by_id`).
+- **Query lanjutan**: `WhereGroup` (AND/OR bersarang), typed `QueryBuilder` columns (`where_col_eq`, `where_col_ne`, `where_col_in`, `order_col_asc`, `order_col_desc` memakai `Model::C_*`), `Record::COLUMNS`, `Record::verify_schema(&db)` (deteksi schema drift saat startup/test), `with_cte` / `with_recursive_cte`, `union` / `union_all`, `with_count`, window functions (`select_window`, `select_row_number`, `select_running_sum`), `join_lateral` / `left_join_lateral`, full-text search (`where_fulltext`), JSONB (`where_json_eq`, `where_json_contains`, `where_json_has_key`), dan batching (`chunk_by_id`).
 - **Batch & Upsert**: `insert_many`, `insert_many_returning` / `insert_many_returning_rows`, `upsert`, `upsert_many`, dan `update_many` (1 query atomik).
 - **Row locking & concurrency**: `for_update()`, `for_update_skip_locked()`, `for_update_nowait()`, optimistic locking (`update_versioned` → `409 Conflict`), `TxOptions::lock_timeout` / `statement_timeout`, dan `is_retryable_tx_error`.
-- **Transactional Outbox**: `DatabaseOutbox::from_db(&db)`, `ensure_table()`, `record_in_tx(&tx, topic, &payload)`, `poll_and_dispatch(...)`, dan `relay().run_until(...)` (membutuhkan `features = ["event", "database-queue"]`).
+- **Transactional Outbox**: `DatabaseOutbox::from_db(&db)`, `ensure_table()`, `record_in_tx(&tx, topic, &payload)`, `poll_and_dispatch(...)`, dan `relay().run_until(...)` (termasuk dalam feature `services` [default]).
 - **Eager loading (nested & anti N+1)**: relasi bersarang `Model::query(&db).with("items.product")` via `EagerSchema`, plus `preload_belongs_to`, `preload_has_many`, `preload_many_to_many`, `preload_morph_many`, `QueryProfiler`, dan `NPlusOneAlert`.
 - **Soft delete**: `SoftDeletable`, `SoftDeleteQuery`.
 - **Global & tenant scope**: `GlobalScope`, `ScopedDb`, `ScopedTx`.
@@ -246,7 +246,7 @@ let page = Product::query(&db)
 ### 4. Transaksi, Savepoint & Snapshot Isolation
 
 ```rust
-// Transaksi POS / OLTP dengan row lock + savepoint bersarang
+// Penulisan transaksional konkuren / OLTP dengan row lock + savepoint bersarang
 let tx = db.begin().await?;
 let product = Product::query(&tx).where_eq("id", id).for_update().first_or_fail().await?;
 tx.with_savepoint("sp_item", async {
@@ -255,9 +255,9 @@ tx.with_savepoint("sp_item", async {
 }).await?;
 tx.commit().await?; // otomatis rollback jika drop sebelum commit
 
-// Snapshot konsisten (`REPEATABLE READ READ ONLY`) untuk Tutup Shift POS / EOD / laporan keuangan
+// Snapshot konsisten (`REPEATABLE READ READ ONLY`) untuk End-of-Day (EOD) reporting / laporan keuangan
 let snap = db.begin_snapshot().await?;
-// Semua SELECT di dalam `snap` membaca dari 1 titik waktu yang sama persis tanpa nge-lock kasir
+// Semua SELECT di dalam `snap` membaca dari 1 titik waktu yang sama persis tanpa memblokir penulisan transaksional konkuren
 snap.commit().await?;
 
 // `SERIALIZABLE` ketat dengan auto-retry saat konflik SQLSTATE 40001 / deadlock

@@ -3,6 +3,7 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 
+/// Configuration options for `SecurityTxtConfig` in security txt.
 #[derive(Debug, Clone)]
 pub struct SecurityTxtConfig {
     pub contacts: Vec<String>,

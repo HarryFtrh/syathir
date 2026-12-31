@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use crate::storage::{Disk, Storage};
 
+/// Enumeration of `FileStorage` variants for upload.
 #[derive(Debug, Clone)]
 pub enum FileStorage {
     Memory(Vec<u8>),
@@ -20,6 +21,7 @@ impl Drop for SpooledFileGuard {
     }
 }
 
+/// `UploadedFile` type for upload.
 #[derive(Debug, Clone)]
 pub struct UploadedFile {
     pub field_name: String,
@@ -52,6 +54,24 @@ impl UploadedFile {
         }
     }
 
+    pub fn spooled_with_known_size(
+        field_name: String,
+        client_filename: Option<String>,
+        content_type: Option<String>,
+        size: usize,
+        path: PathBuf,
+    ) -> Self {
+        let guard = std::sync::Arc::new(SpooledFileGuard(path.clone()));
+        Self {
+            field_name,
+            client_filename,
+            content_type,
+            size,
+            storage: FileStorage::Spooled(path),
+            spool_guard: Some(guard),
+        }
+    }
+
     pub fn spooled(
         field_name: String,
         client_filename: Option<String>,
@@ -59,9 +79,7 @@ impl UploadedFile {
         size: usize,
         path: PathBuf,
     ) -> Self {
-        let actual_size = std::fs::metadata(&path)
-            .map(|m| (m.len() as usize).max(size))
-            .unwrap_or(size);
+        let actual_size = std::fs::metadata(&path).map_or(size, |m| (m.len() as usize).max(size));
         let guard = std::sync::Arc::new(SpooledFileGuard(path.clone()));
         Self {
             field_name,
@@ -119,7 +137,7 @@ impl UploadedFile {
             Path::new(fname)
                 .extension()
                 .and_then(|ext| ext.to_str())
-                .map(|ext| ext.to_ascii_lowercase())
+                .map(str::to_ascii_lowercase)
         })
     }
 
@@ -209,6 +227,25 @@ impl UploadedFile {
         Ok(())
     }
 
+    /// Async variant of [`Self::validate_max_size`] that avoids blocking Tokio workers on spooled uploads.
+    pub async fn validate_max_size_async(&self, max_bytes: usize) -> Result<()> {
+        let mut effective_size = self.size;
+        if let FileStorage::Spooled(ref path) = self.storage {
+            if let Ok(meta) = tokio::fs::metadata(path).await {
+                effective_size = effective_size.max(meta.len() as usize);
+            }
+        }
+        if effective_size > max_bytes {
+            return Err(SyathirError::Validation(format!(
+                "File '{}' exceeds maximum allowed size of {} bytes (actual: {} bytes)",
+                self.original_name(),
+                max_bytes,
+                effective_size
+            )));
+        }
+        Ok(())
+    }
+
     pub fn validate_extensions(&self, allowed: &[&str]) -> Result<()> {
         let ext = self.extension().ok_or_else(|| {
             SyathirError::Validation(format!(
@@ -220,8 +257,7 @@ impl UploadedFile {
 
         if !allowed.iter().any(|&a| a.eq_ignore_ascii_case(&ext)) {
             return Err(SyathirError::Validation(format!(
-                "File extension '{}' is not allowed. Permitted: {:?}",
-                ext, allowed
+                "File extension '{ext}' is not allowed. Permitted: {allowed:?}"
             )));
         }
         Ok(())
@@ -236,38 +272,36 @@ impl UploadedFile {
         let allowed_norm: Vec<String> = allowed.iter().map(|a| normalize_mime(a)).collect();
         if !allowed_norm.iter().any(|a| a == &claimed_mime) {
             return Err(SyathirError::Validation(format!(
-                "MIME type '{}' is not allowed. Permitted: {:?}",
-                raw_mime, allowed
+                "MIME type '{raw_mime}' is not allowed. Permitted: {allowed:?}"
             )));
         }
-        // Inspect leading magic bytes to defeat Content-Type spoofing (e.g., HTML/SVG uploaded as image/png).
+        // Inspect leading 4 KiB of magic bytes so >= 512 bytes of leading whitespace cannot evade HTML/SVG sniffing.
+        const SNIFF_WINDOW_BYTES: usize = 4096;
         let sample: Vec<u8> = match &self.storage {
-            FileStorage::Memory(b) => b.iter().copied().take(512).collect(),
+            FileStorage::Memory(b) => b.iter().copied().take(SNIFF_WINDOW_BYTES).collect(),
             FileStorage::Spooled(path) => {
                 use std::io::Read;
                 let mut f = std::fs::File::open(path)?;
-                let mut buf = vec![0u8; 512];
+                let mut buf = vec![0u8; SNIFF_WINDOW_BYTES];
                 let n = f.read(&mut buf)?;
                 buf.truncate(n);
                 buf
             }
         };
         if let Some(detected) = sniff_magic_mime(&sample) {
-            let matches_directly = allowed_norm.iter().any(|a| a == detected);
+            let matches_allowed = allowed_norm.iter().any(|a| a == detected);
+            let matches_claimed = detected == claimed_mime
+                || (detected == "application/zip" && is_zip_container_mime(&claimed_mime));
             let matches_zip_container =
                 detected == "application/zip" && is_zip_container_mime(&claimed_mime);
-            if !matches_directly && !matches_zip_container {
+            if (!matches_allowed && !matches_zip_container) || !matches_claimed {
                 return Err(SyathirError::Validation(format!(
-                    "Detected file content type '{}' does not match allowed MIME types: {:?}",
-                    detected, allowed
+                    "Detected file content type '{detected}' does not match claimed MIME type '{claimed_mime}' or allowed MIME types: {allowed:?}"
                 )));
             }
-        } else if !allowed_norm.is_empty()
-            && allowed_norm.iter().all(|a| is_magic_verifiable_mime(a))
-        {
+        } else if is_magic_verifiable_mime(&claimed_mime) {
             return Err(SyathirError::Validation(format!(
-                "File content magic bytes did not match any allowed binary MIME type: {:?}",
-                allowed
+                "File content magic bytes did not match claimed binary MIME type '{claimed_mime}'"
             )));
         }
         Ok(())
@@ -303,7 +337,7 @@ impl UploadedFile {
             ));
         }
         for component in dest.components() {
-            if let std::path::Component::ParentDir = component {
+            if component == std::path::Component::ParentDir {
                 return Err(SyathirError::Validation(
                     "Path traversal ('..') detected in destination path".to_string(),
                 ));
@@ -481,7 +515,7 @@ fn sniff_magic_mime(bytes: &[u8]) -> Option<&'static str> {
     let trimmed = without_bom
         .iter()
         .copied()
-        .skip_while(|b| b.is_ascii_whitespace())
+        .skip_while(u8::is_ascii_whitespace)
         .take(512)
         .collect::<Vec<u8>>();
     // Only apply HTML/SVG sniffing to markup-like payloads starting with '<' so valid

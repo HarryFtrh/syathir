@@ -702,7 +702,7 @@ fn test_db_init_system_generates_postgres_ddl_and_is_idempotent() {
     assert!(sql.contains("CREATE TABLE IF NOT EXISTS _syathir_jobs"));
     assert!(sql.contains("CREATE TABLE IF NOT EXISTS _syathir_jobs_failed"));
     assert!(sql.contains("CREATE TABLE IF NOT EXISTS _syathir_event_outbox"));
-    assert!(sql.contains("CREATE TABLE IF NOT EXISTS _syathir_cache"));
+    assert!(sql.contains("CREATE TABLE IF NOT EXISTS cache"));
     assert!(sql.contains("expiration_ms BIGINT NOT NULL"));
     assert!(sql.contains("-- migrate:down"));
 
@@ -774,8 +774,7 @@ fn test_add_seeder_generates_sql_and_default_dialect_is_postgres() {
     assert_eq!(files.len(), 1);
     assert!(
         files[0].ends_with("_rbac_master.sql"),
-        "expected .sql seeder, got {:?}",
-        files
+        "expected .sql seeder, got {files:?}"
     );
 }
 
@@ -882,7 +881,7 @@ fn test_split_module_syn_ast_proto_extraction_and_code_copy() {
     // Rich api.rs with pub structs, pub trait methods, and pub async fn signatures
     fs::write(
         root.join("src/modules/billing/api.rs"),
-        r#"
+        r"
 use syathir::core::Result;
 
 pub struct CreateInvoiceRequest {
@@ -911,7 +910,7 @@ pub async fn void_invoice(invoice_id: i64, reason: Option<String>) -> Result<boo
     let _ = (invoice_id, reason);
     Ok(true)
 }
-"#,
+",
     )
     .unwrap();
 
@@ -1095,7 +1094,7 @@ fn test_split_module_disambiguates_colliding_proto_message_names() {
     add_module("Payments", &root).unwrap();
     fs::write(
         root.join("src/modules/payments/api.rs"),
-        r#"
+        r"
 use syathir::core::Result;
 
 pub struct ChargeRequest {
@@ -1110,7 +1109,7 @@ pub async fn charge(amount_cents: i64) -> Result<bool> {
     let _ = amount_cents;
     Ok(true)
 }
-"#,
+",
     )
     .unwrap();
 

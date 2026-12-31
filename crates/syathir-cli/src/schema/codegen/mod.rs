@@ -35,7 +35,15 @@ pub(crate) fn is_sensitive_secret_field(name: &str) -> bool {
             | "api_key"
             | "refresh_token"
             | "remember_token"
-    )
+            | "private_key"
+            | "secret_key"
+            | "api_secret"
+    ) || lower.ends_with("_secret")
+        || lower.ends_with("_token")
+        || lower.ends_with("_password")
+        || lower.starts_with("password_")
+        || lower.ends_with("_private_key")
+        || lower.ends_with("_api_key")
 }
 
 pub(crate) fn is_sensitive_mass_assign_field(name: &str) -> bool {

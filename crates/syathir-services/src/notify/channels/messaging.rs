@@ -1,5 +1,6 @@
 use super::*;
 
+/// `TelegramChannel` type for messaging.
 #[cfg(feature = "http-client")]
 #[derive(Clone)]
 pub struct TelegramChannel {
@@ -58,7 +59,15 @@ impl TelegramChannel {
         self
     }
 
+    /// Replaces the underlying `reqwest::Client`.
+    ///
+    /// # Security
+    /// Supplying a custom client bypasses the default SSRF-hardened DNS resolver and
+    /// `redirect::Policy::none()`. Ensure your custom client disables redirects and blocks private IPs.
     pub fn with_client(mut self, client: reqwest::Client) -> Self {
+        tracing::warn!(
+            "TelegramChannel::with_client replaces the default SSRF-hardened HTTP client; ensure your custom client disables redirects and blocks private/metadata IPs"
+        );
         self.client = client;
         self
     }
@@ -116,6 +125,7 @@ impl CustomChannel for TelegramChannel {
     }
 }
 
+/// `WhatsAppChannel` type for messaging.
 #[cfg(feature = "http-client")]
 #[derive(Clone)]
 pub struct WhatsAppChannel {
@@ -174,7 +184,15 @@ impl WhatsAppChannel {
         self
     }
 
+    /// Replaces the underlying `reqwest::Client`.
+    ///
+    /// # Security
+    /// Supplying a custom client bypasses the default SSRF-hardened DNS resolver and
+    /// `redirect::Policy::none()`. Ensure your custom client disables redirects and blocks private IPs.
     pub fn with_client(mut self, client: reqwest::Client) -> Self {
+        tracing::warn!(
+            "WhatsAppChannel::with_client replaces the default SSRF-hardened HTTP client; ensure your custom client disables redirects and blocks private/metadata IPs"
+        );
         self.client = client;
         self
     }
@@ -272,8 +290,7 @@ impl CustomChannel for WhatsAppChannel {
         let to = payload
             .get("to")
             .and_then(|v| v.as_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| notifiable.key());
+            .map_or_else(|| notifiable.key(), str::to_string);
         if let Some(tpl) = payload.get("template").and_then(|v| v.as_str()) {
             let lang = payload
                 .get("language")
@@ -301,6 +318,7 @@ impl CustomChannel for WhatsAppChannel {
     }
 }
 
+/// `SlackChannel` type for messaging.
 #[cfg(feature = "http-client")]
 #[derive(Clone)]
 pub struct SlackChannel {
@@ -369,7 +387,15 @@ impl SlackChannel {
         self
     }
 
+    /// Replaces the underlying `reqwest::Client`.
+    ///
+    /// # Security
+    /// Supplying a custom client bypasses the default SSRF-hardened DNS resolver and
+    /// `redirect::Policy::none()`. Ensure your custom client disables redirects and blocks private IPs.
     pub fn with_client(mut self, client: reqwest::Client) -> Self {
+        tracing::warn!(
+            "SlackChannel::with_client replaces the default SSRF-hardened HTTP client; ensure your custom client disables redirects and blocks private/metadata IPs"
+        );
         self.client = client;
         self
     }

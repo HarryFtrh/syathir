@@ -5,6 +5,7 @@ use axum::response::Response;
 
 pub const HEADER_CACHE_STATUS: &str = "cache-status";
 
+/// `CacheStatus` type for cache status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheStatus {
     pub cache_name: String,
@@ -72,8 +73,13 @@ impl CacheStatus {
     }
 
     pub fn to_header_value(&self) -> HeaderValue {
-        HeaderValue::from_str(&self.to_string())
-            .unwrap_or_else(|_| HeaderValue::from_static("cache; hit"))
+        HeaderValue::from_str(&self.to_string()).unwrap_or_else(|_| {
+            if self.hit {
+                HeaderValue::from_static("cache; hit")
+            } else {
+                HeaderValue::from_static("cache; fwd=miss")
+            }
+        })
     }
 }
 
@@ -100,13 +106,15 @@ impl fmt::Display for CacheStatus {
             write!(f, "; stale")?;
         }
         if let Some(ref detail) = self.detail {
-            write!(f, "; detail=\"{detail}\"")?;
+            let escaped = detail.replace('\\', "\\\\").replace('"', "\\\"");
+            write!(f, "; detail=\"{escaped}\"")?;
         }
 
         Ok(())
     }
 }
 
+/// Trait defining `WithCacheStatus` behavior for cache status.
 pub trait WithCacheStatus {
     fn with_cache_status(self, cs: CacheStatus) -> Self;
 }
@@ -141,5 +149,21 @@ mod tests {
     fn test_cache_status_stale() {
         let cs = CacheStatus::hit("syathir-cache").stale(true);
         assert_eq!(cs.to_string(), "syathir-cache; hit; stale");
+    }
+
+    #[test]
+    fn test_cache_status_detail_escaping_and_miss_fallback() {
+        let mut cs = CacheStatus::hit("syathir-cache");
+        cs.detail = Some(r#"key="abc" path=a\b"#.to_string());
+        assert_eq!(
+            cs.to_string(),
+            r#"syathir-cache; hit; detail="key=\"abc\" path=a\\b""#
+        );
+
+        let invalid_miss = CacheStatus::miss("bad\r\nname");
+        assert_eq!(invalid_miss.to_header_value(), "cache; fwd=miss");
+
+        let invalid_hit = CacheStatus::hit("bad\r\nname");
+        assert_eq!(invalid_hit.to_header_value(), "cache; hit");
     }
 }

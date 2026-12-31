@@ -29,8 +29,28 @@ fn build_mysql_id_and_scope_clause(
     Ok((sql, params))
 }
 
-impl<'a> QueryBuilder<'a> {
+impl QueryBuilder<'_> {
+    pub(super) fn reject_unsupported_write_clauses(&self, op: &str) -> Result<()> {
+        if self.limit_val.is_some() || self.offset_val.is_some() {
+            return Err(SyathirError::Database(format!(
+                "`{op}` does not support LIMIT/OFFSET clauses; fetch target IDs first and filter with `where_in`"
+            )));
+        }
+        if !self.joins.is_empty() || !self.lateral_joins.is_empty() {
+            return Err(SyathirError::Database(format!(
+                "`{op}` does not support JOIN clauses; use a subquery or fetch target IDs first"
+            )));
+        }
+        if !self.ctes.is_empty() {
+            return Err(SyathirError::Database(format!(
+                "`{op}` does not support WITH (CTE) clauses"
+            )));
+        }
+        Ok(())
+    }
+
     pub async fn increment(self, col: &str, amount: i64) -> Result<u64> {
+        self.reject_unsupported_write_clauses("increment")?;
         self.enforce_not_locked_scope_col(col)?;
         let backend = self.conn.backend();
         let table = validate_ident_for_backend(&self.table, backend)?;
@@ -50,6 +70,7 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub async fn decrement(self, col: &str, amount: i64) -> Result<u64> {
+        self.reject_unsupported_write_clauses("decrement")?;
         self.enforce_not_locked_scope_col(col)?;
         let backend = self.conn.backend();
         let table = validate_ident_for_backend(&self.table, backend)?;
@@ -69,6 +90,7 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub async fn update(self, fields: &[(&str, Value)]) -> Result<u64> {
+        self.reject_unsupported_write_clauses("update")?;
         self.enforce_locked_update_fields(fields)?;
         if fields.is_empty() {
             return Err(SyathirError::Validation(
@@ -105,6 +127,7 @@ impl<'a> QueryBuilder<'a> {
         expected_version: i64,
         fields: &[(&str, Value)],
     ) -> Result<u64> {
+        self.reject_unsupported_write_clauses("update_versioned")?;
         self.enforce_locked_update_fields(fields)?;
         self.enforce_not_locked_scope_col(version_col)?;
         if fields.is_empty() {
@@ -180,29 +203,40 @@ impl<'a> QueryBuilder<'a> {
         }
         let id_col = validate_ident_for_backend("id", DatabaseBackend::MySql)?;
         let locked_scopes = self.locked_eq_scopes();
-        let (id_where, id_params) =
-            build_mysql_id_and_scope_clause(DatabaseBackend::MySql, &id_col, &ids, &locked_scopes)?;
-        let mut update_vals = set_vals;
-        update_vals.extend(id_params.clone());
-        let update_sql = format!("UPDATE {table} SET {} {id_where}", sets.join(", "));
-        tx.execute(Statement::from_sql_and_values(
-            DatabaseBackend::MySql,
-            update_sql,
-            update_vals,
-        ))
-        .await
-        .map_err(|e| SyathirError::Database(e.to_string()))?;
-        let fetch_sql = format!("SELECT * FROM {table} {id_where}");
-        tx.query_all(Statement::from_sql_and_values(
-            DatabaseBackend::MySql,
-            fetch_sql,
-            id_params,
-        ))
-        .await
-        .map_err(|e| SyathirError::Database(e.to_string()))
+        let mut updated_rows = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(500) {
+            let (id_where, id_params) = build_mysql_id_and_scope_clause(
+                DatabaseBackend::MySql,
+                &id_col,
+                chunk,
+                &locked_scopes,
+            )?;
+            let mut update_vals = set_vals.clone();
+            update_vals.extend(id_params.clone());
+            let update_sql = format!("UPDATE {table} SET {} {id_where}", sets.join(", "));
+            tx.execute(Statement::from_sql_and_values(
+                DatabaseBackend::MySql,
+                update_sql,
+                update_vals,
+            ))
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+            let fetch_sql = format!("SELECT * FROM {table} {id_where}");
+            let mut batch = tx
+                .query_all(Statement::from_sql_and_values(
+                    DatabaseBackend::MySql,
+                    fetch_sql,
+                    id_params,
+                ))
+                .await
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+            updated_rows.append(&mut batch);
+        }
+        Ok(updated_rows)
     }
 
     pub async fn update_returning_rows(self, fields: &[(&str, Value)]) -> Result<Vec<QueryResult>> {
+        self.reject_unsupported_write_clauses("update_returning_rows")?;
         self.enforce_locked_update_fields(fields)?;
         if fields.is_empty() {
             return Err(SyathirError::Validation(
@@ -286,6 +320,7 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub async fn soft_delete(self, deleted_col: &str) -> Result<u64> {
+        self.reject_unsupported_write_clauses("soft_delete")?;
         self.enforce_not_locked_scope_col(deleted_col)?;
         let backend = self.conn.backend();
         let table = validate_ident_for_backend(&self.table, backend)?;
@@ -300,6 +335,7 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub async fn restore(self, deleted_col: &str) -> Result<u64> {
+        self.reject_unsupported_write_clauses("restore")?;
         self.enforce_not_locked_scope_col(deleted_col)?;
         let backend = self.conn.backend();
         let table = validate_ident_for_backend(&self.table, backend)?;
@@ -314,6 +350,7 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub async fn delete(self) -> Result<u64> {
+        self.reject_unsupported_write_clauses("delete")?;
         let backend = self.conn.backend();
         let table = validate_ident_for_backend(&self.table, backend)?;
         let (where_sql, vals) = self.build_where(backend, 1)?;

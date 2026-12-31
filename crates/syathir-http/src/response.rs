@@ -50,6 +50,7 @@ pub fn internal_error<T>(message: impl Into<String>) -> HttpResult<T> {
     Err(ApiError::internal(message))
 }
 
+/// Response or result type `ApiResponse` for response.
 #[derive(Serialize)]
 pub struct ApiResponse<T: Serialize> {
     pub success: bool,
@@ -79,6 +80,7 @@ impl<T: Serialize> IntoResponse for ApiResponse<T> {
     }
 }
 
+/// `ApiError` type for response.
 #[derive(Debug, Clone)]
 pub struct ApiError {
     pub status: StatusCode,
@@ -225,6 +227,7 @@ impl std::fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
+/// Trait defining `ResultApiExt` behavior for response.
 pub trait ResultApiExt<T, E> {
     fn or_bad_request(self, ctx: &str) -> HttpResult<T>;
     fn or_db_error(self, ctx: &str) -> HttpResult<T>;
@@ -262,6 +265,7 @@ impl<T, E: std::fmt::Display> ResultApiExt<T, E> for std::result::Result<T, E> {
     }
 }
 
+/// Trait defining `OptionApiExt` behavior for response.
 pub trait OptionApiExt<T> {
     fn or_not_found(self, msg: &str) -> HttpResult<T>;
     fn or_bad_request(self, msg: &str) -> HttpResult<T>;
@@ -287,6 +291,7 @@ impl<T> OptionApiExt<T> for Option<T> {
     }
 }
 
+/// `Inject` type for response.
 #[derive(Debug, Clone)]
 pub struct Inject<T>(pub T);
 
@@ -337,6 +342,7 @@ where
     }
 }
 
+/// `ClientIp` type for response.
 #[derive(Debug, Clone)]
 pub struct ClientIp(pub Option<std::net::IpAddr>);
 
@@ -344,6 +350,50 @@ impl ClientIp {
     pub fn as_string(&self) -> Option<String> {
         self.0.map(|ip| ip.to_string())
     }
+}
+
+/// Resolve the client IP from Axum request headers (`CF-Connecting-IP`, `Forwarded`,
+/// `X-Forwarded-For`, `X-Real-IP`) using the configured `trusted_proxies` allowlist.
+pub fn resolve_request_client_ip(
+    headers: &axum::http::HeaderMap,
+    peer_ip: Option<std::net::IpAddr>,
+    trusted_proxies: &[String],
+    fallback: &str,
+) -> String {
+    let cf_ip = if syathir_core::env_bool("TRUST_CLOUDFLARE_HEADERS", false) {
+        headers
+            .get("cf-connecting-ip")
+            .and_then(|v| v.to_str().ok())
+    } else {
+        None
+    };
+    let forwarded_vals: Vec<&str> = headers
+        .get_all("forwarded")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let forwarded = (!forwarded_vals.is_empty()).then(|| forwarded_vals.join(", "));
+    let xff_vals: Vec<&str> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let xff = (!xff_vals.is_empty()).then(|| xff_vals.join(", "));
+    let x_real = headers.get("x-real-ip").and_then(|v| v.to_str().ok());
+
+    syathir_core::extract_client_ip_with_cf(
+        peer_ip,
+        cf_ip,
+        forwarded.as_deref(),
+        xff.as_deref(),
+        x_real,
+        trusted_proxies,
+        fallback,
+    )
 }
 
 impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ClientIp {
@@ -368,37 +418,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ClientIp {
                     .map(|c| c.server.trusted_proxies.clone())
             })
             .unwrap_or_else(syathir_core::default_trusted_proxies);
-        let forwarded_vals: Vec<&str> = parts
-            .headers
-            .get_all("forwarded")
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .collect();
-        let forwarded = if forwarded_vals.is_empty() {
-            None
-        } else {
-            Some(forwarded_vals.join(", "))
-        };
-        let xff_vals: Vec<&str> = parts
-            .headers
-            .get_all("x-forwarded-for")
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .collect();
-        let xff = if xff_vals.is_empty() {
-            None
-        } else {
-            Some(xff_vals.join(", "))
-        };
-        let x_real = parts.headers.get("x-real-ip").and_then(|v| v.to_str().ok());
-        let raw = syathir_core::extract_client_ip_from_headers(
-            peer_ip,
-            forwarded.as_deref(),
-            xff.as_deref(),
-            x_real,
-            &trusted,
-            "",
-        );
+        let raw = resolve_request_client_ip(&parts.headers, peer_ip, &trusted, "");
         Ok(Self(raw.parse().ok()))
     }
 }

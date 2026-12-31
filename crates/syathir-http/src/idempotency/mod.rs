@@ -99,6 +99,7 @@ pub struct IdempotencyStore {
     inner: Arc<RwLock<IdempotencyInner>>,
     backend: Option<Arc<dyn IdempotencyBackend>>,
     ttl: std::time::Duration,
+    processing_ttl: std::time::Duration,
     max_entries: usize,
     max_total_bytes: usize,
 }
@@ -108,6 +109,9 @@ impl Default for IdempotencyStore {
         let ttl_secs =
             syathir_core::env_parse("IDEMPOTENCY_TTL_SECS", DEFAULT_IDEMPOTENCY_TTL_SECS)
                 .unwrap_or(DEFAULT_IDEMPOTENCY_TTL_SECS);
+        let proc_ttl_secs = syathir_core::env_parse("IDEMPOTENCY_PROCESSING_TTL_SECS", 120u64)
+            .unwrap_or(120)
+            .min(ttl_secs.max(1));
         let max_entries =
             syathir_core::env_parse("IDEMPOTENCY_MAX_ENTRIES", MAX_IDEMPOTENCY_ENTRIES)
                 .unwrap_or(MAX_IDEMPOTENCY_ENTRIES)
@@ -120,6 +124,7 @@ impl Default for IdempotencyStore {
             inner: Arc::new(RwLock::new(IdempotencyInner::default())),
             backend: None,
             ttl: std::time::Duration::from_secs(ttl_secs),
+            processing_ttl: std::time::Duration::from_secs(proc_ttl_secs),
             max_entries,
             max_total_bytes,
         }
@@ -152,9 +157,11 @@ impl IdempotencyStore {
     }
 
     pub fn with_ttl(ttl: std::time::Duration) -> Self {
+        let def = Self::default();
         Self {
             ttl,
-            ..Self::default()
+            processing_ttl: def.processing_ttl.min(ttl),
+            ..def
         }
     }
 
@@ -174,7 +181,11 @@ impl IdempotencyStore {
         }
         let read = self.inner.read().await;
         if let Some(stored) = read.records.get(key) {
-            if stored.created_at.elapsed() <= self.ttl {
+            let effective_ttl = match stored.record {
+                IdempotencyRecord::Processing => self.processing_ttl,
+                IdempotencyRecord::Completed { .. } => self.ttl,
+            };
+            if stored.created_at.elapsed() <= effective_ttl {
                 return Some(stored.record.clone());
             }
         }
@@ -216,10 +227,20 @@ impl IdempotencyStore {
         }
         let mut state = self.inner.write().await;
         let now = std::time::Instant::now();
-        state.maybe_prune_expired(self.ttl, now, self.max_entries, self.max_total_bytes);
+        state.maybe_prune_expired(
+            self.ttl,
+            self.processing_ttl,
+            now,
+            self.max_entries,
+            self.max_total_bytes,
+        );
 
         if let Some(existing) = state.records.get(key) {
-            if existing.created_at.elapsed() > self.ttl {
+            let effective_ttl = match existing.record {
+                IdempotencyRecord::Processing => self.processing_ttl,
+                IdempotencyRecord::Completed { .. } => self.ttl,
+            };
+            if existing.created_at.elapsed() > effective_ttl {
                 state.remove_key(key);
             } else {
                 if let (Some(req_h), Some(ref stored_h)) = (request_hash, &existing.request_hash) {
@@ -310,6 +331,7 @@ impl IdempotencyStore {
             (headers, body)
         };
 
+        let completed_at = std::time::Instant::now();
         state.total_bytes = state.total_bytes.saturating_add(stored_body.len());
         state.records.insert(
             key.to_string(),
@@ -321,9 +343,12 @@ impl IdempotencyStore {
                 },
                 request_hash: request_hash.or(prev_hash),
                 owner: None,
-                created_at: std::time::Instant::now(),
+                created_at: completed_at,
             },
         );
+        state
+            .completed_order
+            .push_back((key.to_string(), completed_at));
     }
 
     pub async fn clear(&self, key: &str) {
@@ -352,7 +377,7 @@ impl IdempotencyStore {
 
     pub async fn prune_expired(&self) {
         let mut state = self.inner.write().await;
-        state.prune_expired(self.ttl);
+        state.prune_expired(self.ttl, self.processing_ttl);
     }
 }
 
@@ -368,7 +393,7 @@ where
     ) -> std::result::Result<Self, Self::Rejection> {
         Ok(parts
             .extensions
-            .get::<IdempotencyStore>()
+            .get::<Self>()
             .cloned()
             .unwrap_or_else(fallback_store))
     }

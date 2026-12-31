@@ -13,6 +13,7 @@ use crate::response::ApiError;
 
 type HmacSha256 = Hmac<Sha256>;
 
+/// Configuration options for `CsrfConfig` in csrf.
 #[derive(Debug, Clone)]
 pub struct CsrfConfig {
     pub cookie_name: String,
@@ -70,6 +71,7 @@ impl CsrfConfig {
     }
 }
 
+/// `CsrfToken` type for csrf.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CsrfToken(pub String);
 
@@ -80,6 +82,7 @@ impl std::ops::Deref for CsrfToken {
     }
 }
 
+/// `CsrfProtection` type for csrf.
 #[derive(Clone)]
 pub struct CsrfProtection {
     config: Arc<CsrfConfig>,
@@ -92,12 +95,21 @@ impl CsrfProtection {
     }
 
     pub fn with_config(config: CsrfConfig) -> Self {
-        let key_ring = syathir_core::DomainKeyRing::resolve(
+        let key_ring = match syathir_core::DomainKeyRing::resolve(
             syathir_core::KeyDomain::Auth,
             "syathir-dev-csrf-key",
-        )
-        .ok()
-        .map(Arc::new);
+        ) {
+            Ok(ring) => Some(Arc::new(ring)),
+            Err(e) => {
+                if syathir_core::is_production_like() {
+                    tracing::error!(
+                        error = %e,
+                        "CSRF DomainKeyRing::resolve failed in production; ensure APP_KEY is set — CSRF verification will fail closed"
+                    );
+                }
+                None
+            }
+        };
         Self {
             config: Arc::new(config),
             key_ring,
@@ -173,12 +185,25 @@ impl CsrfProtection {
     }
 
     fn build_set_cookie_header(&self, token: &str) -> Option<HeaderValue> {
+        let is_host_prefix = self.config.cookie_name.starts_with("__Host-");
+        let is_secure_prefix = self.config.cookie_name.starts_with("__Secure-");
+        let path = if is_host_prefix {
+            "/"
+        } else {
+            self.config.cookie_path.as_str()
+        };
         let secure = self.config.cookie_secure
             || syathir_core::is_production_like()
-            || self.config.cookie_same_site.eq_ignore_ascii_case("none");
+            || self.config.cookie_same_site.eq_ignore_ascii_case("none")
+            || is_host_prefix
+            || is_secure_prefix;
         let secure_suffix = if secure { "; Secure" } else { "" };
-        let domain_suffix = if let Some(ref d) = self.config.cookie_domain {
-            format!("; Domain={d}")
+        let domain_suffix = if !is_host_prefix {
+            if let Some(ref d) = self.config.cookie_domain {
+                format!("; Domain={d}")
+            } else {
+                String::new()
+            }
         } else {
             String::new()
         };
@@ -186,7 +211,7 @@ impl CsrfProtection {
             "{}={}; Path={}; SameSite={}{}{}",
             self.config.cookie_name,
             token,
-            self.config.cookie_path,
+            path,
             self.config.cookie_same_site,
             secure_suffix,
             domain_suffix
@@ -208,6 +233,11 @@ impl Default for CsrfProtection {
     }
 }
 
+fn default_csrf_protection() -> CsrfProtection {
+    static DEFAULT: std::sync::OnceLock<CsrfProtection> = std::sync::OnceLock::new();
+    DEFAULT.get_or_init(CsrfProtection::new).clone()
+}
+
 impl<S> FromRequestParts<S> for CsrfProtection
 where
     S: Send + Sync,
@@ -220,9 +250,9 @@ where
     ) -> std::result::Result<Self, Self::Rejection> {
         Ok(parts
             .extensions
-            .get::<CsrfProtection>()
+            .get::<Self>()
             .cloned()
-            .unwrap_or_default())
+            .unwrap_or_else(default_csrf_protection))
     }
 }
 
@@ -238,7 +268,7 @@ where
     ) -> std::result::Result<Self, Self::Rejection> {
         parts
             .extensions
-            .get::<CsrfToken>()
+            .get::<Self>()
             .cloned()
             .ok_or_else(|| ApiError::forbidden().into_response())
     }
@@ -249,7 +279,7 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
         .extensions()
         .get::<CsrfProtection>()
         .cloned()
-        .unwrap_or_default();
+        .unwrap_or_else(default_csrf_protection);
     let method = req.method().clone();
     let is_safe = matches!(
         method,
@@ -292,7 +322,14 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
                     .into_response();
             }
             let app_state = req.extensions().get::<Arc<syathir_core::AppState>>();
-            let origin_is_https = origin.starts_with("https://");
+            let origin_lower = origin.to_ascii_lowercase();
+            let (origin_is_https, origin_after_scheme) = if origin_lower.starts_with("https://") {
+                (true, Some(&origin[8..]))
+            } else if origin_lower.starts_with("http://") {
+                (false, Some(&origin[7..]))
+            } else {
+                (false, None)
+            };
             let peer_is_trusted = req
                 .extensions()
                 .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
@@ -314,23 +351,19 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
                         .headers()
                         .get("x-forwarded-proto")
                         .and_then(|v| v.to_str().ok())
-                        .map(|p| p.trim().eq_ignore_ascii_case("https"))
-                        .unwrap_or(false));
+                        .and_then(|p| p.split(',').next())
+                        .is_some_and(|p| p.trim().eq_ignore_ascii_case("https")));
             let scheme_downgrade = req_is_https && !origin_is_https;
-            let origin_host = origin
-                .strip_prefix("https://")
-                .or_else(|| origin.strip_prefix("http://"))
-                .unwrap_or(origin)
-                .split('/')
-                .next()
+            let origin_host = origin_after_scheme
+                .and_then(|rest| rest.split('/').next())
                 .unwrap_or("");
             let host_matches = !scheme_downgrade
+                && !origin_host.is_empty()
                 && req
                     .headers()
                     .get(axum::http::header::HOST)
                     .and_then(|v| v.to_str().ok())
-                    .map(|h| h.trim().eq_ignore_ascii_case(origin_host))
-                    .unwrap_or(false);
+                    .is_some_and(|h| h.trim().eq_ignore_ascii_case(origin_host));
             let allowed_cors = if let Some(state) = app_state {
                 state
                     .app_config
@@ -347,14 +380,13 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
             } else {
                 std::env::var("CORS_ALLOWED_ORIGINS")
                     .ok()
-                    .map(|raw| {
+                    .is_some_and(|raw| {
                         raw.split(',').map(str::trim).any(|pat| {
                             !pat.is_empty()
                                 && pat != "*"
                                 && crate::app::origin_matches_pattern(origin, pat)
                         })
                     })
-                    .unwrap_or(false)
             };
             if !host_matches && !allowed_cors {
                 return crate::problem::ProblemDetails::new(StatusCode::FORBIDDEN, "Forbidden")
@@ -517,10 +549,8 @@ mod tests {
         let token = csrf.generate_token();
 
         let mut cfg = syathir_core::AppConfig::default();
-        cfg.cors.allowed_origins = vec![
-            "*".to_string(),
-            "https://*.trusted.example.com".to_string(),
-        ];
+        cfg.cors.allowed_origins =
+            vec!["*".to_string(), "https://*.trusted.example.com".to_string()];
         let state = Arc::new(syathir_core::AppState::new(cfg));
 
         let app = Router::new()

@@ -1,3 +1,5 @@
+#![cfg(feature = "sqlite")]
+
 use async_trait::async_trait;
 use syathir_core::Result;
 use syathir_orm::seeder::{DatabaseSeeder, Seeder};

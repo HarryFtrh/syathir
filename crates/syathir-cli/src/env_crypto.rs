@@ -158,7 +158,7 @@ pub fn decrypt_string(encrypted_base64: &str, key: &str) -> Result<String> {
     })
 }
 
-fn write_private_file(output_path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let mut opts = fs::OpenOptions::new();
     opts.create(true).write(true).truncate(true);
@@ -168,36 +168,36 @@ fn write_private_file(output_path: &Path, bytes: &[u8]) -> Result<()> {
         opts.mode(0o600);
     }
     let mut file = opts
-        .open(output_path)
-        .with_context(|| format!("Failed to open private file {:?}", output_path))?;
+        .open(path)
+        .with_context(|| format!("Failed to open private file {}", path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         file.set_permissions(fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("Failed to enforce 0600 permissions on {:?}", output_path))?;
+            .with_context(|| format!("Failed to enforce 0600 permissions on {}", path.display()))?;
     }
     file.write_all(bytes)
-        .with_context(|| format!("Failed to write private file to {:?}", output_path))?;
+        .with_context(|| format!("Failed to write private file {}", path.display()))?;
     Ok(())
 }
 
 pub fn encrypt_env_file(input_path: &Path, output_path: &Path, key: &str) -> Result<()> {
     let content = Zeroizing::new(
         fs::read_to_string(input_path)
-            .with_context(|| format!("Failed to read env file from {:?}", input_path))?,
+            .with_context(|| format!("Failed to read env file from {input_path:?}"))?,
     );
     let encrypted = encrypt_string(&content, key)?;
     write_private_file(output_path, encrypted.as_bytes())
-        .with_context(|| format!("Failed to write encrypted file to {:?}", output_path))?;
+        .with_context(|| format!("Failed to write encrypted file to {output_path:?}"))?;
     Ok(())
 }
 
 pub fn decrypt_env_file(input_path: &Path, output_path: &Path, key: &str) -> Result<()> {
     let content = fs::read_to_string(input_path)
-        .with_context(|| format!("Failed to read encrypted file from {:?}", input_path))?;
+        .with_context(|| format!("Failed to read encrypted file from {input_path:?}"))?;
     let decrypted = Zeroizing::new(decrypt_string(&content, key)?);
     write_private_file(output_path, decrypted.as_bytes())
-        .with_context(|| format!("Failed to write decrypted env file to {:?}", output_path))?;
+        .with_context(|| format!("Failed to write decrypted env file to {output_path:?}"))?;
     Ok(())
 }
 

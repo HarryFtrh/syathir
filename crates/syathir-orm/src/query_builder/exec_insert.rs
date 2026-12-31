@@ -53,7 +53,7 @@ fn append_mysql_locked_scope_conds(
     Ok(())
 }
 
-impl<'a> QueryBuilder<'a> {
+impl QueryBuilder<'_> {
     pub async fn insert_many(self, columns: &[&str], rows: &[Vec<Value>]) -> Result<u64> {
         self.enforce_locked_insert_rows(columns, rows)?;
         if rows.is_empty() {
@@ -287,12 +287,14 @@ impl<'a> QueryBuilder<'a> {
         update_cols: &[&str],
         rows: &[(Value, Vec<Value>)],
     ) -> Result<u64> {
+        self.reject_unsupported_write_clauses("update_many")?;
         self.check_scope_error()?;
         for (scope_col, _) in self.locked_eq_scopes() {
             if update_cols.iter().any(|c| {
                 c.rsplit('.')
                     .next()
                     .unwrap_or(c)
+                    .trim()
                     .eq_ignore_ascii_case(scope_col)
             }) {
                 return Err(SyathirError::Forbidden);
@@ -536,7 +538,8 @@ impl<'a> QueryBuilder<'a> {
                 .query_one(Statement::from_sql_and_values(backend, sql, vals))
                 .await?
                 .ok_or_else(|| SyathirError::Database("INSERT RETURNING returned no row".into()))?;
-            let pk_alias = pk_col.trim().rsplit('.').next().unwrap_or(pk_col.trim());
+            let trimmed_pk = pk_col.trim();
+            let pk_alias = trimmed_pk.rsplit('.').next().unwrap_or(trimmed_pk);
             row.i64(pk_alias)
                 .ok_or_else(|| SyathirError::Database(format!("Failed to decode returning `{pk}`")))
         } else {
@@ -743,19 +746,34 @@ impl<'a> QueryBuilder<'a> {
 
             let mut conds = Vec::new();
             let mut fetch_vals = Vec::new();
+            let mut all_conflict_matched = !conflict_cols.is_empty();
             for c in conflict_cols {
                 let c_ident = validate_ident_for_backend(c, backend)?;
-                if let Some((_, val)) = fields.iter().find(|(col_name, _)| *col_name == *c) {
-                    if val.is_null() {
-                        conds.push(format!("{c_ident} IS NULL"));
-                    } else {
+                let c_unqualified = c.rsplit('.').next().unwrap_or(c);
+                match fields.iter().find(|(col_name, _)| {
+                    col_name
+                        .rsplit('.')
+                        .next()
+                        .unwrap_or(col_name)
+                        .eq_ignore_ascii_case(c_unqualified)
+                }) {
+                    Some((_, val)) if !val.is_null() => {
                         conds.push(format!("{c_ident} = ?"));
                         fetch_vals.push(val.clone());
                     }
+                    _ => {
+                        all_conflict_matched = false;
+                        break;
+                    }
                 }
             }
-            append_mysql_locked_scope_conds(backend, &locked_scopes, &mut conds, &mut fetch_vals)?;
-            if !conds.is_empty() {
+            if all_conflict_matched {
+                append_mysql_locked_scope_conds(
+                    backend,
+                    &locked_scopes,
+                    &mut conds,
+                    &mut fetch_vals,
+                )?;
                 let fetch_sql = format!(
                     "SELECT * FROM {table} WHERE {} LIMIT 1",
                     conds.join(" AND ")

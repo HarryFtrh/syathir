@@ -2,8 +2,10 @@ use crate::event::Event;
 use crate::queue::Job;
 use serde::{Deserialize, Serialize};
 
+/// Trait defining `ShouldQueue` behavior for queued.
 pub trait ShouldQueue: Event + Serialize + for<'de> Deserialize<'de> {}
 
+/// `QueuedEventJob` type for queued.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueuedEventJob {
     pub event_name: String,

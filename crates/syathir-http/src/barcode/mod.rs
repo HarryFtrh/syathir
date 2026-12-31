@@ -37,7 +37,11 @@ pub fn png_response(png: Vec<u8>) -> Response {
 }
 
 /// Encode a monochrome (black/white) pixel grid as a valid 8-bit Grayscale PNG.
-pub(crate) fn encode_monochrome_png(width: u32, height: u32, is_dark: impl Fn(u32, u32) -> bool) -> Vec<u8> {
+pub(crate) fn encode_monochrome_png(
+    width: u32,
+    height: u32,
+    is_dark: impl Fn(u32, u32) -> bool,
+) -> Vec<u8> {
     let mut raw = Vec::with_capacity(((width as usize) + 1) * (height as usize));
     for y in 0..height {
         raw.push(0u8); // PNG filter type 0 (None)
@@ -61,31 +65,17 @@ pub(crate) fn encode_monochrome_png(width: u32, height: u32, is_dark: impl Fn(u3
     ihdr.push(0); // compression = deflate
     ihdr.push(0); // filter = standard
     ihdr.push(0); // interlace = none
-    write_png_chunk(&mut png, b"IHDR", &ihdr);
-    write_png_chunk(&mut png, b"IDAT", &idat);
-    write_png_chunk(&mut png, b"IEND", &[]);
+    write_png_chunk(&mut png, *b"IHDR", &ihdr);
+    write_png_chunk(&mut png, *b"IDAT", &idat);
+    write_png_chunk(&mut png, *b"IEND", &[]);
     png
 }
 
-fn write_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+fn write_png_chunk(out: &mut Vec<u8>, chunk_type: [u8; 4], data: &[u8]) {
     out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    out.extend_from_slice(chunk_type);
+    let crc_start = out.len();
+    out.extend_from_slice(&chunk_type);
     out.extend_from_slice(data);
-    let mut crc = crc32_update(0xFFFF_FFFF, chunk_type);
-    crc = crc32_update(crc, data);
-    out.extend_from_slice(&(!crc).to_be_bytes());
-}
-
-fn crc32_update(mut crc: u32, bytes: &[u8]) -> u32 {
-    for &b in bytes {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            if (crc & 1) != 0 {
-                crc = (crc >> 1) ^ 0xEDB8_8320;
-            } else {
-                crc >>= 1;
-            }
-        }
-    }
-    crc
+    let crc = syathir_core::crc32_ieee(&out[crc_start..]);
+    out.extend_from_slice(&crc.to_be_bytes());
 }

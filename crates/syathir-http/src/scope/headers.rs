@@ -6,6 +6,7 @@ use super::context::ScopeContext;
 use super::marker::ScopeMarker;
 use syathir_core::scope::IsolationScopes;
 
+/// `ServiceMeshScope` type for headers.
 pub struct ServiceMeshScope;
 
 impl ServiceMeshScope {
@@ -17,13 +18,25 @@ impl ServiceMeshScope {
         if !super::is_trusted_scope_peer(&req, None) {
             return next.run(req).await;
         }
+        // Never let transport headers overwrite scopes already established by bearer_auth.
+        if req
+            .extensions()
+            .get::<syathir_core::AuthEvaluated>()
+            .is_some()
+        {
+            return next.run(req).await;
+        }
 
-        let id = req
-            .headers()
-            .get(header_name)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        let mut hdr_iter = req.headers().get_all(header_name).iter();
+        let id = match (hdr_iter.next(), hdr_iter.next()) {
+            // Reject ambiguous duplicate scope headers.
+            (Some(v), None) => v
+                .to_str()
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            _ => None,
+        };
 
         if let Some(scope_id) = id {
             req.extensions_mut()
@@ -42,6 +55,7 @@ impl ServiceMeshScope {
     }
 }
 
+/// `TrustedScopeHeaders` type for headers.
 #[derive(Clone, Debug, Default)]
 pub struct TrustedScopeHeaders {
     pub mappings: Vec<(String, String)>,
@@ -84,6 +98,14 @@ pub async fn trusted_headers_scope_middleware(
     if !super::is_trusted_scope_peer(&req, config.trusted_proxies.as_deref()) {
         return next.run(req).await;
     }
+    // Never let transport headers overwrite scopes already established by bearer_auth.
+    if req
+        .extensions()
+        .get::<syathir_core::AuthEvaluated>()
+        .is_some()
+    {
+        return next.run(req).await;
+    }
 
     let mut iso = req
         .extensions()
@@ -95,12 +117,17 @@ pub async fn trusted_headers_scope_middleware(
         .mappings
         .iter()
         .filter_map(|(header_name, scope_name)| {
-            req.headers()
-                .get(header_name.as_str())
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map(|val| (scope_name.clone(), val.to_string()))
+            let mut hdr_iter = req.headers().get_all(header_name.as_str()).iter();
+            match (hdr_iter.next(), hdr_iter.next()) {
+                // Reject ambiguous duplicate scope headers.
+                (Some(v), None) => v
+                    .to_str()
+                    .ok()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|val| (scope_name.clone(), val.to_string())),
+                _ => None,
+            }
         })
         .collect();
 

@@ -91,12 +91,14 @@ impl OAuthStateStore {
             return Ok(());
         };
         let tbl = syathir_orm::validate_sql_ident(table_name)?;
-        let ddl = match db.get_database_backend() {
+        let backend = db.get_database_backend();
+        let ddl = match backend {
             syathir_orm::DatabaseBackend::MySql => format!(
                 "CREATE TABLE IF NOT EXISTS {tbl} (\
                     state_key VARCHAR(255) PRIMARY KEY, \
                     code_verifier TEXT NOT NULL, \
-                    expires_at_ms BIGINT NOT NULL\
+                    expires_at_ms BIGINT NOT NULL, \
+                    INDEX idx_{tbl}_expires (expires_at_ms)\
                 )"
             ),
             _ => format!(
@@ -110,6 +112,13 @@ impl OAuthStateStore {
         db.execute_unprepared(&ddl)
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
+        if backend != syathir_orm::DatabaseBackend::MySql {
+            let idx_ddl =
+                format!("CREATE INDEX IF NOT EXISTS idx_{tbl}_expires ON {tbl} (expires_at_ms)");
+            db.execute_unprepared(&idx_ddl)
+                .await
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+        }
         Ok(())
     }
 
@@ -123,12 +132,16 @@ impl OAuthStateStore {
                     .max(16);
                 let now = std::time::Instant::now();
                 let mut map = entries.write().await;
-                map.retain(|_, (_, exp)| *exp > now);
+                if map.len() >= max_states {
+                    map.retain(|_, (_, exp)| *exp > now);
+                }
                 if map.len() >= max_states {
                     let evict_count = (max_states / 10).max(1);
                     let mut by_exp: Vec<(String, std::time::Instant)> =
                         map.iter().map(|(k, (_, exp))| (k.clone(), *exp)).collect();
-                    by_exp.sort_unstable_by_key(|(_, exp)| *exp);
+                    if evict_count < by_exp.len() {
+                        by_exp.select_nth_unstable_by_key(evict_count, |(_, exp)| *exp);
+                    }
                     for (k, _) in by_exp.into_iter().take(evict_count) {
                         map.remove(&k);
                     }
@@ -263,8 +276,8 @@ impl OAuthStateStore {
             OAuthStateBackend::Memory(entries) => {
                 let now = std::time::Instant::now();
                 let mut map = entries.write().await;
-                map.retain(|_, (_, exp)| *exp > now);
-                map.remove(state).map(|(verifier, _)| verifier)
+                map.remove(state)
+                    .and_then(|(verifier, exp)| (exp > now).then_some(verifier))
             }
             #[cfg(feature = "database")]
             OAuthStateBackend::Database { db, table_name } => {

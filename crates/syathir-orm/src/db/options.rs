@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+/// Configuration options for `DbOptions` in options.
 #[derive(Debug, Clone)]
 pub struct DbOptions {
     pub max_connections: u32,
@@ -246,6 +247,48 @@ impl TxOptions {
         if let Some(d) = self.statement_timeout {
             let ms = if d.is_zero() { 0 } else { d.as_millis().max(1) };
             out.push(format!("SET LOCAL statement_timeout = '{ms}ms'"));
+        }
+        out
+    }
+
+    /// Render the MySQL `SET TRANSACTION ...` statement (applies to the next transaction
+    /// started on the same connection).
+    pub fn mysql_set_transaction_sql(self) -> String {
+        let access = if self.read_only {
+            "READ ONLY"
+        } else {
+            "READ WRITE"
+        };
+        format!(
+            "SET TRANSACTION ISOLATION LEVEL {}, {access}",
+            self.isolation.as_sql()
+        )
+    }
+
+    /// Render optional MySQL session timeout statements (`innodb_lock_wait_timeout` in seconds,
+    /// `max_execution_time` in milliseconds).
+    pub fn mysql_timeout_sqls(self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(d) = self.lock_timeout {
+            let secs = d.as_secs().max(1);
+            out.push(format!("SET SESSION innodb_lock_wait_timeout = {secs}"));
+        }
+        if let Some(d) = self.statement_timeout {
+            let ms = if d.is_zero() { 0 } else { d.as_millis().max(1) };
+            out.push(format!("SET SESSION max_execution_time = {ms}"));
+        }
+        out
+    }
+
+    /// Render MySQL `SET SESSION ... = DEFAULT` cleanup statements to restore pooled
+    /// connection timeout settings before commit/rollback, preventing session poisoning.
+    pub fn mysql_reset_timeout_sqls(self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.lock_timeout.is_some() {
+            out.push("SET SESSION innodb_lock_wait_timeout = DEFAULT".to_string());
+        }
+        if self.statement_timeout.is_some() {
+            out.push("SET SESSION max_execution_time = DEFAULT".to_string());
         }
         out
     }

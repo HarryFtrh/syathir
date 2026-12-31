@@ -15,6 +15,7 @@ fn checked_deadline(now: Instant, dur: Duration) -> Instant {
         .unwrap_or(now)
 }
 
+/// `WithoutOverlapping` type for middleware.
 #[derive(Clone, Default)]
 pub struct WithoutOverlapping {
     locks: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
@@ -40,7 +41,10 @@ impl WithoutOverlapping {
 
     pub fn try_acquire_token(&self, key: &str, ttl: Duration) -> Option<u64> {
         let now = Instant::now();
-        let mut map = self.locks.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self
+            .locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(&(_, expires_at)) = map.get(key) {
             if expires_at > now {
                 return None;
@@ -65,7 +69,10 @@ impl WithoutOverlapping {
     }
 
     pub fn release_token(&self, key: &str, token: u64) -> bool {
-        let mut map = self.locks.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self
+            .locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(&(owner, _)) = map.get(key) {
             if owner == token {
                 map.remove(key);
@@ -78,7 +85,7 @@ impl WithoutOverlapping {
     pub fn release(&self, key: &str) {
         self.locks
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(key);
     }
 
@@ -106,6 +113,7 @@ struct ThrottleEntry {
     last_updated: Instant,
 }
 
+/// `ThrottlesExceptions` type for middleware.
 #[derive(Clone)]
 pub struct ThrottlesExceptions {
     max_exceptions: usize,
@@ -124,7 +132,10 @@ impl ThrottlesExceptions {
 
     pub fn is_throttled(&self, key: &str) -> bool {
         let now = Instant::now();
-        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = map.get(key) {
             if let Some(until) = entry.blocked_until {
                 if until > now {
@@ -146,15 +157,26 @@ impl ThrottlesExceptions {
 
         match fut.await {
             Ok(val) => {
-                self.entries
+                let now = Instant::now();
+                let mut map = self
+                    .entries
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(key);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // Do not clear an active cooldown block triggered by concurrent failures.
+                if map
+                    .get(key)
+                    .is_some_and(|e| e.blocked_until.is_none_or(|until| until <= now))
+                {
+                    map.remove(key);
+                }
                 Ok(val)
             }
             Err(err) => {
                 let now = Instant::now();
-                let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+                let mut map = self
+                    .entries
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if map.len() >= MAX_MIDDLEWARE_ENTRIES && !map.contains_key(key) {
                     map.retain(|_, e| match e.blocked_until {
                         Some(until) => until > now,

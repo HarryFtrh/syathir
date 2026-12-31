@@ -10,20 +10,10 @@ fn format_csv_row<S: AsRef<str>>(cols: &[S], neutralize_formulas: bool) -> Strin
             out.push(',');
         }
         let raw = col.as_ref();
-        let trimmed = raw.trim_start();
-        let safe = if neutralize_formulas
-            && (raw
-                .chars()
-                .next()
-                .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r' | '\n'))
-                || trimmed
-                    .chars()
-                    .next()
-                    .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@')))
-        {
-            format!("'{raw}")
+        let safe = if neutralize_formulas {
+            super::neutralize_spreadsheet_formula(raw)
         } else {
-            raw.to_string()
+            std::borrow::Cow::Borrowed(raw)
         };
         let escaped = safe.replace('"', "\"\"");
         out.push('"');
@@ -35,17 +25,10 @@ fn format_csv_row<S: AsRef<str>>(cols: &[S], neutralize_formulas: bool) -> Strin
 }
 
 fn sanitize_csv_filename(filename: &str) -> String {
-    let safe_name: String = filename
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        .collect();
-    if safe_name.is_empty() {
-        "export.csv".to_string()
-    } else {
-        safe_name
-    }
+    super::sanitize_attachment_filename(filename, "export.csv", None)
 }
 
+/// Builder for constructing `CsvBuilder` in csv.
 #[derive(Debug, Clone)]
 pub struct CsvBuilder {
     buf: String,
@@ -178,8 +161,9 @@ where
             )
             .header(
                 header::CONTENT_DISPOSITION,
-                HeaderValue::from_str(&disp)
-                    .unwrap_or_else(|_| HeaderValue::from_static("attachment; filename=\"export.csv\"")),
+                HeaderValue::from_str(&disp).unwrap_or_else(|_| {
+                    HeaderValue::from_static("attachment; filename=\"export.csv\"")
+                }),
             )
             .header(
                 header::X_CONTENT_TYPE_OPTIONS,
@@ -278,7 +262,10 @@ mod tests {
             "\"'   =spaced\"",
             "\"safe, \"\"quoted\"\"\nmultiline\"",
         ] {
-            assert!(out.contains(expected), "missing expected cell {expected} in {out}");
+            assert!(
+                out.contains(expected),
+                "missing expected cell {expected} in {out}"
+            );
         }
 
         let mut raw_csv = CsvBuilder::new().neutralize_formulas(false);
@@ -328,12 +315,18 @@ mod tests {
         );
         assert_eq!(resp.headers().get("x-accel-buffering").unwrap(), "no");
         let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
-        assert_eq!(String::from_utf8(body.to_vec()).unwrap(), "\"ColA\",\"ColB\"\n");
+        assert_eq!(
+            String::from_utf8(body.to_vec()).unwrap(),
+            "\"ColA\",\"ColB\"\n"
+        );
 
         // Headerless stream should still emit rows cleanly.
         let rows = vec![Ok::<Vec<&str>, &str>(vec!["only-row", "42"])];
         let resp2 = csv_stream("no_hdr.csv", stream::iter(rows)).into_response();
         let body2 = axum::body::to_bytes(resp2.into_body(), 1024).await.unwrap();
-        assert_eq!(String::from_utf8(body2.to_vec()).unwrap(), "\"only-row\",\"42\"\n");
+        assert_eq!(
+            String::from_utf8(body2.to_vec()).unwrap(),
+            "\"only-row\",\"42\"\n"
+        );
     }
 }

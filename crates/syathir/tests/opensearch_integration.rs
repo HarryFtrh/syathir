@@ -23,8 +23,7 @@ async fn live_opensearch_full_lifecycle_knn_alias_reindex_and_scope_isolation() 
 
     let mut os = OpenSearchEngine::new(url, auth);
     if std::env::var("TEST_OPENSEARCH_TLS_INSECURE")
-        .map(|v| matches!(v.as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false)
+        .is_ok_and(|v| matches!(v.as_str(), "1" | "true" | "yes"))
     {
         os = os.with_insecure_tls(true);
     }
@@ -109,7 +108,12 @@ async fn live_opensearch_full_lifecycle_knn_alias_reindex_and_scope_isolation() 
         .and_then(|v| v.as_array())
         .expect("knn hits array");
     assert_eq!(knn_hits.len(), 1);
-    assert_eq!(knn_hits[0]["_id"], "p-1");
+    let knn_id = knn_hits[0]["_id"].as_str().unwrap_or_default();
+    assert!(
+        knn_id == "p-1" || knn_id.ends_with("__r_p-1"),
+        "unexpected knn _id: {knn_id}"
+    );
+    assert_eq!(knn_hits[0]["_source"]["sku"], "LKB-001");
 
     os.set_alias(idx, alias)
         .await
@@ -191,7 +195,12 @@ async fn live_opensearch_full_lifecycle_knn_alias_reindex_and_scope_isolation() 
         .and_then(|v| v.as_array())
         .unwrap();
     assert_eq!(hybrid_hits.len(), 1);
-    assert_eq!(hybrid_hits[0]["_id"], "p-1");
+    let hybrid_id = hybrid_hits[0]["_id"].as_str().unwrap_or_default();
+    assert!(
+        hybrid_id == "p-1" || hybrid_id.ends_with("__r_p-1"),
+        "unexpected hybrid _id: {hybrid_id}"
+    );
+    assert_eq!(hybrid_hits[0]["_source"]["sku"], "LKB-001");
 
     let suggestions = os
         .suggest(

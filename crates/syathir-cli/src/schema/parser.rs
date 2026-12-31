@@ -292,8 +292,7 @@ impl Parser {
 
         let end_pos = attributes
             .last()
-            .map(|a| a.span.end)
-            .unwrap_or_else(|| self.previous_position());
+            .map_or_else(|| self.previous_position(), |a| a.span.end);
 
         Ok(FieldDef {
             name,
@@ -575,17 +574,15 @@ impl Parser {
                     let opt_key = self.expect_ident()?;
                     if opt_key == "on_delete" {
                         self.expect_token(TokenKind::Eq)?;
-                        let action = match self.advance().map(|t| t.kind.clone()) {
-                            Some(TokenKind::StringLit(s)) => s,
-                            Some(TokenKind::Ident(s)) => s,
-                            _ => {
-                                return Err(Diagnostic::error(
-                                    "E0001",
-                                    "Expected string or identifier for `on_delete` value",
-                                    self.previous_span(),
-                                )
-                                .boxed())
-                            }
+                        let Some(TokenKind::StringLit(action) | TokenKind::Ident(action)) =
+                            self.advance().map(|t| t.kind.clone())
+                        else {
+                            return Err(Diagnostic::error(
+                                "E0001",
+                                "Expected string or identifier for `on_delete` value",
+                                self.previous_span(),
+                            )
+                            .boxed());
                         };
                         on_delete = Some(action);
                     }
@@ -671,26 +668,26 @@ impl Parser {
     fn check(&self, kind: &TokenKind) -> bool {
         if let Some(tok) = self.peek() {
             match (&tok.kind, kind) {
-                (TokenKind::Model, TokenKind::Model) => true,
-                (TokenKind::Enum, TokenKind::Enum) => true,
-                (TokenKind::Scope, TokenKind::Scope) => true,
-                (TokenKind::Parent, TokenKind::Parent) => true,
-                (TokenKind::Ident(a), TokenKind::Ident(b)) => a == b,
-                (TokenKind::At, TokenKind::At) => true,
-                (TokenKind::LParen, TokenKind::LParen) => true,
-                (TokenKind::RParen, TokenKind::RParen) => true,
-                (TokenKind::LBrace, TokenKind::LBrace) => true,
-                (TokenKind::RBrace, TokenKind::RBrace) => true,
-                (TokenKind::Comma, TokenKind::Comma) => true,
-                (TokenKind::Dot, TokenKind::Dot) => true,
-                (TokenKind::Question, TokenKind::Question) => true,
-                (TokenKind::Colon, TokenKind::Colon) => true,
-                (TokenKind::Eq, TokenKind::Eq) => true,
-                (TokenKind::Op(a), TokenKind::Op(b)) => a == b,
-                (TokenKind::Number(_), TokenKind::Number(_)) => true,
-                (TokenKind::FloatNumber(_), TokenKind::FloatNumber(_)) => true,
-                (TokenKind::StringLit(_), TokenKind::StringLit(_)) => true,
-                (TokenKind::Eof, TokenKind::Eof) => true,
+                (TokenKind::Ident(a), TokenKind::Ident(b))
+                | (TokenKind::Op(a), TokenKind::Op(b)) => a == b,
+                (TokenKind::Model, TokenKind::Model)
+                | (TokenKind::Enum, TokenKind::Enum)
+                | (TokenKind::Scope, TokenKind::Scope)
+                | (TokenKind::Parent, TokenKind::Parent)
+                | (TokenKind::At, TokenKind::At)
+                | (TokenKind::LParen, TokenKind::LParen)
+                | (TokenKind::RParen, TokenKind::RParen)
+                | (TokenKind::LBrace, TokenKind::LBrace)
+                | (TokenKind::RBrace, TokenKind::RBrace)
+                | (TokenKind::Comma, TokenKind::Comma)
+                | (TokenKind::Dot, TokenKind::Dot)
+                | (TokenKind::Question, TokenKind::Question)
+                | (TokenKind::Colon, TokenKind::Colon)
+                | (TokenKind::Eq, TokenKind::Eq)
+                | (TokenKind::Number(_), TokenKind::Number(_))
+                | (TokenKind::FloatNumber(_), TokenKind::FloatNumber(_))
+                | (TokenKind::StringLit(_), TokenKind::StringLit(_))
+                | (TokenKind::Eof, TokenKind::Eof) => true,
                 _ => false,
             }
         } else {
@@ -739,7 +736,7 @@ impl Parser {
     }
 
     fn current_span(&self) -> Span {
-        self.peek().map(|t| t.span).unwrap_or_else(Span::dummy)
+        self.peek().map_or_else(Span::dummy, |t| t.span)
     }
 
     fn expect_token(&mut self, kind: TokenKind) -> DiagnosticResult<Token> {
@@ -753,14 +750,14 @@ impl Parser {
             let tok_span = tok.span;
             Err(Diagnostic::error(
                 "E0001",
-                format!("Expected `{:?}`, found `{:?}`", kind, tok_kind),
+                format!("Expected `{kind:?}`, found `{tok_kind:?}`"),
                 tok_span,
             )
             .boxed())
         } else {
             Err(Diagnostic::error(
                 "E0001",
-                format!("Expected `{:?}`, reached end of file", kind),
+                format!("Expected `{kind:?}`, reached end of file"),
                 Span::dummy(),
             )
             .boxed())

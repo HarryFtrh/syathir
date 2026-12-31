@@ -8,6 +8,7 @@ use tokio::sync::RwLock;
 
 use crate::User;
 
+/// `Credentials` type for provider.
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Credentials {
     pub email: String,
@@ -23,6 +24,7 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
+/// Event or record entry `UserRecord` for provider.
 #[derive(Clone)]
 pub struct UserRecord {
     pub user: User,
@@ -43,6 +45,7 @@ impl UserRecord {
     }
 }
 
+/// Trait defining `UserProvider` behavior for provider.
 #[async_trait]
 pub trait UserProvider: Send + Sync {
     async fn find_by_email(&self, email: &str) -> Result<Option<UserRecord>>;
@@ -89,10 +92,16 @@ pub fn constant_time_compare(a: &str, b: &str) -> bool {
     (hashes_equal & lens_equal).into()
 }
 
+#[derive(Default)]
+struct MemoryUsersInner {
+    by_email: HashMap<String, UserRecord>,
+    by_id: HashMap<i64, User>,
+}
+
+/// `MemoryUserProvider` type for provider.
 #[derive(Clone, Default)]
 pub struct MemoryUserProvider {
-    by_email: Arc<RwLock<HashMap<String, UserRecord>>>,
-    by_id: Arc<RwLock<HashMap<i64, User>>>,
+    inner: Arc<RwLock<MemoryUsersInner>>,
 }
 
 impl MemoryUserProvider {
@@ -114,8 +123,7 @@ impl MemoryUserProvider {
             );
         }
         Self {
-            by_email: Arc::new(RwLock::new(by_email)),
-            by_id: Arc::new(RwLock::new(by_id)),
+            inner: Arc::new(RwLock::new(MemoryUsersInner { by_email, by_id })),
         }
     }
 
@@ -126,12 +134,13 @@ impl MemoryUserProvider {
             user: user.clone(),
             password: password.into(),
         };
-        self.by_email.write().await.insert(email_key, record);
-        self.by_id.write().await.insert(id, user);
+        let mut inner = self.inner.write().await;
+        inner.by_email.insert(email_key, record);
+        inner.by_id.insert(id, user);
     }
 
     pub async fn count(&self) -> usize {
-        self.by_id.read().await.len()
+        self.inner.read().await.by_id.len()
     }
 }
 
@@ -139,17 +148,17 @@ impl MemoryUserProvider {
 impl UserProvider for MemoryUserProvider {
     async fn find_by_email(&self, email: &str) -> Result<Option<UserRecord>> {
         let key = email.trim().to_lowercase();
-        Ok(self.by_email.read().await.get(&key).cloned())
+        Ok(self.inner.read().await.by_email.get(&key).cloned())
     }
 
     async fn find_by_id(&self, id: i64) -> Result<Option<User>> {
-        Ok(self.by_id.read().await.get(&id).cloned())
+        Ok(self.inner.read().await.by_id.get(&id).cloned())
     }
 
     async fn update_password(&self, email: &str, new_password_hash: &str) -> Result<bool> {
         let key = email.trim().to_lowercase();
-        let mut by_email = self.by_email.write().await;
-        if let Some(record) = by_email.get_mut(&key) {
+        let mut inner = self.inner.write().await;
+        if let Some(record) = inner.by_email.get_mut(&key) {
             record.password = new_password_hash.to_string();
             Ok(true)
         } else {
@@ -164,17 +173,16 @@ impl UserProvider for MemoryUserProvider {
         password_hash: &str,
     ) -> Result<Option<User>> {
         let key = email.trim().to_lowercase();
-        let mut by_email = self.by_email.write().await;
-        if by_email.contains_key(&key) {
+        let mut inner = self.inner.write().await;
+        if inner.by_email.contains_key(&key) {
             return Err(syathir_core::SyathirError::Validation(
                 "Email is already registered".into(),
             ));
         }
-        let mut by_id = self.by_id.write().await;
-        let next_id = by_id.keys().copied().max().unwrap_or(0) + 1;
+        let next_id = inner.by_id.keys().copied().max().unwrap_or(0) + 1;
         let user = User::new(next_id, key.clone(), name.trim());
-        by_id.insert(next_id, user.clone());
-        by_email.insert(
+        inner.by_id.insert(next_id, user.clone());
+        inner.by_email.insert(
             key,
             UserRecord {
                 user: user.clone(),
@@ -186,12 +194,16 @@ impl UserProvider for MemoryUserProvider {
 
     async fn mark_email_verified(&self, email: &str) -> Result<bool> {
         let key = email.trim().to_lowercase();
-        let mut by_email = self.by_email.write().await;
-        if let Some(record) = by_email.get_mut(&key) {
+        let mut inner = self.inner.write().await;
+        let uid = if let Some(record) = inner.by_email.get_mut(&key) {
             let now = chrono::Utc::now();
             record.user.email_verified_at = Some(now);
-            let uid = record.user.id;
-            if let Some(u) = self.by_id.write().await.get_mut(&uid) {
+            Some((record.user.id, now))
+        } else {
+            None
+        };
+        if let Some((uid, now)) = uid {
+            if let Some(u) = inner.by_id.get_mut(&uid) {
                 u.email_verified_at = Some(now);
             }
             Ok(true)
@@ -204,6 +216,7 @@ impl UserProvider for MemoryUserProvider {
 #[cfg(feature = "database")]
 pub const DEFAULT_USER_TABLE: &str = "users";
 
+/// `DatabaseUserProvider` type for provider.
 #[cfg(feature = "database")]
 #[derive(Clone)]
 pub struct DatabaseUserProvider {
@@ -283,11 +296,20 @@ impl DatabaseUserProvider {
         let password_col = syathir_orm::validate_sql_ident(&self.password_column)?;
         let role_col = syathir_orm::validate_sql_ident(&self.role_column)?;
         let is_active_col = syathir_orm::validate_sql_ident(&self.is_active_column)?;
-        let safe_default_role = self.default_role.trim().replace('\'', "''");
-        let default_role_sql = if safe_default_role.is_empty() {
+        let trimmed_role = self.default_role.trim();
+        let default_role_sql = if trimmed_role.is_empty() {
             "user".to_string()
         } else {
-            safe_default_role
+            if trimmed_role.len() > 64
+                || !trimmed_role
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':'))
+            {
+                return Err(syathir_core::SyathirError::Validation(format!(
+                    "Invalid default_role '{trimmed_role}': only ASCII alphanumeric, '_', '-', ':' allowed"
+                )));
+            }
+            trimmed_role.to_string()
         };
 
         let sql = match backend {
@@ -473,7 +495,7 @@ impl UserProvider for DatabaseUserProvider {
         let is_active = decode_is_active(&row, &self.is_active_column);
 
         let mut user = User::new(id, user_email, name);
-        user.role = role.clone();
+        user.role.clone_from(&role);
         user.roles = vec![role];
         user.is_active = is_active;
         user.email_verified_at = decode_email_verified_at(&row);
@@ -558,7 +580,7 @@ impl UserProvider for DatabaseUserProvider {
         let is_active = decode_is_active(&row, &self.is_active_column);
 
         let mut user = User::new(user_id, user_email, name);
-        user.role = role.clone();
+        user.role.clone_from(&role);
         user.roles = vec![role];
         user.is_active = is_active;
         user.email_verified_at = decode_email_verified_at(&row);
@@ -739,5 +761,84 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(provider.find_by_id(99999).await.unwrap().is_none());
+    }
+
+    #[cfg(feature = "database")]
+    #[tokio::test]
+    async fn test_database_user_provider_create_duplicate_password_and_deactivate() {
+        use syathir_orm::{ConnectionTrait, Statement};
+        let db = syathir_orm::Db::memory().await.unwrap();
+        let provider = DatabaseUserProvider::from_db(&db);
+        provider.ensure_table().await.unwrap();
+
+        // Create user
+        let created = provider
+            .create_user("  Alice Example  ", "  Alice@Example.COM ", "hash_v1")
+            .await
+            .unwrap()
+            .expect("created user should be returned");
+        assert_eq!(created.email, "alice@example.com");
+        assert_eq!(created.name, "Alice Example");
+        assert_eq!(created.role, "user");
+        assert!(created.is_active);
+
+        // Find by email (case-insensitive)
+        let found = provider
+            .find_by_email("ALICE@EXAMPLE.COM")
+            .await
+            .unwrap()
+            .expect("user should be found case-insensitively");
+        assert_eq!(found.user.id, created.id);
+        assert_eq!(found.password(), "hash_v1");
+
+        // Duplicate email error (including different case)
+        let dup_err = provider
+            .create_user("Alice Clone", "ALICE@example.com", "hash_dup")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(dup_err, syathir_core::SyathirError::Validation(_)),
+            "expected Validation error on duplicate email, got: {dup_err:?}"
+        );
+
+        // Update password (existing vs non-existent)
+        assert!(provider
+            .update_password("ALICE@example.com", "hash_v2")
+            .await
+            .unwrap());
+        assert!(!provider
+            .update_password("nobody@example.com", "hash_v2")
+            .await
+            .unwrap());
+        let after_pw = provider
+            .find_by_email("alice@example.com")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_pw.password(), "hash_v2");
+
+        // Deactivate user in DB and verify find_by_email + find_by_id reflect is_active == false
+        db.conn
+            .execute(Statement::from_sql_and_values(
+                db.conn.get_database_backend(),
+                "UPDATE users SET is_active = 0 WHERE id = ?",
+                [created.id.into()],
+            ))
+            .await
+            .unwrap();
+
+        let deactivated_record = provider
+            .find_by_email("alice@example.com")
+            .await
+            .unwrap()
+            .expect("deactivated user should still be retrievable");
+        assert!(!deactivated_record.user.is_active);
+
+        let deactivated_by_id = provider
+            .find_by_id(created.id)
+            .await
+            .unwrap()
+            .expect("deactivated user should be retrievable by id");
+        assert!(!deactivated_by_id.is_active);
     }
 }

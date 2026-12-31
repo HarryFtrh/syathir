@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const PROBLEM_JSON_MIME: &str = "application/problem+json";
 
+/// `InvalidParam` type for problem.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InvalidParam {
     pub name: String,
@@ -20,6 +21,7 @@ impl InvalidParam {
     }
 }
 
+/// `ProblemDetails` type for problem.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProblemDetails {
     #[serde(rename = "type")]

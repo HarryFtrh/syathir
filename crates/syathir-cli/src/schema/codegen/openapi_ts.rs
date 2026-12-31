@@ -121,6 +121,14 @@ fn prop_key(name: &str) -> String {
 }
 
 pub fn ts_type(schema: &Value) -> String {
+    ts_type_inner(schema, 0)
+}
+
+fn ts_type_inner(schema: &Value, depth: usize) -> String {
+    const MAX_TS_TYPE_DEPTH: usize = 64;
+    if depth >= MAX_TS_TYPE_DEPTH {
+        return "unknown".to_string();
+    }
     let nullable = schema
         .get("nullable")
         .and_then(Value::as_bool)
@@ -149,14 +157,24 @@ pub fn ts_type(schema: &Value) -> String {
             if list.is_empty() {
                 return wrap_nullable("unknown".to_string());
             }
-            return wrap_nullable(list.iter().map(ts_type).collect::<Vec<_>>().join(" | "));
+            return wrap_nullable(
+                list.iter()
+                    .map(|s| ts_type_inner(s, depth + 1))
+                    .collect::<Vec<_>>()
+                    .join(" | "),
+            );
         }
     }
     if let Some(list) = schema.get("allOf").and_then(Value::as_array) {
         if list.is_empty() {
             return wrap_nullable("unknown".to_string());
         }
-        return wrap_nullable(list.iter().map(ts_type).collect::<Vec<_>>().join(" & "));
+        return wrap_nullable(
+            list.iter()
+                .map(|s| ts_type_inner(s, depth + 1))
+                .collect::<Vec<_>>()
+                .join(" & "),
+        );
     }
     let (base, type_null) = match schema.get("type") {
         Some(Value::Array(types)) => {
@@ -180,17 +198,18 @@ pub fn ts_type(schema: &Value) -> String {
         "array" => {
             let inner = schema
                 .get("items")
-                .map(ts_type)
-                .unwrap_or_else(|| "unknown".into());
+                .map_or_else(|| "unknown".into(), |s| ts_type_inner(s, depth + 1));
             if inner.contains(' ') {
                 format!("Array<{inner}>")
             } else {
                 format!("{inner}[]")
             }
         }
-        "object" | "" if schema.get("properties").is_some() => object_literal(schema, 0),
+        "object" | "" if schema.get("properties").is_some() => object_literal(schema, depth),
         "object" => match schema.get("additionalProperties") {
-            Some(v) if v.is_object() => format!("Record<string, {}>", ts_type(v)),
+            Some(v) if v.is_object() => {
+                format!("Record<string, {}>", ts_type_inner(v, depth + 1))
+            }
             _ => "Record<string, unknown>".to_string(),
         },
         _ => "unknown".to_string(),
@@ -203,6 +222,10 @@ pub fn ts_type(schema: &Value) -> String {
 }
 
 fn object_literal(schema: &Value, depth: usize) -> String {
+    const MAX_TS_TYPE_DEPTH: usize = 64;
+    if depth >= MAX_TS_TYPE_DEPTH {
+        return "Record<string, unknown>".to_string();
+    }
     let required: Vec<&str> = schema
         .get("required")
         .and_then(Value::as_array)
@@ -217,7 +240,12 @@ fn object_literal(schema: &Value, depth: usize) -> String {
             } else {
                 "?"
             };
-            let _ = writeln!(out, "{pad}{}{opt}: {};", prop_key(name), ts_type(prop));
+            let _ = writeln!(
+                out,
+                "{pad}{}{opt}: {};",
+                prop_key(name),
+                ts_type_inner(prop, depth + 1)
+            );
         }
     }
     out.push_str(&"  ".repeat(depth));
@@ -310,8 +338,7 @@ fn collect_operations(spec: &Value) -> Vec<Operation> {
                         .map(|(_, v)| v)
                 })
                 .and_then(|r| json_schema_of(r.get("content")))
-                .map(ts_type)
-                .unwrap_or_else(|| "void".into());
+                .map_or_else(|| "void".into(), ts_type);
             ops.push(Operation {
                 name: operation_name(method, path, op),
                 method: method.to_ascii_uppercase(),
@@ -547,6 +574,6 @@ mod tests {
         assert!(ts.contains(
             "(orderId: string | number, class_: string | number, query?: Record<string, unknown>)"
         ));
-        assert!(ts.contains(r#"`/api/\`raw\`/\${inject}/${encodeURIComponent(String(orderId))}/items/${encodeURIComponent(String(class_))}/${encodeURIComponent(String(orderId))}`"#));
+        assert!(ts.contains(r"`/api/\`raw\`/\${inject}/${encodeURIComponent(String(orderId))}/items/${encodeURIComponent(String(class_))}/${encodeURIComponent(String(orderId))}`"));
     }
 }

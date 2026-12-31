@@ -167,6 +167,10 @@ fn parse_create_table(stmt: &str, catalog: &mut MigrationCatalog) {
             || upper.starts_with("CHECK")
             || upper.starts_with("EXCLUDE")
             || upper.starts_with("LIKE ")
+            || upper.starts_with("INDEX ")
+            || upper.starts_with("KEY ")
+            || upper.starts_with("FULLTEXT ")
+            || upper.starts_with("SPATIAL ")
         {
             continue;
         }
@@ -186,18 +190,42 @@ fn parse_drop_table(stmt: &str, catalog: &mut MigrationCatalog) {
 }
 
 fn parse_alter_table(stmt: &str, catalog: &mut MigrationCatalog) {
-    let tokens = tokenize_words(stmt);
-    // Skip `ALTER TABLE [ONLY] <table>`
-    let mut idx = 0usize;
-    while idx < tokens.len() {
-        let u = tokens[idx].to_ascii_uppercase();
-        if u == "ALTER" || u == "TABLE" || u == "ONLY" || u == "IF" || u == "EXISTS" {
-            idx += 1;
-        } else {
+    let is_sep = |c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';');
+    let mut pos = 0usize;
+    let mut raw_table: Option<(&str, usize)> = None;
+
+    while pos < stmt.len() {
+        while let Some(ch) = stmt[pos..].chars().next() {
+            if is_sep(ch) {
+                pos += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if pos >= stmt.len() {
             break;
         }
+        let tok_start = pos;
+        while let Some(ch) = stmt[pos..].chars().next() {
+            if is_sep(ch) {
+                break;
+            }
+            pos += ch.len_utf8();
+        }
+        let tok = &stmt[tok_start..pos];
+        if tok.eq_ignore_ascii_case("ALTER")
+            || tok.eq_ignore_ascii_case("TABLE")
+            || tok.eq_ignore_ascii_case("ONLY")
+            || tok.eq_ignore_ascii_case("IF")
+            || tok.eq_ignore_ascii_case("EXISTS")
+        {
+            continue;
+        }
+        raw_table = Some((tok, pos));
+        break;
     }
-    let Some(raw_table) = tokens.get(idx) else {
+
+    let Some((raw_table, table_end)) = raw_table else {
         return;
     };
     let table = clean_sql_ident(raw_table);
@@ -205,13 +233,7 @@ fn parse_alter_table(stmt: &str, catalog: &mut MigrationCatalog) {
         return;
     }
 
-    let lower_stmt = stmt.to_ascii_lowercase();
-    let raw_lower = raw_table.to_ascii_lowercase();
-    let table_kw_end = lower_stmt.find("table").map(|p| p + 5).unwrap_or(0);
-    let Some(rel_pos) = lower_stmt[table_kw_end..].find(&raw_lower) else {
-        return;
-    };
-    let rest = &stmt[table_kw_end + rel_pos + raw_lower.len()..];
+    let rest = &stmt[table_end..];
     for action in split_top_level_sql_commas(rest) {
         let words = tokenize_words(action);
         if words.is_empty() {
@@ -223,20 +245,15 @@ fn parse_alter_table(stmt: &str, catalog: &mut MigrationCatalog) {
                 let mut pos = 1usize;
                 if words
                     .get(pos)
-                    .map(|w| w.eq_ignore_ascii_case("COLUMN"))
-                    .unwrap_or(false)
+                    .is_some_and(|w| w.eq_ignore_ascii_case("COLUMN"))
                 {
                     pos += 1;
                 }
-                while words
-                    .get(pos)
-                    .map(|w| {
-                        w.eq_ignore_ascii_case("IF")
-                            || w.eq_ignore_ascii_case("NOT")
-                            || w.eq_ignore_ascii_case("EXISTS")
-                    })
-                    .unwrap_or(false)
-                {
+                while words.get(pos).is_some_and(|w| {
+                    w.eq_ignore_ascii_case("IF")
+                        || w.eq_ignore_ascii_case("NOT")
+                        || w.eq_ignore_ascii_case("EXISTS")
+                }) {
                     pos += 1;
                 }
                 if let Some(col_tok) = words.get(pos) {
@@ -257,16 +274,13 @@ fn parse_alter_table(stmt: &str, catalog: &mut MigrationCatalog) {
                 let mut pos = 1usize;
                 if words
                     .get(pos)
-                    .map(|w| w.eq_ignore_ascii_case("COLUMN"))
-                    .unwrap_or(false)
+                    .is_some_and(|w| w.eq_ignore_ascii_case("COLUMN"))
                 {
                     pos += 1;
                 }
-                while words
-                    .get(pos)
-                    .map(|w| w.eq_ignore_ascii_case("IF") || w.eq_ignore_ascii_case("EXISTS"))
-                    .unwrap_or(false)
-                {
+                while words.get(pos).is_some_and(|w| {
+                    w.eq_ignore_ascii_case("IF") || w.eq_ignore_ascii_case("EXISTS")
+                }) {
                     pos += 1;
                 }
                 if let Some(col_tok) = words.get(pos) {
@@ -276,11 +290,7 @@ fn parse_alter_table(stmt: &str, catalog: &mut MigrationCatalog) {
                 }
             }
             "RENAME" => {
-                if words
-                    .get(1)
-                    .map(|w| w.eq_ignore_ascii_case("TO"))
-                    .unwrap_or(false)
-                {
+                if words.get(1).is_some_and(|w| w.eq_ignore_ascii_case("TO")) {
                     if let Some(new_tbl) = words.get(2) {
                         let existing = catalog.tables.remove(&table).unwrap_or_default();
                         catalog.tables.insert(clean_sql_ident(new_tbl), existing);
@@ -288,8 +298,7 @@ fn parse_alter_table(stmt: &str, catalog: &mut MigrationCatalog) {
                 } else {
                     let pos = if words
                         .get(1)
-                        .map(|w| w.eq_ignore_ascii_case("COLUMN"))
-                        .unwrap_or(false)
+                        .is_some_and(|w| w.eq_ignore_ascii_case("COLUMN"))
                     {
                         2
                     } else {

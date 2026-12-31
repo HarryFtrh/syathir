@@ -9,6 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+/// Event or record entry `InspectorEntry` for inspector.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InspectorEntry {
     pub id: String,
@@ -42,6 +43,7 @@ pub struct InspectorEntry {
     pub sql_queries: Vec<String>,
 }
 
+/// `InspectorSummary` type for inspector.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct InspectorSummary {
     pub total_requests: usize,
@@ -52,6 +54,7 @@ pub struct InspectorSummary {
     pub memory_rss_bytes: Option<u64>,
 }
 
+/// Configuration options for `InspectorConfig` in inspector.
 #[derive(Debug, Clone)]
 pub struct InspectorConfig {
     pub capacity: usize,
@@ -90,6 +93,7 @@ impl InspectorConfig {
     }
 }
 
+/// `Inspector` type for inspector.
 pub struct Inspector {
     config: InspectorConfig,
     entries: RwLock<VecDeque<InspectorEntry>>,
@@ -283,8 +287,7 @@ pub async fn inspector_middleware(
     let raw_uri = req
         .uri()
         .path_and_query()
-        .map(|pq| pq.as_str().to_string())
-        .unwrap_or_else(|| path.to_string());
+        .map_or_else(|| path.to_string(), |pq| pq.as_str().to_string());
     let uri = sanitize_uri(&raw_uri);
 
     let method = req.method().to_string();
@@ -296,7 +299,7 @@ pub async fn inspector_middleware(
             req.headers()
                 .get(crate::telemetry::REQUEST_ID_HEADER)
                 .and_then(|v| v.to_str().ok())
-                .map(|s| s.trim())
+                .map(str::trim)
                 .filter(|s| {
                     !s.is_empty()
                         && s.len() <= 128
@@ -304,7 +307,7 @@ pub async fn inspector_middleware(
                             b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':')
                         })
                 })
-                .map(|s| s.to_string())
+                .map(std::string::ToString::to_string)
         })
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let timestamp = chrono::Utc::now().to_rfc3339();
@@ -329,33 +332,8 @@ pub async fn inspector_middleware(
         .get::<Arc<syathir_core::AppState>>()
         .map(|s| s.app_config.server.trusted_proxies.as_slice());
     let trusted_proxies = app_proxies.unwrap_or(&default_proxies);
-    let forwarded_joined = req
-        .headers()
-        .get_all("forwarded")
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let xff_joined = req
-        .headers()
-        .get_all("x-forwarded-for")
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let x_real = req.headers().get("x-real-ip").and_then(|v| v.to_str().ok());
-    let resolved_ip = syathir_core::extract_client_ip_from_headers(
-        peer_ip,
-        (!forwarded_joined.is_empty()).then_some(forwarded_joined.as_str()),
-        (!xff_joined.is_empty()).then_some(xff_joined.as_str()),
-        x_real,
-        trusted_proxies,
-        "",
-    );
+    let resolved_ip =
+        crate::response::resolve_request_client_ip(req.headers(), peer_ip, trusted_proxies, "");
     let ip = (!resolved_ip.is_empty()).then_some(resolved_ip);
 
     let start = std::time::Instant::now();
@@ -402,6 +380,7 @@ pub async fn inspector_middleware(
     response
 }
 
+/// `EntriesQuery` type for inspector.
 #[derive(Debug, Deserialize)]
 pub struct EntriesQuery {
     pub method: Option<String>,
@@ -409,6 +388,7 @@ pub struct EntriesQuery {
     pub search: Option<String>,
 }
 
+/// Response or result type `EntriesResponse` for inspector.
 #[derive(Serialize)]
 pub struct EntriesResponse {
     pub entries: Vec<InspectorEntry>,
@@ -548,10 +528,10 @@ mod tests {
         for i in 1..=5 {
             inspector
                 .record(InspectorEntry {
-                    id: format!("req-{}", i),
+                    id: format!("req-{i}"),
                     timestamp: "2026-10-26T00:00:00Z".to_string(),
                     method: "GET".to_string(),
-                    uri: format!("/api/item/{}", i),
+                    uri: format!("/api/item/{i}"),
                     status: 200,
                     duration_ms: 10.0 * (i as f64),
                     ip: Some("127.0.0.1".to_string()),

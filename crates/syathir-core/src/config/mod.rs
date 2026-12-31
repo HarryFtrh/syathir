@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, SyathirError};
 
+/// Enumeration of `Env` variants for config.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Env {
@@ -88,6 +89,14 @@ fn parse_bool(v: &str) -> bool {
     )
 }
 
+/// Load `.env` into process environment variables once at application boot, without
+/// overwriting variables already set in the OS environment.
+///
+/// Returns the loaded `.env` path if found, or `None` if no `.env` file was loaded.
+pub fn load_dotenv_into_process() -> Option<std::path::PathBuf> {
+    dotenvy::dotenv().ok()
+}
+
 pub fn env_or(key: &str, default: &str) -> String {
     env::var(key).unwrap_or_else(|_| default.to_string())
 }
@@ -153,7 +162,7 @@ pub(super) enum EnvSource<'a> {
     Map(&'a BTreeMap<String, String>),
 }
 
-impl<'a> EnvSource<'a> {
+impl EnvSource<'_> {
     pub(super) fn var(&self, key: &str) -> Option<String> {
         match self {
             Self::Empty => None,
@@ -190,13 +199,11 @@ impl<'a> EnvSource<'a> {
     }
 
     pub(super) fn bool(&self, key: &str, default: bool) -> bool {
-        self.var(key).map(|v| parse_bool(&v)).unwrap_or(default)
+        self.var(key).map_or(default, |v| parse_bool(&v))
     }
 
     pub(super) fn csv_or(&self, key: &str, default_fn: fn() -> Vec<String>) -> Vec<String> {
-        self.var(key)
-            .map(|raw| split_csv(&raw))
-            .unwrap_or_else(default_fn)
+        self.var(key).map_or_else(default_fn, |raw| split_csv(&raw))
     }
 
     pub(super) fn optional_with_default(&self, key: &str, default: &str) -> Option<String> {
@@ -210,6 +217,7 @@ impl<'a> EnvSource<'a> {
     }
 }
 
+/// Configuration options for `AppConfig` in config.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AppConfig {
     pub server: ServerConfig,
@@ -371,7 +379,9 @@ mod tests {
 
     #[test]
     fn test_sub_configs_from_env_read_process_while_default_stays_deterministic() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _g1 = EnvGuard::set("AUTH_MIN_PASSWORD_LENGTH", "14");
         let _g2 = EnvGuard::set("AUTH_COOKIE_NAME", "custom_env_sid");
         let _g3 = EnvGuard::set("APP_PORT", "9876");
@@ -407,7 +417,9 @@ mod tests {
 
     #[test]
     fn test_resolve_app_secret_with_fails_closed_in_staging() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _g_env = EnvGuard::set("APP_ENV", "staging");
         let _g_key = EnvGuard::remove("APP_KEY");
 
@@ -420,7 +432,9 @@ mod tests {
 
     #[test]
     fn test_server_config_staging_disables_debug_by_default() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _g_env = EnvGuard::set("APP_ENV", "staging");
         let _g_debug = EnvGuard::remove("APP_DEBUG");
 
@@ -435,5 +449,32 @@ mod tests {
             ..Default::default()
         };
         assert!(!staging_forced.is_debug());
+    }
+
+    #[test]
+    fn test_auth_mount_prefix_fallback_precedence() {
+        let mut map = BTreeMap::new();
+        assert_eq!(
+            AppConfig::from_map(&map).unwrap().auth.mount_prefix,
+            DEFAULT_AUTH_MOUNT_PREFIX
+        );
+
+        map.insert("AUTH_PREFIX".to_string(), "/api/v1/auth".to_string());
+        assert_eq!(
+            AppConfig::from_map(&map).unwrap().auth.mount_prefix,
+            "/api/v1/auth"
+        );
+
+        map.insert("AUTH_MOUNT_PREFIX".to_string(), "   ".to_string());
+        assert_eq!(
+            AppConfig::from_map(&map).unwrap().auth.mount_prefix,
+            "/api/v1/auth"
+        );
+
+        map.insert("AUTH_MOUNT_PREFIX".to_string(), "/v2/auth".to_string());
+        assert_eq!(
+            AppConfig::from_map(&map).unwrap().auth.mount_prefix,
+            "/v2/auth"
+        );
     }
 }

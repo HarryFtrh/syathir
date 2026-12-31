@@ -42,6 +42,7 @@ macro_rules! define_routes {
     };
 }
 
+/// Event or record entry `RouteEntry` for routing.
 #[derive(Clone, Debug)]
 pub struct RouteEntry {
     pub method: String,
@@ -50,6 +51,7 @@ pub struct RouteEntry {
     pub tags: Vec<String>,
 }
 
+/// `RouteGroup` type for routing.
 pub struct RouteGroup {
     prefix: String,
     router: Router,
@@ -230,27 +232,9 @@ impl RouteGroup {
         title: impl Into<String>,
         version: impl Into<String>,
     ) -> crate::openapi_ui::OpenApiBuilder {
-        let mut builder = crate::openapi_ui::OpenApiBuilder::new(title, version).bearer_auth();
-        for entry in &self.entries {
-            let summary = entry
-                .summary
-                .clone()
-                .unwrap_or_else(|| format!("{} {}", entry.method.to_ascii_uppercase(), entry.path));
-            let mut op = crate::openapi_ui::OpenApiOperation::new(summary);
-            if !self.is_route_public(&entry.method, &entry.path) {
-                op = op.bearer_secured();
-            }
-            for tag in &entry.tags {
-                op = op.tag(tag.clone());
-            }
-            for seg in entry.path.split('/') {
-                if let Some(param) = seg.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-                    op = op.path_param(param, "string", format!("Path parameter {param}"));
-                }
-            }
-            builder = builder.route(&entry.method, &entry.path, op);
-        }
-        builder
+        crate::openapi_ui::OpenApiBuilder::new(title, version)
+            .bearer_auth()
+            .merge_route_group(self)
     }
 
     pub fn get<H, T>(mut self, path: &str, handler: H) -> Self
@@ -350,9 +334,9 @@ impl RouteGroup {
 
     pub fn group<F>(mut self, prefix: &str, configure: F) -> Self
     where
-        F: FnOnce(RouteGroup) -> RouteGroup,
+        F: FnOnce(Self) -> Self,
     {
-        let sub = configure(RouteGroup::prefix(prefix));
+        let sub = configure(Self::prefix(prefix));
         for mut entry in sub.entries.clone() {
             if !self.prefix.is_empty() {
                 entry.path = format!("{}{}", self.prefix, entry.path);
@@ -517,6 +501,7 @@ impl RouteGroup {
     }
 }
 
+/// `GrantedPermissions` type for routing.
 #[derive(Clone, Debug, Default)]
 pub struct GrantedPermissions(pub std::collections::HashSet<String>);
 

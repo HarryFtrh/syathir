@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use syathir_core::{Result, SyathirError};
 
+/// `AuditLog` type for audit.
 #[derive(Clone, Debug, Serialize, Deserialize, FromQueryResult)]
 #[from_query_result(crate_path = "crate")]
 pub struct AuditLog {
@@ -19,12 +20,14 @@ pub struct AuditLog {
     pub created_at: String,
 }
 
+/// Trait defining `Auditable` behavior for audit.
 pub trait Auditable {
     fn auditable_type() -> &'static str;
 
     fn auditable_id(&self) -> String;
 }
 
+/// `AuditLogger` type for audit.
 #[derive(Clone)]
 pub struct AuditLogger {
     table_name: String,
@@ -166,6 +169,7 @@ impl AuditLogger {
     }
 }
 
+/// Event or record entry `AuditEntry` for audit.
 #[derive(Debug, Clone, Copy)]
 pub struct AuditEntry<'a> {
     pub actor_id: Option<&'a str>,
@@ -203,8 +207,8 @@ impl AuditLogger {
         };
 
         let values = vec![
-            entry.actor_id.map(|s| s.to_string()).into(),
-            entry.actor_ip.map(|s| s.to_string()).into(),
+            entry.actor_id.map(std::string::ToString::to_string).into(),
+            entry.actor_ip.map(std::string::ToString::to_string).into(),
             entry.action.to_string().into(),
             entry.auditable_type.to_string().into(),
             entry.auditable_id.to_string().into(),
@@ -308,7 +312,7 @@ fn redact_sensitive_json_with(val: &Value, keys: &[String], mask: &str) -> Value
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
     use crate::db::Db;
@@ -362,5 +366,271 @@ mod tests {
         assert_eq!(history[0].action, "update");
         assert_eq!(history[1].action, "create");
         assert_eq!(history[0].actor_id.as_deref(), Some("user_101"));
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn test_audit_record_create_update_delete_diffs() {
+        let db = Db::memory().await.unwrap();
+        let logger = AuditLogger::new();
+        logger.ensure_table(&db.conn).await.unwrap();
+
+        logger
+            .record(
+                &db.conn,
+                AuditEntry {
+                    actor_id: Some("admin_1"),
+                    actor_ip: Some("192.0.2.10"),
+                    action: "create",
+                    auditable_type: "Invoice",
+                    auditable_id: "inv_9",
+                    old_values: None,
+                    new_values: Some(&json!({ "status": "draft", "total": 500 })),
+                },
+            )
+            .await
+            .unwrap();
+
+        logger
+            .record(
+                &db.conn,
+                AuditEntry {
+                    actor_id: Some("admin_2"),
+                    actor_ip: Some("192.0.2.20"),
+                    action: "update",
+                    auditable_type: "Invoice",
+                    auditable_id: "inv_9",
+                    old_values: Some(&json!({ "status": "draft", "total": 500 })),
+                    new_values: Some(&json!({ "status": "paid", "total": 500 })),
+                },
+            )
+            .await
+            .unwrap();
+
+        logger
+            .record(
+                &db.conn,
+                AuditEntry {
+                    actor_id: Some("admin_2"),
+                    actor_ip: None,
+                    action: "delete",
+                    auditable_type: "Invoice",
+                    auditable_id: "inv_9",
+                    old_values: Some(&json!({ "status": "paid", "total": 500 })),
+                    new_values: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let history = logger
+            .for_entity(&db.conn, "Invoice", "inv_9")
+            .await
+            .unwrap();
+        assert_eq!(history.len(), 3);
+
+        // Returned newest first (ORDER BY id DESC)
+        assert_eq!(history[0].action, "delete");
+        assert_eq!(history[0].actor_id.as_deref(), Some("admin_2"));
+        assert_eq!(history[0].actor_ip, None);
+        assert_eq!(
+            serde_json::from_str::<Value>(history[0].old_values.as_deref().unwrap()).unwrap(),
+            json!({ "status": "paid", "total": 500 })
+        );
+        assert!(history[0].new_values.is_none());
+        assert!(!history[0].created_at.is_empty());
+
+        assert_eq!(history[1].action, "update");
+        assert_eq!(
+            serde_json::from_str::<Value>(history[1].old_values.as_deref().unwrap()).unwrap(),
+            json!({ "status": "draft", "total": 500 })
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(history[1].new_values.as_deref().unwrap()).unwrap(),
+            json!({ "status": "paid", "total": 500 })
+        );
+
+        assert_eq!(history[2].action, "create");
+        assert_eq!(history[2].actor_id.as_deref(), Some("admin_1"));
+        assert_eq!(history[2].actor_ip.as_deref(), Some("192.0.2.10"));
+        assert!(history[2].old_values.is_none());
+        assert_eq!(
+            serde_json::from_str::<Value>(history[2].new_values.as_deref().unwrap()).unwrap(),
+            json!({ "status": "draft", "total": 500 })
+        );
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn test_audit_sensitive_field_redaction() {
+        let db = Db::memory().await.unwrap();
+        let logger = AuditLogger::new();
+        logger.ensure_table(&db.conn).await.unwrap();
+
+        let payload = json!({
+            "username": "alice",
+            "password": "plain-password",
+            "user_password_hash": "argon2-hash",
+            "client_secret": "shh-secret",
+            "access_token": "tok_live_123",
+            "api_key": "key_456",
+            "authorization": "Bearer xyz",
+            "otp": "998877",
+            "pin": "1234",
+            "opinion": "not sensitive",
+            "nested": {
+                "webhook_secret": "whsec_abc",
+                "public_label": "ok"
+            },
+            "tokens": [
+                { "refresh_token": "rt_999", "label": "mobile" }
+            ],
+            "devices": [
+                { "refresh_token": "rt_888", "label": "mobile" }
+            ]
+        });
+
+        logger
+            .record(
+                &db.conn,
+                AuditEntry {
+                    actor_id: Some("user_1"),
+                    actor_ip: Some("127.0.0.1"),
+                    action: "update",
+                    auditable_type: "User",
+                    auditable_id: "1",
+                    old_values: Some(&json!({ "password": "old-password", "username": "alice" })),
+                    new_values: Some(&payload),
+                },
+            )
+            .await
+            .unwrap();
+
+        let history = logger.for_entity(&db.conn, "User", "1").await.unwrap();
+        assert_eq!(history.len(), 1);
+
+        let old_val: Value =
+            serde_json::from_str(history[0].old_values.as_deref().unwrap()).unwrap();
+        assert_eq!(old_val["password"], "[REDACTED]");
+        assert_eq!(old_val["username"], "alice");
+
+        let new_val: Value =
+            serde_json::from_str(history[0].new_values.as_deref().unwrap()).unwrap();
+        assert_eq!(new_val["username"], "alice");
+        assert_eq!(new_val["password"], "[REDACTED]");
+        assert_eq!(new_val["user_password_hash"], "[REDACTED]");
+        assert_eq!(new_val["client_secret"], "[REDACTED]");
+        assert_eq!(new_val["access_token"], "[REDACTED]");
+        assert_eq!(new_val["api_key"], "[REDACTED]");
+        assert_eq!(new_val["authorization"], "[REDACTED]");
+        assert_eq!(new_val["otp"], "[REDACTED]");
+        assert_eq!(new_val["pin"], "[REDACTED]");
+        // Exact-match keys like "pin" must not redact unrelated words containing "pin"
+        assert_eq!(new_val["opinion"], "not sensitive");
+        assert_eq!(new_val["nested"]["webhook_secret"], "[REDACTED]");
+        assert_eq!(new_val["nested"]["public_label"], "ok");
+        assert_eq!(new_val["tokens"], "[REDACTED]");
+        assert_eq!(new_val["devices"][0]["refresh_token"], "[REDACTED]");
+        assert_eq!(new_val["devices"][0]["label"], "mobile");
+
+        // Custom redaction keys and mask on a custom audit table
+        let custom_logger = AuditLogger::new()
+            .with_table("custom_audit_logs")
+            .with_redacted_keys(["ssn"])
+            .with_redaction_mask("***");
+        custom_logger.ensure_table(&db.conn).await.unwrap();
+        custom_logger
+            .record(
+                &db.conn,
+                AuditEntry {
+                    actor_id: None,
+                    actor_ip: None,
+                    action: "create",
+                    auditable_type: "Profile",
+                    auditable_id: "7",
+                    old_values: None,
+                    new_values: Some(&json!({ "ssn": "123-45-6789", "password": "kept" })),
+                },
+            )
+            .await
+            .unwrap();
+
+        let custom_history = custom_logger
+            .for_entity(&db.conn, "Profile", "7")
+            .await
+            .unwrap();
+        let custom_new: Value =
+            serde_json::from_str(custom_history[0].new_values.as_deref().unwrap()).unwrap();
+        assert_eq!(custom_new["ssn"], "***");
+        assert_eq!(custom_new["password"], "kept");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn test_audit_history_isolation_limits_and_table_validation() {
+        let db = Db::memory().await.unwrap();
+        let logger = AuditLogger::new();
+        logger.ensure_table(&db.conn).await.unwrap();
+
+        for (ty, id, action) in [
+            ("Order", "1", "create"),
+            ("Order", "2", "create"),
+            ("User", "1", "create"),
+            ("Order", "1", "update"),
+            ("Order", "1", "ship"),
+        ] {
+            logger
+                .record(
+                    &db.conn,
+                    AuditEntry {
+                        actor_id: Some("sys"),
+                        actor_ip: None,
+                        action,
+                        auditable_type: ty,
+                        auditable_id: id,
+                        old_values: None,
+                        new_values: Some(&json!({ "action": action })),
+                    },
+                )
+                .await
+                .unwrap();
+        }
+
+        let order_1 = logger.for_entity(&db.conn, "Order", "1").await.unwrap();
+        assert_eq!(order_1.len(), 3);
+        assert_eq!(order_1[0].action, "ship");
+        assert_eq!(order_1[1].action, "update");
+        assert_eq!(order_1[2].action, "create");
+
+        let order_1_limited = logger
+            .for_entity_limited(&db.conn, "Order", "1", 2)
+            .await
+            .unwrap();
+        assert_eq!(order_1_limited.len(), 2);
+        assert_eq!(order_1_limited[0].action, "ship");
+        assert_eq!(order_1_limited[1].action, "update");
+
+        let default_limited = AuditLogger::new().with_default_limit(1);
+        let one = default_limited
+            .for_entity(&db.conn, "Order", "1")
+            .await
+            .unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].action, "ship");
+
+        let order_2 = logger.for_entity(&db.conn, "Order", "2").await.unwrap();
+        assert_eq!(order_2.len(), 1);
+        assert_eq!(order_2[0].auditable_type, "Order");
+        assert_eq!(order_2[0].auditable_id, "2");
+
+        let user_1 = logger.for_entity(&db.conn, "User", "1").await.unwrap();
+        assert_eq!(user_1.len(), 1);
+        assert_eq!(user_1[0].auditable_type, "User");
+
+        let missing = logger.for_entity(&db.conn, "Order", "999").await.unwrap();
+        assert!(missing.is_empty());
+
+        let bad_logger = AuditLogger::new().with_table("audit; DROP TABLE users");
+        assert!(bad_logger.ensure_table(&db.conn).await.is_err());
     }
 }

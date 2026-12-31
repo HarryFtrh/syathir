@@ -2,6 +2,7 @@ use serde::Deserialize;
 
 use crate::clickhouse::client::ClickHouseClient;
 
+/// `ClickHouseMigration` type for migrate.
 #[derive(Debug, Clone)]
 pub struct ClickHouseMigration {
     pub version: String,
@@ -30,6 +31,7 @@ impl ClickHouseMigration {
     }
 }
 
+/// `ClickHouseMigrator` type for migrate.
 pub struct ClickHouseMigrator {
     migrations: Vec<ClickHouseMigration>,
     table_name: String,

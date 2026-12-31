@@ -1,9 +1,10 @@
 use async_trait::async_trait;
-use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use syathir_core::{Result, SyathirError};
+
+mod sigv4;
+pub(crate) use sigv4::{sign_aws_sigv4, SigV4SignInput};
 
 use crate::search::document::SearchDocument;
 use crate::search::engine::SearchEngine;
@@ -13,11 +14,10 @@ use crate::search::engines::elasticsearch::{
 };
 use crate::search::query::{RawSearchResult, SearchQuery};
 
-type HmacSha256 = Hmac<Sha256>;
-
 pub const DEFAULT_OPENSEARCH_TIMEOUT_SECS: u64 = 15;
 pub const DEFAULT_OPENSEARCH_MAX_RETRIES: usize = 3;
 
+/// Authentication mode for connecting to an OpenSearch cluster.
 #[derive(Clone, Default)]
 pub enum OpenSearchAuth {
     #[default]
@@ -67,10 +67,10 @@ impl std::fmt::Debug for OpenSearchAuth {
 impl From<OpenSearchAuth> for ElasticsearchAuth {
     fn from(auth: OpenSearchAuth) -> Self {
         match auth {
-            OpenSearchAuth::None | OpenSearchAuth::AwsSigV4 { .. } => ElasticsearchAuth::None,
-            OpenSearchAuth::ApiKey(k) => ElasticsearchAuth::ApiKey(k),
-            OpenSearchAuth::Bearer(t) => ElasticsearchAuth::Bearer(t),
-            OpenSearchAuth::Basic { user, password } => ElasticsearchAuth::Basic { user, password },
+            OpenSearchAuth::None | OpenSearchAuth::AwsSigV4 { .. } => Self::None,
+            OpenSearchAuth::ApiKey(k) => Self::ApiKey(k),
+            OpenSearchAuth::Bearer(t) => Self::Bearer(t),
+            OpenSearchAuth::Basic { user, password } => Self::Basic { user, password },
         }
     }
 }
@@ -79,116 +79,7 @@ fn is_retryable_status(status: reqwest::StatusCode) -> bool {
     matches!(status.as_u16(), 429 | 502 | 503 | 504)
 }
 
-fn utc_amz_timestamps(unix_secs: u64) -> (String, String) {
-    let days = (unix_secs / 86_400) as i64;
-    let secs_of_day = unix_secs % 86_400;
-    let hour = secs_of_day / 3600;
-    let min = (secs_of_day % 3600) / 60;
-    let sec = secs_of_day % 60;
-
-    // Howard Hinnant civil_from_days algorithm (no external chrono required).
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-
-    let date_stamp = format!("{year:04}{m:02}{d:02}");
-    let amz_date = format!("{date_stamp}T{hour:02}{min:02}{sec:02}Z");
-    (date_stamp, amz_date)
-}
-
-fn hmac_sha256(key: &[u8], data: &[u8]) -> Result<Vec<u8>> {
-    let mut mac = HmacSha256::new_from_slice(key)
-        .map_err(|e| SyathirError::Internal(format!("SigV4 HMAC init failed: {e}")))?;
-    mac.update(data);
-    Ok(mac.finalize().into_bytes().to_vec())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn sign_aws_sigv4(
-    method: &str,
-    host_header: &str,
-    path_and_query: &str,
-    payload: &[u8],
-    access_key: &str,
-    secret_key: &str,
-    session_token: Option<&str>,
-    region: &str,
-    service: &str,
-    unix_secs: u64,
-) -> Result<Vec<(String, String)>> {
-    let (date_stamp, amz_date) = utc_amz_timestamps(unix_secs);
-    let (canonical_uri, raw_query) = match path_and_query.split_once('?') {
-        Some((p, q)) => (p, q),
-        None => (path_and_query, ""),
-    };
-    let canonical_uri = if canonical_uri.is_empty() {
-        "/"
-    } else {
-        canonical_uri
-    };
-
-    let mut query_pairs: Vec<(&str, &str)> = raw_query
-        .split('&')
-        .filter(|s| !s.is_empty())
-        .map(|kv| kv.split_once('=').unwrap_or((kv, "")))
-        .collect();
-    query_pairs.sort();
-    let canonical_query: String = query_pairs
-        .into_iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect::<Vec<_>>()
-        .join("&");
-
-    let payload_hash = hex::encode(Sha256::digest(payload));
-
-    let mut canonical_headers =
-        format!("host:{host_header}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n");
-    let mut signed_headers = "host;x-amz-content-sha256;x-amz-date".to_string();
-    if let Some(tok) = session_token {
-        canonical_headers.push_str(&format!("x-amz-security-token:{tok}\n"));
-        signed_headers.push_str(";x-amz-security-token");
-    }
-
-    let canonical_request = format!(
-        "{method}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
-    );
-    let canonical_request_hash = hex::encode(Sha256::digest(canonical_request.as_bytes()));
-
-    let credential_scope = format!("{date_stamp}/{region}/{service}/aws4_request");
-    let string_to_sign =
-        format!("AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{canonical_request_hash}");
-
-    let k_date = hmac_sha256(
-        format!("AWS4{secret_key}").as_bytes(),
-        date_stamp.as_bytes(),
-    )?;
-    let k_region = hmac_sha256(&k_date, region.as_bytes())?;
-    let k_service = hmac_sha256(&k_region, service.as_bytes())?;
-    let k_signing = hmac_sha256(&k_service, b"aws4_request")?;
-    let signature = hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes())?);
-
-    let authorization = format!(
-        "AWS4-HMAC-SHA256 Credential={access_key}/{credential_scope}, SignedHeaders={signed_headers}, Signature={signature}"
-    );
-
-    let mut out = vec![
-        ("x-amz-date".to_string(), amz_date),
-        ("x-amz-content-sha256".to_string(), payload_hash),
-        ("Authorization".to_string(), authorization),
-    ];
-    if let Some(tok) = session_token {
-        out.push(("x-amz-security-token".to_string(), tok.to_string()));
-    }
-    Ok(out)
-}
-
+/// Full-text, k-NN vector, and hybrid search engine backed by OpenSearch.
 #[derive(Clone)]
 pub struct OpenSearchEngine {
     inner: ElasticsearchEngine,
@@ -361,12 +252,11 @@ impl OpenSearchEngine {
     }
 
     fn host_header(&self) -> String {
-        let stripped = self
-            .inner
-            .host()
+        let host = self.inner.host();
+        let stripped = host
             .strip_prefix("https://")
-            .or_else(|| self.inner.host().strip_prefix("http://"))
-            .unwrap_or(self.inner.host());
+            .or_else(|| host.strip_prefix("http://"))
+            .unwrap_or(host);
         stripped.split('/').next().unwrap_or(stripped).to_string()
     }
 
@@ -398,18 +288,19 @@ impl OpenSearchEngine {
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_secs();
-                    let sig_headers = sign_aws_sigv4(
-                        method.as_str(),
-                        &self.host_header(),
-                        path,
+                    let host_header = self.host_header();
+                    let sig_headers = sign_aws_sigv4(SigV4SignInput {
+                        method: method.as_str(),
+                        host_header: &host_header,
+                        path_and_query: path,
                         payload,
                         access_key,
                         secret_key,
-                        session_token.as_deref(),
+                        session_token: session_token.as_deref(),
                         region,
                         service,
-                        now,
-                    )?;
+                        unix_secs: now,
+                    })?;
                     for (k, v) in sig_headers {
                         r = r.header(k, v);
                     }
@@ -673,7 +564,10 @@ impl OpenSearchEngine {
                 "count",
             )
             .await?;
-        Ok(resp.get("count").and_then(|v| v.as_u64()).unwrap_or(0))
+        Ok(resp
+            .get("count")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0))
     }
 
     pub async fn search_raw(&self, index: &str, dsl: Value) -> Result<Value> {
@@ -688,10 +582,11 @@ impl OpenSearchEngine {
     }
 
     pub async fn bulk_raw(&self, ndjson: String) -> Result<Value> {
+        let bulk_path = format!("/_bulk?refresh={}", self.inner.refresh());
         let (status, text) = self
             .send_with_retry(
                 reqwest::Method::POST,
-                "/_bulk?refresh=wait_for",
+                &bulk_path,
                 Some(ndjson.as_bytes()),
                 Some("application/x-ndjson"),
                 "bulk_raw",
@@ -963,15 +858,14 @@ impl OpenSearchEngine {
         size: usize,
         filter: Option<Value>,
     ) -> Result<Vec<String>> {
-        let dsl = Self::build_suggest_dsl(field, prefix, size, filter)?;
+        let safe_field = validate_es_field(field)?;
+        let dsl = Self::build_suggest_dsl(safe_field, prefix, size, filter)?;
         let resp = self.search_raw(index, dsl).await?;
+        let ptr = format!("/_source/{}", safe_field.replace('.', "/"));
         let mut suggestions = Vec::new();
         if let Some(hits) = resp.pointer("/hits/hits").and_then(|v| v.as_array()) {
             for hit in hits {
-                if let Some(val) = hit
-                    .pointer(&format!("/_source/{field}"))
-                    .and_then(|v| v.as_str())
-                {
+                if let Some(val) = hit.pointer(&ptr).and_then(|v| v.as_str()) {
                     suggestions.push(val.to_string());
                 }
             }

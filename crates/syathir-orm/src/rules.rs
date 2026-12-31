@@ -44,10 +44,12 @@ fn apply_required_scopes<'a, E: DbExec>(
         ));
     }
     let active = db.active_scopes();
+    let mut bound_indices = Vec::with_capacity(scope_cols.len());
     for &col in scope_cols {
-        let (matched_k, val) = active
+        let (idx, (matched_k, val)) = active
             .iter()
-            .find(|(k, _)| {
+            .enumerate()
+            .find(|(_, (k, _))| {
                 k.eq_ignore_ascii_case(col)
                     || col
                         .strip_suffix("_id")
@@ -56,12 +58,25 @@ fn apply_required_scopes<'a, E: DbExec>(
                         .is_some_and(|base| col.eq_ignore_ascii_case(base))
             })
             .ok_or(SyathirError::Forbidden)?;
+        bound_indices.push(idx);
         let bound = if db.is_string_scope(matched_k) || db.is_string_scope(col) {
             crate::Value::from(val.trim().to_string())
         } else {
             crate::scoped::parse_scope_value(val)
         };
         qb = qb.with_global_scope(GlobalScope::eq_locked(col, bound));
+    }
+    for (idx, (k, v)) in active.iter().enumerate() {
+        if bound_indices.contains(&idx) {
+            continue;
+        }
+        let col = scope_key_to_column(k);
+        let val = if db.is_string_scope(k) {
+            crate::Value::from(v.trim().to_string())
+        } else {
+            crate::scoped::parse_scope_value(v)
+        };
+        qb = qb.with_global_scope(GlobalScope::eq_locked(col, val));
     }
     Ok(qb)
 }
@@ -238,7 +253,7 @@ impl DbRule {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
     use crate::{Db, SqlExt};

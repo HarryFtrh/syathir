@@ -13,6 +13,7 @@ struct FakeState {
     flushed: Vec<String>,
 }
 
+/// `SearchFake` type for fake.
 #[derive(Clone, Default)]
 pub struct SearchFake {
     state: Arc<RwLock<FakeState>>,
@@ -25,48 +26,57 @@ impl SearchFake {
 
     pub fn assert_indexed<T: Searchable>(&self, id: &str) {
         let index = T::index_name();
-        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let state = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let found = state
             .indexed
             .iter()
             .any(|(idx, doc)| idx == index && doc.id == id);
         assert!(
             found,
-            "Expected document '{}' to be indexed in '{}', but it was not.",
-            id, index
+            "Expected document '{id}' to be indexed in '{index}', but it was not."
         );
     }
 
     pub fn assert_not_indexed<T: Searchable>(&self, id: &str) {
         let index = T::index_name();
-        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let state = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let found = state
             .indexed
             .iter()
             .any(|(idx, doc)| idx == index && doc.id == id);
         assert!(
             !found,
-            "Expected document '{}' NOT to be indexed in '{}', but it was found.",
-            id, index
+            "Expected document '{id}' NOT to be indexed in '{index}', but it was found."
         );
     }
 
     pub fn assert_deleted<T: Searchable>(&self, id: &str) {
         let index = T::index_name();
-        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let state = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let found = state
             .deleted
             .iter()
             .any(|(idx, doc_id)| idx == index && doc_id == id);
         assert!(
             found,
-            "Expected document '{}' to be deleted from '{}', but it was not.",
-            id, index
+            "Expected document '{id}' to be deleted from '{index}', but it was not."
         );
     }
 
     pub fn assert_nothing_indexed(&self) {
-        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let state = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert!(
             state.indexed.is_empty(),
             "Expected nothing to be indexed, but found {} documents.",
@@ -75,7 +85,10 @@ impl SearchFake {
     }
 
     pub fn assert_nothing_deleted(&self) {
-        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let state = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert!(
             state.deleted.is_empty(),
             "Expected nothing to be deleted, but found {} deletions.",
@@ -85,19 +98,21 @@ impl SearchFake {
 
     pub fn assert_flushed<T: Searchable>(&self) {
         let index = T::index_name();
-        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let state = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let found = state.flushed.iter().any(|idx| idx == index);
         assert!(
             found,
-            "Expected index '{}' to be flushed, but it was not.",
-            index
+            "Expected index '{index}' to be flushed, but it was not."
         );
     }
 
     pub fn indexed_documents(&self) -> Vec<(String, SearchDocument)> {
         self.state
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .indexed
             .clone()
     }
@@ -105,7 +120,7 @@ impl SearchFake {
     pub fn deleted_documents(&self) -> Vec<(String, String)> {
         self.state
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .deleted
             .clone()
     }
@@ -118,7 +133,10 @@ impl SearchEngine for SearchFake {
     }
 
     async fn search(&self, query: &SearchQuery) -> Result<RawSearchResult> {
-        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let state = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let docs: Vec<SearchDocument> = state
             .indexed
             .iter()
@@ -135,7 +153,10 @@ impl SearchEngine for SearchFake {
     }
 
     async fn index_documents(&self, index: &str, docs: &[SearchDocument]) -> Result<()> {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let mut state = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for doc in docs {
             state.indexed.push((index.to_string(), doc.clone()));
         }
@@ -143,7 +164,10 @@ impl SearchEngine for SearchFake {
     }
 
     async fn delete_documents(&self, index: &str, ids: &[String]) -> Result<()> {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let mut state = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for id in ids {
             state.deleted.push((index.to_string(), id.clone()));
         }
@@ -160,7 +184,10 @@ impl SearchEngine for SearchFake {
     }
 
     async fn flush_index(&self, index: &str) -> Result<()> {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let mut state = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.flushed.push(index.to_string());
         Ok(())
     }

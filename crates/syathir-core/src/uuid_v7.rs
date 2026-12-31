@@ -1,6 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
+/// `UuidV7` type for uuid v7.
 pub struct UuidV7;
 
 impl UuidV7 {

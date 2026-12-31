@@ -42,7 +42,7 @@ full = [
 ]
 http = ["dep:axum"]
 audit-sink = []
-storage = ["dep:aes-gcm", "dep:flate2", "dep:getrandom", "dep:zeroize"]
+storage = ["dep:aes-gcm", "dep:flate2", "dep:getrandom", "dep:zeroize", "dep:zune-jpeg"]
 s3 = ["storage", "dep:reqwest", "dep:chrono", "dep:bytes", "dep:futures-util"]
 cache = []
 database-cache = ["cache", "dep:syathir-orm"]
@@ -101,6 +101,7 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true, optional = true }
+zune-jpeg = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

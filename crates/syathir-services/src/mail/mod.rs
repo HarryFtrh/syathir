@@ -15,6 +15,7 @@ fn open_attachment_nofollow(path: &std::path::Path) -> std::io::Result<std::fs::
     syathir_core::open_file_nofollow(path)
 }
 
+/// `Attachment` type for mail.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Attachment {
     pub filename: String,
@@ -32,6 +33,14 @@ fn sanitize_attachment_param(s: &str) -> String {
         .to_string()
 }
 
+fn sanitize_attachment_content_type(s: &str) -> String {
+    s.chars()
+        .filter(|c| *c != '\r' && *c != '\n' && *c != '"' && *c != '\0' && !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 impl Attachment {
     pub fn new(
         filename: impl Into<String>,
@@ -40,7 +49,7 @@ impl Attachment {
     ) -> Self {
         Self {
             filename: sanitize_attachment_param(&filename.into()),
-            content_type: sanitize_attachment_param(&content_type.into()),
+            content_type: sanitize_attachment_content_type(&content_type.into()),
             data,
         }
     }
@@ -67,6 +76,7 @@ pub fn guess_mime_type(filename: &str) -> String {
     }
 }
 
+/// `Message` type for mail.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Message {
     pub to: Vec<String>,
@@ -187,7 +197,7 @@ impl Message {
                 .iter()
                 .map(|att| Attachment {
                     filename: sanitize_attachment_param(&att.filename),
-                    content_type: sanitize_attachment_param(&att.content_type),
+                    content_type: sanitize_attachment_content_type(&att.content_type),
                     data: att.data.clone(),
                 })
                 .collect(),
@@ -290,7 +300,7 @@ impl Message {
         if meta.len() > max_bytes {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
-                format!("Attachment exceeds maximum size of {} bytes", max_bytes),
+                format!("Attachment exceeds maximum size of {max_bytes} bytes"),
             ));
         }
         use std::io::Read;
@@ -301,7 +311,7 @@ impl Message {
         if data.len() as u64 > max_bytes {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
-                format!("Attachment exceeds maximum size of {} bytes", max_bytes),
+                format!("Attachment exceeds maximum size of {max_bytes} bytes"),
             ));
         }
         let filename = canonical_file
@@ -316,6 +326,7 @@ impl Message {
     }
 }
 
+/// Trait defining `Mailable` behavior for mail.
 #[async_trait]
 pub trait Mailable: Send + Sync {
     async fn envelope(&self) -> Result<Message>;
@@ -323,11 +334,12 @@ pub trait Mailable: Send + Sync {
 
 #[async_trait]
 impl Mailable for Message {
-    async fn envelope(&self) -> Result<Message> {
+    async fn envelope(&self) -> Result<Self> {
         Ok(self.clone())
     }
 }
 
+/// Trait defining `Mailer` behavior for mail.
 #[async_trait]
 pub trait Mailer: Send + Sync {
     async fn send(&self, message: Message) -> Result<()>;
@@ -335,7 +347,10 @@ pub trait Mailer: Send + Sync {
 
 pub mod fake;
 pub use fake::MailFake;
+pub mod template;
+pub use template::MailTemplate;
 
+/// `Mail` type for mail.
 #[derive(Clone)]
 pub struct Mail {
     mailer: Arc<dyn Mailer>,
@@ -392,12 +407,13 @@ impl Mail {
     }
 }
 
+/// `PendingMail` type for mail.
 pub struct PendingMail<'a> {
     mail: &'a Mail,
     message: Message,
 }
 
-impl<'a> PendingMail<'a> {
+impl PendingMail<'_> {
     pub fn and_to(mut self, addr: impl Into<String>) -> Self {
         self.message = self.message.and_to(addr);
         self
@@ -461,6 +477,7 @@ impl<'a> PendingMail<'a> {
 #[cfg(feature = "mail-queue")]
 static QUEUED_MAILER: std::sync::RwLock<Option<Mail>> = std::sync::RwLock::new(None);
 
+/// `SendQueuedMailJob` type for mail.
 #[cfg(feature = "mail-queue")]
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SendQueuedMailJob {
@@ -477,7 +494,9 @@ impl crate::queue::Job for SendQueuedMailJob {
             "processing background queued mail job"
         );
         let mailer = {
-            let guard = QUEUED_MAILER.read().unwrap_or_else(|e| e.into_inner());
+            let guard = QUEUED_MAILER
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.clone()
         };
         if let Some(mailer) = mailer {
@@ -511,7 +530,9 @@ impl crate::queue::Job for SendQueuedMailJob {
 #[cfg(feature = "mail-queue")]
 pub fn register_mail_jobs(registry: &crate::queue::JobRegistry, mail: Mail) {
     {
-        let mut guard = QUEUED_MAILER.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = QUEUED_MAILER
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *guard = Some(mail.clone());
     }
     registry.register("send_queued_mail", move |payload: String| {
@@ -527,6 +548,7 @@ pub fn register_mail_jobs(registry: &crate::queue::JobRegistry, mail: Mail) {
     });
 }
 
+/// `LogMailer` type for mail.
 pub struct LogMailer;
 
 #[async_trait]
@@ -543,6 +565,7 @@ impl Mailer for LogMailer {
     }
 }
 
+/// `MemoryMailer` type for mail.
 #[derive(Default)]
 pub struct MemoryMailer {
     messages: RwLock<Vec<Message>>,
@@ -578,6 +601,7 @@ impl Mailer for MemoryMailer {
     }
 }
 
+/// Configuration options for `SmtpConfig` in mail.
 #[derive(Clone)]
 pub struct SmtpConfig {
     pub host: String,
@@ -696,10 +720,10 @@ impl Mail {
             #[cfg(feature = "smtp")]
             "smtp" => {
                 let mut smtp_cfg = SmtpConfig::try_from_env()?;
-                if smtp_cfg.from_address.is_none() && !config.from_address.trim().is_empty() {
+                if !config.from_address.trim().is_empty() {
                     smtp_cfg = smtp_cfg.from_address(config.from_address.clone());
                 }
-                if smtp_cfg.from_name.is_none() && !config.from_name.trim().is_empty() {
+                if !config.from_name.trim().is_empty() {
                     smtp_cfg = smtp_cfg.from_name(config.from_name.clone());
                 }
                 Ok(Self::smtp(smtp_cfg))
@@ -711,10 +735,29 @@ impl Mail {
             #[cfg(any(feature = "http-mail", feature = "http-client"))]
             driver @ ("resend" | "postmark" | "mailgun" | "http") => {
                 let api_key = syathir_core::env_required("MAIL_API_KEY")?;
-                let from = if !config.from_address.trim().is_empty() {
+                let from_addr = if !config.from_address.trim().is_empty() {
                     config.from_address.clone()
                 } else {
                     syathir_core::env_required("MAIL_FROM_ADDRESS")?
+                };
+                let from_name = if !config.from_name.trim().is_empty() {
+                    Some(config.from_name.clone())
+                } else {
+                    std::env::var("MAIL_FROM_NAME")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                };
+                let from = match from_name {
+                    Some(ref name) if !from_addr.contains('<') => {
+                        let clean_name = sanitize_header(name);
+                        let clean_addr = sanitize_email_address(&from_addr);
+                        if !clean_name.is_empty() {
+                            format_rfc5322_mailbox(&clean_name, &clean_addr)
+                        } else {
+                            clean_addr
+                        }
+                    }
+                    _ => from_addr,
                 };
                 let mailer = match driver {
                     "resend" => crate::mail::http_driver::HttpMailer::resend(api_key, from)?,
@@ -735,13 +778,13 @@ impl Mail {
                 "MAIL_DRIVER is set to '{driver}', but neither `http-mail` nor `http-client` feature is enabled"
             ))),
             other => Err(syathir_core::SyathirError::Config(format!(
-                "Unknown mail driver '{}'. Supported drivers are 'log', 'memory', 'smtp', 'resend', 'postmark', 'mailgun', and 'http'.",
-                other
+                "Unknown mail driver '{other}'. Supported drivers are 'log', 'memory', 'smtp', 'resend', 'postmark', 'mailgun', and 'http'."
             ))),
         }
     }
 }
 
+/// `SmtpMailer` type for mail.
 #[cfg(feature = "smtp")]
 pub struct SmtpMailer {
     config: SmtpConfig,
@@ -771,11 +814,11 @@ impl SmtpMailer {
                         })?
                         .port(self.config.port)
                 } else {
-                    if syathir_core::is_production()
+                    if syathir_core::is_production_like()
                         && !syathir_core::env_bool("SMTP_ALLOW_INSECURE_PLAINTEXT", false)
                     {
                         return Err(SyathirError::Config(
-                            "SMTP_STARTTLS=false is rejected in production; enable STARTTLS or set SMTP_ALLOW_INSECURE_PLAINTEXT=true explicitly".into(),
+                            "SMTP_STARTTLS=false is rejected in production/staging; enable STARTTLS or set SMTP_ALLOW_INSECURE_PLAINTEXT=true explicitly".into(),
                         ));
                     }
                     AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&self.config.host)
@@ -799,6 +842,22 @@ impl SmtpMailer {
     }
 }
 
+#[cfg(any(feature = "http-mail", feature = "http-client"))]
+fn format_rfc5322_mailbox(clean_name: &str, addr: &str) -> String {
+    let needs_quoting = clean_name.chars().any(|c| {
+        matches!(
+            c,
+            '.' | ',' | '(' | ')' | '"' | ':' | ';' | '<' | '>' | '@' | '\\' | '[' | ']'
+        )
+    });
+    if needs_quoting {
+        let escaped = clean_name.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{escaped}\" <{addr}>")
+    } else {
+        format!("{clean_name} <{addr}>")
+    }
+}
+
 #[cfg(feature = "smtp")]
 #[async_trait]
 impl Mailer for SmtpMailer {
@@ -809,8 +868,10 @@ impl Mailer for SmtpMailer {
 
         let message = message.sanitized();
 
-        let from_addr = match &message.from {
-            Some(explicit_from) => explicit_from.clone(),
+        let from_mailbox: Mailbox = match &message.from {
+            Some(explicit_from) => explicit_from.parse().map_err(|e| {
+                SyathirError::Validation(format!("Invalid 'from' address '{explicit_from}': {e}"))
+            })?,
             None => {
                 let raw_addr = self.config.from_address.as_ref().ok_or_else(|| {
                     SyathirError::Config(
@@ -821,19 +882,26 @@ impl Mailer for SmtpMailer {
                 if let Some(ref name) = self.config.from_name {
                     let clean_name = sanitize_header(name);
                     if !clean_name.is_empty() && !addr.contains('<') {
-                        format!("{clean_name} <{addr}>")
+                        let parsed_addr: lettre::Address = addr.parse().map_err(|e| {
+                            SyathirError::Validation(format!(
+                                "Invalid 'from' address '{addr}': {e}"
+                            ))
+                        })?;
+                        Mailbox::new(Some(clean_name), parsed_addr)
                     } else {
-                        addr
+                        addr.parse().map_err(|e| {
+                            SyathirError::Validation(format!(
+                                "Invalid 'from' address '{addr}': {e}"
+                            ))
+                        })?
                     }
                 } else {
-                    addr
+                    addr.parse().map_err(|e| {
+                        SyathirError::Validation(format!("Invalid 'from' address '{addr}': {e}"))
+                    })?
                 }
             }
         };
-
-        let from_mailbox: Mailbox = from_addr.parse().map_err(|e| {
-            SyathirError::Validation(format!("Invalid 'from' address '{from_addr}': {e}"))
-        })?;
 
         let mut builder = lettre::Message::builder()
             .from(from_mailbox)
@@ -909,7 +977,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Mail {
         parts: &mut axum::http::request::Parts,
         _state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
-        parts.extensions.get::<Mail>().cloned().ok_or((
+        parts.extensions.get::<Self>().cloned().ok_or((
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             "Mail extension missing — call app.with_mail(mail)",
         ))
@@ -917,233 +985,4 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Mail {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct WelcomeMail {
-        email: String,
-    }
-
-    #[async_trait]
-    impl Mailable for WelcomeMail {
-        async fn envelope(&self) -> Result<Message> {
-            Ok(Message::to(self.email.clone())
-                .subject("Welcome")
-                .body("Hello from Syathir"))
-        }
-    }
-
-    #[tokio::test]
-    async fn memory_mailer_captures() {
-        let store = MemoryMailer::new();
-        let mail = Mail::memory(store.clone());
-        mail.send(WelcomeMail {
-            email: "a@b.c".into(),
-        })
-        .await
-        .unwrap();
-        assert!(store.assert_sent_to("a@b.c").await);
-        assert_eq!(store.all().await[0].subject, "Welcome");
-    }
-
-    #[test]
-    fn test_crlf_header_injection_sanitization() {
-        let msg = Message::to("victim@example.com\r\nBcc: evil@attacker.com")
-            .subject("Hello\r\nInjected-Header: bad")
-            .from("sender@example.com\nAnother-Header: exploit")
-            .cc("cc@example.com\r\n")
-            .bcc("bcc@example.com\n");
-
-        assert_eq!(msg.to[0], "victim@example.comBcc: evil@attacker.com");
-        assert_eq!(msg.subject, "HelloInjected-Header: bad");
-        assert_eq!(
-            msg.from.as_deref(),
-            Some("sender@example.comAnother-Header: exploit")
-        );
-        assert_eq!(msg.cc[0], "cc@example.com");
-        assert_eq!(msg.bcc[0], "bcc@example.com");
-    }
-
-    #[test]
-    fn test_smtp_config_builder() {
-        let config = SmtpConfig::new("smtp.postmarkapp.com", 587)
-            .with_credentials("api_token", "api_token")
-            .from_address("notifications@example.com")
-            .starttls(true);
-
-        assert_eq!(config.host, "smtp.postmarkapp.com");
-        assert_eq!(config.port, 587);
-        assert_eq!(config.username.as_deref(), Some("api_token"));
-        assert_eq!(config.password.as_deref(), Some("api_token"));
-        assert_eq!(
-            config.from_address.as_deref(),
-            Some("notifications@example.com")
-        );
-        assert!(config.starttls);
-    }
-
-    #[tokio::test]
-    async fn test_message_attachments_in_memory_and_file() {
-        let msg = Message::to("client@example.com")
-            .subject("Monthly Invoice")
-            .body("Please find your invoice attached.")
-            .attach("invoice.pdf", "application/pdf", b"%PDF-1.4...".to_vec())
-            .attach(
-                "notes.txt",
-                "text/plain",
-                b"Thank you for your business!".to_vec(),
-            );
-
-        assert_eq!(msg.attachments.len(), 2);
-        assert_eq!(msg.attachments[0].filename, "invoice.pdf");
-        assert_eq!(msg.attachments[0].content_type, "application/pdf");
-        assert_eq!(msg.attachments[0].data, b"%PDF-1.4...".to_vec());
-
-        let store = MemoryMailer::new();
-        let mail = Mail::memory(store.clone());
-        mail.raw(msg).await.unwrap();
-
-        let sent = store.all().await;
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].attachments.len(), 2);
-    }
-
-    #[test]
-    fn test_attachment_crlf_sanitization_and_from_config_validation() {
-        let att = Attachment::new("report\r\n.pdf", "application/pdf\r\nX-Evil: 1", vec![1, 2]);
-        assert_eq!(att.filename, "report.pdf");
-        assert_eq!(att.content_type, "application/pdfX-Evil: 1");
-
-        let mut cfg = syathir_core::config::MailConfig {
-            driver: "memory".into(),
-            ..Default::default()
-        };
-        assert!(Mail::from_config(&cfg).is_ok());
-
-        cfg.driver = "invalid_driver".into();
-        assert!(Mail::from_config(&cfg).is_err());
-    }
-
-    #[cfg(feature = "mail-queue")]
-    #[tokio::test]
-    async fn test_send_queued_mail() {
-        use crate::queue::Queue;
-
-        struct WelcomeMail {
-            email: String,
-        }
-
-        #[async_trait]
-        impl Mailable for WelcomeMail {
-            async fn envelope(&self) -> Result<Message> {
-                Ok(Message::to(&self.email).subject("Welcome!").body("Hello!"))
-            }
-        }
-
-        let queue = crate::queue::MemoryQueue::new();
-        let memory_store = MemoryMailer::new();
-        let mail = Mail::memory(memory_store.clone());
-
-        {
-            let mut guard = QUEUED_MAILER.write().unwrap_or_else(|e| e.into_inner());
-            *guard = None;
-        }
-        let unconfigured_job = SendQueuedMailJob {
-            message: Message::to("nobody@example.com")
-                .subject("Test")
-                .body("Body"),
-        };
-        let err = crate::queue::Job::handle(&unconfigured_job)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, syathir_core::SyathirError::Config(_)));
-
-        mail.send_queued(
-            &queue,
-            WelcomeMail {
-                email: "user@example.com".into(),
-            },
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(queue.len().await, 1);
-
-        let registry = crate::queue::JobRegistry::new();
-        register_mail_jobs(&registry, mail);
-
-        let popped = queue.pop().await.unwrap().unwrap();
-        assert_eq!(popped.job_name(), "send_queued_mail");
-        let payload = popped.serialize_payload().unwrap();
-        registry
-            .execute("send_queued_mail", &payload)
-            .await
-            .unwrap();
-
-        let delivered = memory_store.all().await;
-        assert_eq!(delivered.len(), 1);
-        assert_eq!(delivered[0].to, vec!["user@example.com"]);
-        assert_eq!(delivered[0].subject, "Welcome!");
-    }
-
-    #[tokio::test]
-    async fn pending_mail_fluent_builder_and_header_control_char_sanitization() {
-        let store = MemoryMailer::new();
-        let mail = Mail::memory(store.clone());
-
-        mail.to("alice@example.com\r\nBcc: evil@attacker.com\0")
-            .subject("Invoice #1\x07\r\nX-Injected: 1")
-            .html("<b>Paid</b>")
-            .send()
-            .await
-            .unwrap();
-
-        let delivered = store.all().await;
-        assert_eq!(delivered.len(), 1);
-        assert!(!delivered[0].to[0].contains('\r'));
-        assert!(!delivered[0].to[0].contains('\n'));
-        assert!(!delivered[0].to[0].contains('\0'));
-        assert!(!delivered[0].subject.contains('\x07'));
-        assert!(delivered[0].html);
-        assert_eq!(guess_mime_type("photo.webp"), "image/webp");
-    }
-
-    #[test]
-    fn test_comma_injection_sanitization_and_smtp_debug_redaction() {
-        let msg = Message::to("victim@a.com, attacker@b.com")
-            .cc("cc1@a.com, evil@b.com")
-            .bcc("bcc1@a.com, evil@b.com")
-            .from("from@a.com, evil@b.com")
-            .reply_to("reply@a.com, evil@b.com");
-
-        assert!(!msg.to[0].contains(','));
-        assert!(!msg.cc[0].contains(','));
-        assert!(!msg.bcc[0].contains(','));
-        assert!(!msg.from.as_deref().unwrap().contains(','));
-        assert!(!msg.reply_to.as_deref().unwrap().contains(','));
-
-        let raw_json = r#"{
-            "to": ["victim@a.com, attacker@b.com\r\n"],
-            "cc": [],
-            "bcc": [],
-            "from": "sender@a.com, evil@b.com",
-            "reply_to": null,
-            "subject": "Hi\r\nBcc: evil@b.com",
-            "body": "Body",
-            "html": false,
-            "attachments": []
-        }"#;
-        let deserialized: Message = serde_json::from_str(raw_json).unwrap();
-        let clean = deserialized.sanitized();
-        assert!(!clean.to[0].contains(','));
-        assert!(!clean.to[0].contains('\r'));
-        assert!(!clean.from.as_deref().unwrap().contains(','));
-        assert!(!clean.subject.contains('\r'));
-
-        let cfg = SmtpConfig::new("smtp.example.com", 587)
-            .with_credentials("user", "super-secret-smtp-password");
-        let dbg = format!("{cfg:?}");
-        assert!(dbg.contains("[REDACTED]"));
-        assert!(!dbg.contains("super-secret-smtp-password"));
-    }
-}
+mod tests;

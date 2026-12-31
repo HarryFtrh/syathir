@@ -159,9 +159,11 @@ let db = refresh_database_url(&std::env::var("TEST_DATABASE_URL")?, "db/migratio
 | Storage | `MemoryDisk` |
 | Auth / RBAC | `MemoryUserProvider`, `MemoryTokenStore`, `MemoryTotpStore`, `MemoryPasskeyStore` |
 
-### 5. Menjalankan Test & Audit Keamanan
+### 5. Menjalankan Test, Benchmark & Production Soak
 
 ```bash
 cargo test --workspace
+cargo bench -p syathir --features "full,testing" --bench hot_paths
+SOAK_DURATION_SECS=30 cargo test --release -p syathir --features "full,testing" --test prod_soak_sustain -- --test-threads=1 --nocapture
 syathir doctor   # sekaligus menjalankan cek CVE cargo-audit
 ```

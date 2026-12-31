@@ -68,6 +68,7 @@ pub fn format_number(locale: &str, value: f64, decimals: usize) -> String {
     }
 }
 
+/// `CurrencySpec` type for format.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CurrencySpec {
     pub symbol: String,

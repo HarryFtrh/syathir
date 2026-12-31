@@ -8,6 +8,7 @@ pub const HEADER_REPORTING_ENDPOINTS: &str = "reporting-endpoints";
 
 pub const REPORTS_JSON_MIME: &str = "application/reports+json";
 
+/// Response or result type `BrowserReport` for reporting.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BrowserReport {
     #[serde(rename = "type")]

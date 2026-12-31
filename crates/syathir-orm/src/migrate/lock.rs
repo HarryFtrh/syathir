@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use syathir_core::Result;
 #[cfg(feature = "mysql")]
 use syathir_core::SyathirError;
@@ -8,14 +6,8 @@ use syathir_core::SyathirError;
 use super::db_err;
 use crate::db::Db;
 
-pub(super) async fn migrator_lock_key_async(dirs: &[PathBuf]) -> i64 {
-    let mut key = String::from("syathir_migrate:");
-    if let Some(first) = dirs.first() {
-        let canonical = tokio::fs::canonicalize(first)
-            .await
-            .unwrap_or_else(|_| first.clone());
-        key.push_str(&canonical.to_string_lossy());
-    }
+pub(super) async fn migrator_lock_key_async(table_name: &str) -> i64 {
+    let key = format!("syathir_migrate:{table_name}");
     crate::fnv1a_i64(&key)
 }
 
@@ -144,6 +136,15 @@ impl Drop for MigrationLock {
 pub(crate) async fn acquire_migration_lock(db: &Db, key: i64) -> Result<MigrationLock> {
     #[cfg(feature = "postgres")]
     if let Some(pool) = db.conn.as_pg_pool() {
+        if pool.options().get_max_connections() <= 1 {
+            tracing::warn!(
+                max_connections = pool.options().get_max_connections(),
+                "Skipping dedicated PostgreSQL migration advisory-lock connection because pool max_connections <= 1 would deadlock; configure max_connections >= 2 for concurrent migration locking"
+            );
+            return Ok(MigrationLock {
+                inner: Some(MigrationLockInner::None),
+            });
+        }
         let conn = pool.acquire().await.map_err(db_err)?;
         let mut guard = MigrationLock {
             inner: Some(MigrationLockInner::Postgres(conn, key)),
@@ -160,6 +161,15 @@ pub(crate) async fn acquire_migration_lock(db: &Db, key: i64) -> Result<Migratio
 
     #[cfg(feature = "mysql")]
     if let Some(pool) = db.conn.as_mysql_pool() {
+        if pool.options().get_max_connections() <= 1 {
+            tracing::warn!(
+                max_connections = pool.options().get_max_connections(),
+                "Skipping dedicated MySQL migration advisory-lock connection because pool max_connections <= 1 would deadlock; configure max_connections >= 2 for concurrent migration locking"
+            );
+            return Ok(MigrationLock {
+                inner: Some(MigrationLockInner::None),
+            });
+        }
         let conn = pool.acquire().await.map_err(db_err)?;
         let lock_name = format!("syathir_migrate_{:016x}", key as u64);
         let mut guard = MigrationLock {

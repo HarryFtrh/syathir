@@ -6,6 +6,7 @@ use super::marker::{LocationScope, ScopeMarker, TenantScope};
 use crate::response::ApiError;
 pub use syathir_core::scope::IsolationScopes;
 
+/// `ScopeContext` type for context.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ScopeContext<M: ScopeMarker> {
     pub id: String,
@@ -66,12 +67,12 @@ where
             if let Some(val) = iso.get(M::SCOPE_NAME) {
                 let trimmed = val.trim();
                 if !trimmed.is_empty() {
-                    return Ok(ScopeContext::new(trimmed));
+                    return Ok(Self::new(trimmed));
                 }
             }
         }
 
-        if let Some(ctx) = parts.extensions.get::<ScopeContext<M>>() {
+        if let Some(ctx) = parts.extensions.get::<Self>() {
             return Ok(ctx.clone());
         }
 
@@ -85,6 +86,7 @@ where
     }
 }
 
+/// `OptionalScopeContext` type for context.
 #[derive(Debug, PartialEq, Eq)]
 pub struct OptionalScopeContext<M: ScopeMarker>(pub Option<String>, std::marker::PhantomData<M>);
 
@@ -114,22 +116,16 @@ where
             if let Some(val) = iso.get(M::SCOPE_NAME) {
                 let trimmed = val.trim();
                 if !trimmed.is_empty() {
-                    return Ok(OptionalScopeContext(
-                        Some(trimmed.to_string()),
-                        std::marker::PhantomData,
-                    ));
+                    return Ok(Self(Some(trimmed.to_string()), std::marker::PhantomData));
                 }
             }
         }
 
         if let Some(ctx) = parts.extensions.get::<ScopeContext<M>>() {
-            return Ok(OptionalScopeContext(
-                Some(ctx.id.clone()),
-                std::marker::PhantomData,
-            ));
+            return Ok(Self(Some(ctx.id.clone()), std::marker::PhantomData));
         }
 
-        Ok(OptionalScopeContext(None, std::marker::PhantomData))
+        Ok(Self(None, std::marker::PhantomData))
     }
 }
 

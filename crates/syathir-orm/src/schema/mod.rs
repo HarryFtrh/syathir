@@ -52,6 +52,11 @@ fn validate_ddl_expr(expr: &str, kind: &str) -> Result<()> {
                         )));
                     }
                 }
+                b',' if depth == 0 && kind == "DEFAULT" => {
+                    return Err(SyathirError::Validation(
+                        "Top-level comma is not allowed in SQL DEFAULT expression".into(),
+                    ));
+                }
                 _ => {}
             }
         }
@@ -89,6 +94,7 @@ struct ForeignKeyDef {
     on_delete: Option<&'static str>,
 }
 
+/// `ColumnDef` type for schema.
 #[derive(Debug, Clone)]
 pub struct ColumnDef {
     name: String,
@@ -304,6 +310,7 @@ struct IndexDef {
     where_clause: Option<String>,
 }
 
+/// `Blueprint` type for schema.
 #[derive(Debug, Default)]
 pub struct Blueprint {
     columns: Vec<ColumnDef>,
@@ -517,3 +524,224 @@ mod statement;
 
 pub use migrator::*;
 pub use statement::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blueprint_column_types_multi_dialect() {
+        let stmt = Schema::create("all_types", |t| {
+            t.id();
+            t.uuid("external_id").unique();
+            t.string("name");
+            t.string_len("code", 32).default_str("A'B");
+            t.text("bio").nullable();
+            t.integer("age").default("0");
+            t.big_integer("views");
+            t.decimal("amount", 12, 4);
+            t.float("ratio");
+            t.boolean("active").default("true");
+            t.date("born_on").nullable();
+            t.timestamp("verified_at").default_now();
+            t.json("meta").nullable();
+            t.binary("avatar").nullable();
+            t.timestamps();
+            t.soft_deletes();
+            t.check("age_non_neg", "age >= 0");
+        });
+
+        let pg = stmt.to_sql(DatabaseBackend::Postgres).unwrap();
+        assert_eq!(pg.len(), 1);
+        assert!(pg[0].contains("id BIGSERIAL PRIMARY KEY"));
+        assert!(pg[0].contains("external_id UUID NOT NULL UNIQUE"));
+        assert!(pg[0].contains("name VARCHAR(255) NOT NULL"));
+        assert!(pg[0].contains("code VARCHAR(32) NOT NULL DEFAULT 'A''B'"));
+        assert!(pg[0].contains("bio TEXT,"));
+        assert!(pg[0].contains("age INTEGER NOT NULL DEFAULT 0"));
+        assert!(pg[0].contains("views BIGINT NOT NULL"));
+        assert!(pg[0].contains("amount NUMERIC(12, 4) NOT NULL"));
+        assert!(pg[0].contains("ratio DOUBLE PRECISION NOT NULL"));
+        assert!(pg[0].contains("active BOOLEAN NOT NULL DEFAULT true"));
+        assert!(pg[0].contains("born_on DATE,"));
+        assert!(pg[0].contains("verified_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP"));
+        assert!(pg[0].contains("meta JSONB,"));
+        assert!(pg[0].contains("avatar BYTEA,"));
+        assert!(pg[0].contains("created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP"));
+        assert!(pg[0].contains("updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP"));
+        assert!(pg[0].contains("deleted_at TIMESTAMPTZ,"));
+        assert!(pg[0].contains("CONSTRAINT age_non_neg CHECK (age >= 0)"));
+
+        let mysql = stmt.to_sql(DatabaseBackend::MySql).unwrap();
+        assert_eq!(mysql.len(), 1);
+        assert!(mysql[0].contains("id BIGINT AUTO_INCREMENT PRIMARY KEY"));
+        assert!(mysql[0].contains("external_id VARCHAR(36) NOT NULL UNIQUE"));
+        assert!(mysql[0].contains("name VARCHAR(255) NOT NULL"));
+        assert!(mysql[0].contains("code VARCHAR(32) NOT NULL DEFAULT 'A''B'"));
+        assert!(mysql[0].contains("amount DECIMAL(12, 4) NOT NULL"));
+        assert!(mysql[0].contains("ratio DOUBLE PRECISION NOT NULL"));
+        assert!(mysql[0].contains("born_on DATE,"));
+        assert!(mysql[0].contains("verified_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP"));
+        assert!(mysql[0].contains("meta JSON,"));
+        assert!(mysql[0].contains("avatar LONGBLOB,"));
+
+        let sqlite = stmt.to_sql(DatabaseBackend::Sqlite).unwrap();
+        assert_eq!(sqlite.len(), 1);
+        assert!(sqlite[0].contains("id INTEGER PRIMARY KEY AUTOINCREMENT"));
+        assert!(sqlite[0].contains("external_id TEXT NOT NULL UNIQUE"));
+        assert!(sqlite[0].contains("name TEXT NOT NULL"));
+        assert!(sqlite[0].contains("code TEXT NOT NULL DEFAULT 'A''B'"));
+        assert!(sqlite[0].contains("amount NUMERIC(12, 4) NOT NULL"));
+        assert!(sqlite[0].contains("ratio REAL NOT NULL"));
+        assert!(sqlite[0].contains("born_on TEXT,"));
+        assert!(sqlite[0].contains("verified_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP"));
+        assert!(sqlite[0].contains("meta TEXT,"));
+        assert!(sqlite[0].contains("avatar BLOB,"));
+    }
+
+    #[test]
+    fn blueprint_foreign_key_constraints_multi_dialect() {
+        let stmt = Schema::create("comments", |t| {
+            t.id();
+            t.foreign_id("post_id").references("posts").cascade_delete();
+            t.foreign_id("author_id")
+                .references_col("users", "user_id")
+                .null_on_delete();
+            t.foreign_id("org_id").references("orgs").restrict_delete();
+        });
+
+        for backend in [DatabaseBackend::Postgres, DatabaseBackend::Sqlite] {
+            let sql = stmt.to_sql(backend).unwrap();
+            assert_eq!(sql.len(), 1);
+            assert!(
+                sql[0].contains("post_id BIGINT NOT NULL REFERENCES posts(id) ON DELETE CASCADE"),
+                "backend={backend:?}: {}",
+                sql[0]
+            );
+            assert!(
+                sql[0].contains("author_id BIGINT REFERENCES users(user_id) ON DELETE SET NULL"),
+                "null_on_delete must make column nullable on {backend:?}: {}",
+                sql[0]
+            );
+            assert!(
+                sql[0].contains("org_id BIGINT NOT NULL REFERENCES orgs(id) ON DELETE RESTRICT"),
+                "backend={backend:?}: {}",
+                sql[0]
+            );
+        }
+
+        let mysql = stmt.to_sql(DatabaseBackend::MySql).unwrap();
+        assert_eq!(mysql.len(), 1);
+        assert!(mysql[0].contains("FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE"));
+        assert!(mysql[0]
+            .contains("FOREIGN KEY (author_id) REFERENCES users(user_id) ON DELETE SET NULL"));
+        assert!(mysql[0].contains("FOREIGN KEY (org_id) REFERENCES orgs(id) ON DELETE RESTRICT"));
+        assert!(mysql[0].contains("author_id BIGINT,"));
+    }
+
+    #[test]
+    fn blueprint_composite_unique_and_regular_indexes_multi_dialect() {
+        let stmt = Schema::create("memberships", |t| {
+            t.id();
+            t.big_integer("tenant_id");
+            t.string("email");
+            t.string("role").index();
+            t.unique_index(&["tenant_id", "email"]);
+            t.index(&["tenant_id", "role"]);
+        });
+
+        for backend in [DatabaseBackend::Postgres, DatabaseBackend::Sqlite] {
+            let sql = stmt.to_sql(backend).unwrap();
+            assert_eq!(sql.len(), 4);
+            assert_eq!(
+                sql[1],
+                "CREATE INDEX IF NOT EXISTS idx_memberships_role ON memberships (role)"
+            );
+            assert_eq!(
+                sql[2],
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_memberships_tenant_id_email ON memberships (tenant_id, email)"
+            );
+            assert_eq!(
+                sql[3],
+                "CREATE INDEX IF NOT EXISTS idx_memberships_tenant_id_role ON memberships (tenant_id, role)"
+            );
+        }
+
+        let mysql = stmt.to_sql(DatabaseBackend::MySql).unwrap();
+        assert_eq!(mysql.len(), 4);
+        assert_eq!(
+            mysql[1],
+            "CREATE INDEX idx_memberships_role ON memberships (role)"
+        );
+        assert_eq!(
+            mysql[2],
+            "CREATE UNIQUE INDEX uq_memberships_tenant_id_email ON memberships (tenant_id, email)"
+        );
+        assert_eq!(
+            mysql[3],
+            "CREATE INDEX idx_memberships_tenant_id_role ON memberships (tenant_id, role)"
+        );
+    }
+
+    #[test]
+    fn blueprint_drop_and_rename_column_multi_dialect() {
+        let stmt = Schema::table("users", |t| {
+            t.drop_column("legacy_token");
+            t.rename_column("full_name", "display_name");
+        });
+
+        for backend in [
+            DatabaseBackend::Postgres,
+            DatabaseBackend::MySql,
+            DatabaseBackend::Sqlite,
+        ] {
+            let sql = stmt.to_sql(backend).unwrap();
+            assert_eq!(
+                sql,
+                vec![
+                    "ALTER TABLE users RENAME COLUMN full_name TO display_name",
+                    "ALTER TABLE users DROP COLUMN legacy_token",
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn schema_rename_and_drop_table_multi_dialect() {
+        let rename = Schema::rename("legacy_orders", "orders");
+        let drop = Schema::drop("temp_logs");
+        let drop_if_exists = Schema::drop_if_exists("temp_logs");
+
+        for backend in [
+            DatabaseBackend::Postgres,
+            DatabaseBackend::MySql,
+            DatabaseBackend::Sqlite,
+        ] {
+            assert_eq!(
+                rename.to_sql(backend).unwrap(),
+                vec!["ALTER TABLE legacy_orders RENAME TO orders"]
+            );
+            assert_eq!(drop.to_sql(backend).unwrap(), vec!["DROP TABLE temp_logs"]);
+            assert_eq!(
+                drop_if_exists.to_sql(backend).unwrap(),
+                vec!["DROP TABLE IF EXISTS temp_logs"]
+            );
+        }
+    }
+
+    #[test]
+    fn blueprint_validation_rejects_empty_table_and_unsafe_default_expr() {
+        let empty = Schema::create("empty_tbl", |_| {});
+        assert!(empty.to_sql(DatabaseBackend::Postgres).is_err());
+
+        let unsafe_default = Schema::create("bad_tbl", |t| {
+            t.integer("x").default("0; DROP TABLE users");
+        });
+        assert!(unsafe_default.to_sql(DatabaseBackend::Sqlite).is_err());
+
+        let unbalanced = Schema::create("bad_tbl2", |t| {
+            t.integer("x").default("coalesce(1, 2");
+        });
+        assert!(unbalanced.to_sql(DatabaseBackend::Postgres).is_err());
+    }
+}

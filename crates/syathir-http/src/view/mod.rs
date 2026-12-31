@@ -14,6 +14,7 @@ pub use crate::inertia::{
     X_INERTIA_PARTIAL_EXCEPT, X_INERTIA_RESET, X_INERTIA_VERSION,
 };
 
+/// `View` type for view.
 #[derive(Debug, Clone)]
 pub struct View {
     name: String,
@@ -90,6 +91,7 @@ impl IntoResponse for View {
     }
 }
 
+/// Storage or driver implementation `ViewEngine` for view.
 #[derive(Debug, Clone)]
 pub struct ViewEngine {
     templates: Arc<RwLock<HashMap<String, String>>>,
@@ -200,36 +202,47 @@ impl ViewEngine {
     pub fn register(&self, name: impl Into<String>, content: impl Into<String>) {
         self.templates
             .write()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(name.into(), content.into());
     }
 
     pub fn has(&self, name: &str) -> bool {
         self.templates
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(name)
     }
 
     pub fn render<T: Serialize>(&self, name: &str, data: &T) -> Result<String> {
-        let lock = self.templates.read().unwrap_or_else(|e| e.into_inner());
+        let expanded = {
+            let lock = self
+                .templates
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let template = lock.get(name).ok_or_else(|| {
-            SyathirError::NotFound(format!("View template '{name}' not found in registry"))
-        })?;
+            let template = lock.get(name).ok_or_else(|| {
+                SyathirError::NotFound(format!("View template '{name}' not found in registry"))
+            })?;
+
+            resolve_extends_and_includes(template, &lock, 0)?
+        };
 
         let val = serde_json::to_value(data)
             .map_err(|e| SyathirError::Internal(format!("Failed to serialize view data: {e}")))?;
 
-        let expanded = resolve_extends_and_includes(template, &lock, 0)?;
         Ok(render_template(&expanded, &val))
     }
 
     pub fn render_string<T: Serialize>(&self, template_str: &str, data: &T) -> Result<String> {
-        let lock = self.templates.read().unwrap_or_else(|e| e.into_inner());
+        let expanded = {
+            let lock = self
+                .templates
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            resolve_extends_and_includes(template_str, &lock, 0)?
+        };
         let val = serde_json::to_value(data)
             .map_err(|e| SyathirError::Internal(format!("Failed to serialize view data: {e}")))?;
-        let expanded = resolve_extends_and_includes(template_str, &lock, 0)?;
         Ok(render_template(&expanded, &val))
     }
 }
@@ -434,6 +447,8 @@ fn resolve_extends_and_includes(
     expand_includes(template, templates, depth)
 }
 
+const MAX_EXPANDED_TEMPLATE_BYTES: usize = 8 * 1024 * 1024;
+
 fn expand_includes(
     template: &str,
     templates: &HashMap<String, String>,
@@ -442,6 +457,11 @@ fn expand_includes(
     if depth > MAX_INCLUDE_DEPTH {
         return Err(SyathirError::Internal(
             "Maximum view include recursion depth exceeded (circular include detected)".into(),
+        ));
+    }
+    if template.len() > MAX_EXPANDED_TEMPLATE_BYTES {
+        return Err(SyathirError::Internal(
+            "Expanded view template exceeds maximum allowed size".into(),
         ));
     }
 
@@ -470,6 +490,14 @@ fn expand_includes(
 
                                 let expanded_partial =
                                     expand_includes(partial, templates, depth + 1)?;
+                                if out.len().saturating_add(expanded_partial.len())
+                                    > MAX_EXPANDED_TEMPLATE_BYTES
+                                {
+                                    return Err(SyathirError::Internal(
+                                        "Expanded view template exceeds maximum allowed size"
+                                            .into(),
+                                    ));
+                                }
                                 out.push_str(&expanded_partial);
 
                                 while let Some(&(next_idx, _)) = chars.peek() {

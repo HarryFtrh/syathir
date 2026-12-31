@@ -12,8 +12,11 @@ use sha2::{Digest, Sha256};
 use syathir_core::Result;
 use tokio::sync::RwLock;
 
+/// Number of CSPRNG random bytes sampled per bearer/refresh token (64 bytes = 512-bit entropy = 128 hex chars).
+pub const SECURE_TOKEN_BYTES: usize = 64;
+
 pub fn try_generate_secure_token() -> Result<String> {
-    let mut bytes = [0u8; 32];
+    let mut bytes = [0u8; SECURE_TOKEN_BYTES];
     getrandom::fill(&mut bytes).map_err(|e| {
         syathir_core::SyathirError::Internal(format!(
             "Failed to sample OS CSPRNG entropy for bearer token: {e}"
@@ -32,6 +35,7 @@ pub fn hash_token(raw: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// Trait defining `TokenStore` behavior for token.
 #[async_trait]
 pub trait TokenStore: Send + Sync {
     async fn issue(&self, subject: &str) -> Result<String> {
@@ -52,6 +56,7 @@ struct Entry {
     expires_at: Option<Instant>,
 }
 
+/// Storage or driver implementation `MemoryTokenStore` for token.
 #[derive(Clone)]
 pub struct MemoryTokenStore {
     inner: Arc<RwLock<HashMap<String, Entry>>>,
@@ -129,7 +134,7 @@ impl TokenStore for MemoryTokenStore {
             };
             if should_prune {
                 *self.last_pruned.write().await = now;
-                map.retain(|_, entry| entry.expires_at.map(|exp| exp > now).unwrap_or(true));
+                map.retain(|_, entry| entry.expires_at.is_none_or(|exp| exp > now));
                 if map.len() > MAX_TOKEN_CACHE_SIZE {
                     let evict_count = (map.len() - MAX_TOKEN_CACHE_SIZE).max(1_000).min(map.len());
                     let mut by_exp: Vec<(String, Option<Instant>)> =
@@ -201,6 +206,7 @@ impl TokenStore for MemoryTokenStore {
 #[cfg(feature = "database")]
 pub const DEFAULT_TOKEN_TABLE: &str = "_syathir_auth_tokens";
 
+/// Storage or driver implementation `DatabaseTokenStore` for token.
 #[cfg(feature = "database")]
 #[derive(Clone)]
 pub struct DatabaseTokenStore {
@@ -416,6 +422,7 @@ impl TokenStore for DatabaseTokenStore {
     }
 }
 
+/// Storage or driver implementation `RedisTokenStore` for token.
 #[cfg(feature = "redis")]
 #[derive(Clone)]
 pub struct RedisTokenStore {
@@ -463,12 +470,14 @@ impl TokenStore for RedisTokenStore {
         let tok_key = format!("{}:t:{hashed}", self.prefix);
         let subj_key = format!("{}:s:{subject}", self.prefix);
         let subject_owned = subject.to_string();
+        let prefix = self.prefix.clone();
         self.conn
             .exec_with_retry(|mut conn| {
                 let tok_key = tok_key.clone();
                 let subj_key = subj_key.clone();
                 let hashed = hashed.clone();
                 let subject_owned = subject_owned.clone();
+                let prefix = prefix.clone();
                 async move {
                     conn.set_ex::<_, _, ()>(&tok_key, &subject_owned, ttl_secs)
                         .await?;
@@ -476,6 +485,28 @@ impl TokenStore for RedisTokenStore {
                     let current_ttl: i64 = conn.ttl(&subj_key).await.unwrap_or(-1);
                     if current_ttl < ttl_i64 {
                         conn.expire::<_, ()>(&subj_key, ttl_i64).await?;
+                    }
+                    let card: usize = conn.scard(&subj_key).await.unwrap_or(0);
+                    if card > 32 {
+                        if let Ok(members) = conn.smembers::<_, Vec<String>>(&subj_key).await {
+                            if !members.is_empty() {
+                                let mut pipe = redis::pipe();
+                                for m in &members {
+                                    pipe.cmd("EXISTS").arg(format!("{prefix}:t:{m}"));
+                                }
+                                if let Ok(flags) = pipe.query_async::<Vec<i64>>(&mut conn).await {
+                                    let stale: Vec<String> = members
+                                        .into_iter()
+                                        .zip(flags)
+                                        .filter_map(|(m, exists)| (exists == 0).then_some(m))
+                                        .collect();
+                                    if !stale.is_empty() {
+                                        let _: () =
+                                            conn.srem(&subj_key, &stale).await.unwrap_or(());
+                                    }
+                                }
+                            }
+                        }
                     }
                     Ok(())
                 }
@@ -541,13 +572,21 @@ impl TokenStore for RedisTokenStore {
                 let prefix = prefix.clone();
                 async move {
                     let hashes: Vec<String> = conn.smembers(&subj_key).await?;
-                    let count = hashes.len();
-                    for h in &hashes {
-                        let token_key = format!("{prefix}:t:{h}");
-                        let _: () = conn.del(&token_key).await?;
+                    let token_keys: Vec<String> =
+                        hashes.iter().map(|h| format!("{prefix}:t:{h}")).collect();
+                    let mut deleted = 0usize;
+                    if !token_keys.is_empty() {
+                        let mut pipe = redis::pipe();
+                        for chunk in token_keys.chunks(500) {
+                            pipe.cmd("DEL").arg(chunk);
+                        }
+                        let counts: Vec<i64> = pipe.query_async(&mut conn).await?;
+                        for n in counts {
+                            deleted += n.max(0) as usize;
+                        }
                     }
                     let _: () = conn.del(&subj_key).await.unwrap_or(());
-                    Ok(count)
+                    Ok(deleted)
                 }
             })
             .await

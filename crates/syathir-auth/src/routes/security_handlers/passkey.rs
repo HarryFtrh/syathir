@@ -1,5 +1,6 @@
 use super::super::*;
 
+/// Request or input payload `PasskeyRegisterStartRequest` for passkey.
 #[derive(Debug, Deserialize)]
 pub struct PasskeyRegisterStartRequest {
     pub rp_id: String,
@@ -25,11 +26,11 @@ fn configured_passkey_rp_id() -> Option<String> {
         }
     }
     if let Ok(url) = std::env::var("APP_URL") {
-        let stripped = url
-            .trim()
+        let trimmed_url = url.trim();
+        let stripped = trimmed_url
             .strip_prefix("https://")
-            .or_else(|| url.trim().strip_prefix("http://"))
-            .unwrap_or(url.trim());
+            .or_else(|| trimmed_url.strip_prefix("http://"))
+            .unwrap_or(trimmed_url);
         let host = stripped
             .split('/')
             .next()
@@ -97,25 +98,24 @@ fn validate_passkey_origin(
         }
         (Some(_), None) => Err("clientDataJSON missing required origin"),
         (None, Some(actual)) => {
+            let matches_host_and_optional_port = |h: &str| -> bool {
+                match h.split_once(':') {
+                    None => h.eq_ignore_ascii_case(expected_rp_id),
+                    Some((host, port)) => {
+                        host.eq_ignore_ascii_case(expected_rp_id)
+                            && !port.is_empty()
+                            && port.bytes().all(|b| b.is_ascii_digit())
+                            && port.parse::<u16>().is_ok()
+                    }
+                }
+            };
             let https_ok = actual
                 .strip_prefix("https://")
-                .map(|h| {
-                    h.split(':')
-                        .next()
-                        .unwrap_or("")
-                        .eq_ignore_ascii_case(expected_rp_id)
-                })
-                .unwrap_or(false);
+                .is_some_and(matches_host_and_optional_port);
             let dev_http_ok = !syathir_core::is_production_like()
                 && actual
                     .strip_prefix("http://")
-                    .map(|h| {
-                        h.split(':')
-                            .next()
-                            .unwrap_or("")
-                            .eq_ignore_ascii_case(expected_rp_id)
-                    })
-                    .unwrap_or(false);
+                    .is_some_and(matches_host_and_optional_port);
             if https_ok || dev_http_ok {
                 Ok(())
             } else {
@@ -217,6 +217,7 @@ pub async fn passkey_register_start(
     }
 }
 
+/// Request or input payload `PasskeyRegisterFinishRequest` for passkey.
 #[derive(Debug, Deserialize)]
 pub struct PasskeyRegisterFinishRequest {
     pub credential_id: String,
@@ -341,6 +342,19 @@ pub async fn passkey_register_finish(
             "authenticatorData rpIdHash mismatch",
         );
     }
+    // WebAuthn Level 2 §7.1: require User Present (UP, 0x01) and Attested Credential Data (AT, 0x40).
+    if (auth_data[32] & 0x01) == 0 {
+        return json_err(
+            StatusCode::UNAUTHORIZED,
+            "Authenticator did not verify User Presence (UP)",
+        );
+    }
+    if (auth_data[32] & 0x40) == 0 {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "authenticatorData missing Attested Credential Data (AT) flag",
+        );
+    }
     if syathir_core::env_bool("PASSKEY_REQUIRE_UV", false) && (auth_data[32] & 0x04) == 0 {
         return json_err(
             StatusCode::UNAUTHORIZED,
@@ -396,6 +410,7 @@ pub async fn passkey_register_finish(
         .into_response()
 }
 
+/// Request or input payload `PasskeyLoginStartRequest` for passkey.
 #[derive(Debug, Deserialize)]
 pub struct PasskeyLoginStartRequest {
     pub rp_id: String,
@@ -404,8 +419,27 @@ pub struct PasskeyLoginStartRequest {
 
 pub async fn passkey_login_start(
     passkey_store: Option<Extension<Arc<dyn crate::passkey::PasskeyStore>>>,
+    auth_ext: Option<Extension<Auth>>,
+    connect_info: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    app_state: Option<Extension<std::sync::Arc<syathir_core::AppState>>>,
+    headers: HeaderMap,
     Json(body): Json<PasskeyLoginStartRequest>,
 ) -> Response {
+    if let Some(Extension(ref auth)) = auth_ext {
+        let (client_ip, has_known_ip) =
+            resolve_client_ip(&headers, connect_info.as_ref(), app_state.as_ref());
+        if has_known_ip {
+            let key = format!("ip:passkey_start:{client_ip}");
+            if let Err(retry_after) = auth.throttler().check(&key).await {
+                return throttled_err(
+                    retry_after,
+                    "Too many passkey challenge requests. Please try again later.",
+                    false,
+                );
+            }
+            auth.throttler().record_failure(&key).await;
+        }
+    }
     let Some(Extension(store)) = passkey_store else {
         return json_err(
             StatusCode::NOT_IMPLEMENTED,
@@ -438,6 +472,7 @@ pub async fn passkey_login_start(
     }
 }
 
+/// Request or input payload `PasskeyLoginFinishRequest` for passkey.
 #[derive(Debug, Deserialize)]
 pub struct PasskeyLoginFinishRequest {
     pub credential_id: Option<String>,
@@ -449,11 +484,29 @@ pub struct PasskeyLoginFinishRequest {
 pub async fn passkey_login_finish(
     passkey_store: Option<Extension<Arc<dyn crate::passkey::PasskeyStore>>>,
     auth_ext: Option<Extension<Auth>>,
+    connect_info: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    app_state: Option<Extension<std::sync::Arc<syathir_core::AppState>>>,
+    headers: HeaderMap,
     Json(body): Json<PasskeyLoginFinishRequest>,
 ) -> Response {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
     use sha2::{Digest, Sha256};
+
+    if let Some(Extension(ref auth)) = auth_ext {
+        let (client_ip, has_known_ip) =
+            resolve_client_ip(&headers, connect_info.as_ref(), app_state.as_ref());
+        if has_known_ip {
+            let key = format!("ip:passkey_login:{client_ip}");
+            if let Err(retry_after) = auth.throttler().check(&key).await {
+                return throttled_err(
+                    retry_after,
+                    "Too many passkey login attempts. Please try again later.",
+                    false,
+                );
+            }
+        }
+    }
 
     let Ok(auth_data) = URL_SAFE_NO_PAD.decode(body.authenticator_data_b64.trim()) else {
         return json_err(
@@ -552,6 +605,13 @@ pub async fn passkey_login_finish(
             "authenticatorData rpIdHash mismatch",
         );
     }
+    // WebAuthn Level 2 §7.2: require User Present (UP, 0x01) on assertion (AT is registration-only).
+    if (auth_data[32] & 0x01) == 0 {
+        return json_err(
+            StatusCode::UNAUTHORIZED,
+            "Authenticator did not verify User Presence (UP)",
+        );
+    }
     if let Err(resp) = verify_attested_credential_binding(&auth_data, cred_id, None) {
         return resp;
     }
@@ -633,4 +693,43 @@ pub async fn passkey_login_finish(
         Json(json!({ "verified": true, "next_counter": record.credential.counter })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_passkey_origin_strictly_checks_host_and_optional_port() {
+        let _lock = crate::test_env::LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _g1 = crate::test_env::EnvGuard::remove("PASSKEY_ORIGIN");
+        let _g2 = crate::test_env::EnvGuard::remove("APP_URL");
+
+        assert!(validate_passkey_origin(
+            &serde_json::json!({ "origin": "https://example.com" }),
+            "example.com"
+        )
+        .is_ok());
+        assert!(validate_passkey_origin(
+            &serde_json::json!({ "origin": "https://example.com:8443" }),
+            "example.com"
+        )
+        .is_ok());
+
+        for bad in [
+            "https://example.com:443.evil.com",
+            "https://example.com:443/path",
+            "https://example.com:99999",
+            "https://example.com:notaport",
+            "https://example.com:",
+        ] {
+            assert!(
+                validate_passkey_origin(&serde_json::json!({ "origin": bad }), "example.com")
+                    .is_err(),
+                "malformed origin `{bad}` must be rejected"
+            );
+        }
+    }
 }

@@ -1,5 +1,6 @@
 [advisories]
 version = 2
+yanked = "deny"
 ignore = [
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained warning (0 CVE); transitive via sqlx/cron and v3 public API, planned migration to jiff in v4.0" },
 ]
@@ -24,6 +25,10 @@ allow = [
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+deny = [
+    { name = "openssl-sys", reason = "Standardize on rustls to avoid native OpenSSL C bindings" },
+    { name = "native-tls", reason = "Standardize on rustls to avoid platform TLS inconsistencies" },
+]
 
 [sources]
 unknown-registry = "deny"

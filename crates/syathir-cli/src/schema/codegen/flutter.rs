@@ -21,8 +21,7 @@ fn to_camel(s: &str) -> String {
 
 fn dart_type(rt: &ResolvedType, is_optional: bool) -> String {
     let base = match rt {
-        ResolvedType::Id => "int".to_string(),
-        ResolvedType::Int | ResolvedType::BigInt => "int".to_string(),
+        ResolvedType::Id | ResolvedType::Int | ResolvedType::BigInt => "int".to_string(),
         ResolvedType::Double | ResolvedType::Decimal(_) => "double".to_string(),
         ResolvedType::Boolean => "bool".to_string(),
         ResolvedType::DateTime => "DateTime".to_string(),
@@ -146,7 +145,7 @@ pub fn generate_dart_enum(def: &Enum) -> String {
     }
 
     format!(
-        r#"enum {name} {{
+        r"enum {name} {{
 {}
   ;
 
@@ -160,7 +159,7 @@ pub fn generate_dart_enum(def: &Enum) -> String {
     );
   }}
 }}
-"#,
+",
         variants.join("\n")
     )
 }
@@ -214,7 +213,7 @@ pub fn generate_dart_model(model: &Model) -> String {
     };
 
     format!(
-        r#"{imports_header}class {name} {{
+        r"{imports_header}class {name} {{
 {}
 
   const {name}({{
@@ -239,7 +238,7 @@ pub fn generate_dart_model(model: &Model) -> String {
     );
   }}
 }}
-"#,
+",
         field_decls.join("\n"),
         ctor_params.join("\n"),
         from_json_fields.join("\n"),
@@ -269,7 +268,7 @@ pub fn generate_dart_service(model: &Model) -> String {
     let (_pk_field, pk_type) = resolve_flutter_pk(model);
 
     format!(
-        r#"import 'dart:convert';
+        r"import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../models/{snake}.dart';
 
@@ -362,7 +361,7 @@ class {name}Service {{
     }}
   }}
 }}
-"#
+"
     )
 }
 
@@ -380,11 +379,10 @@ pub fn generate_flutter_screen(model: &Model) -> String {
             !is_sensitive_secret_field(&f.name)
                 && matches!(f.field_type, ResolvedType::String(_) | ResolvedType::Text)
         })
-        .map(|f| to_camel(&f.name))
-        .unwrap_or_else(|| format!("{pk_field}.toString()"));
+        .map_or_else(|| format!("{pk_field}.toString()"), |f| to_camel(&f.name));
 
     format!(
-        r#"import 'package:flutter/material.dart';
+        r"import 'package:flutter/material.dart';
 import '../models/{snake}.dart';
 import '../services/{snake}_service.dart';
 
@@ -537,13 +535,13 @@ class _{name}ListScreenState extends State<{name}ListScreen> {{
     );
   }}
 }}
-"#
+"
     )
 }
 
 pub fn generate_dart_api_client(app_name: &str) -> String {
     format!(
-        r#"//! Auto-generated API client for {app_name} Syathir Backend.
+        r"//! Auto-generated API client for {app_name} Syathir Backend.
 
 import 'dart:convert';
 import 'package:http/http.dart' as http;
@@ -618,12 +616,12 @@ class ApiClient {{
     }}
   }}
 }}
-"#
+"
     )
 }
 
 pub fn generate_dart_token_storage() -> String {
-    r#"//! Token storage manager for Flutter client.
+    r"//! Token storage manager for Flutter client.
 
 class TokenStorage {
   String? _cachedToken;
@@ -640,12 +638,12 @@ class TokenStorage {
     _cachedToken = null;
   }
 }
-"#
+"
     .to_string()
 }
 
 pub fn generate_dart_auth_state() -> String {
-    r#"//! Global authentication state management for Flutter.
+    r"//! Global authentication state management for Flutter.
 
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
@@ -710,7 +708,7 @@ class AuthState extends ChangeNotifier {
     notifyListeners();
   }
 }
-"#
+"
     .to_string()
 }
 
@@ -721,13 +719,13 @@ mod tests {
 
     #[test]
     fn test_generate_dart_model_and_service() {
-        let src = r#"
+        let src = r"
             model Product {
                 id Id @primary
                 title String(255)
                 price Double
             }
-        "#;
+        ";
         let ast = parser::parse_str(src).unwrap();
         let ir = validate::validate_schema(&ast).unwrap();
         let model = &ir.models[0];
@@ -766,13 +764,13 @@ mod tests {
         let schema_path = tmp_dir.join("schema.syathir");
         std::fs::write(
             &schema_path,
-            r#"
+            r"
             model Order {
                 id Id @primary
                 order_number String(64)
                 total Double
             }
-            "#,
+            ",
         )
         .unwrap();
 
@@ -818,7 +816,7 @@ mod tests {
 
     #[test]
     fn test_flutter_security_and_null_safety_fixes() {
-        let src = r#"
+        let src = r"
             enum Role {
                 Member
                 Guest
@@ -831,7 +829,7 @@ mod tests {
                 created_at DateTime
                 deleted_at DateTime?
             }
-        "#;
+        ";
         let ast = parser::parse_str(src).unwrap();
         let ir = validate::validate_schema(&ast).unwrap();
         let model = &ir.models[0];

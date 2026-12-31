@@ -36,7 +36,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for RequestId {
         parts: &mut axum::http::request::Parts,
         _state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
-        parts.extensions.get::<RequestId>().cloned().ok_or((
+        parts.extensions.get::<Self>().cloned().ok_or((
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             "RequestId extension missing — attach request_id_middleware",
         ))

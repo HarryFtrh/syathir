@@ -34,10 +34,10 @@ fn test_error_code_e0201_unknown_model() {
 
 #[test]
 fn test_error_code_e0202_unknown_field() {
-    let source = r#"
+    let source = r"
         model Parent { id id @primary }
         model Item { id id @primary parent_id id @references(Parent.missing_id) }
-    "#;
+    ";
     let ast = parse_str(source).unwrap();
     let errs = validate_schema(&ast).unwrap_err();
     assert!(errs.iter().any(|e| e.code == "E0202"));
@@ -45,10 +45,10 @@ fn test_error_code_e0202_unknown_field() {
 
 #[test]
 fn test_error_code_e0203_incompatible_fk_type() {
-    let source = r#"
+    let source = r"
         model Parent { id id @primary }
         model Item { id id @primary parent_code string @references(Parent.id) }
-    "#;
+    ";
     let ast = parse_str(source).unwrap();
     let errs = validate_schema(&ast).unwrap_err();
     assert!(errs.iter().any(|e| e.code == "E0203"));
@@ -124,10 +124,10 @@ fn test_diagnostic_pretty_rendering() {
 
 #[test]
 fn test_diagnostic_with_labels() {
-    let source = r#"
+    let source = r"
         model Parent { id id @primary }
         model Item { id id @primary parent_code string @references(Parent.id) }
-    "#;
+    ";
     let ast = parse_str(source).unwrap();
     let errs = validate_schema(&ast).unwrap_err();
     let fk_err = errs.iter().find(|e| e.code == "E0203").unwrap();

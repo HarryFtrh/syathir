@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Variants representing `CircuitState` in circuit breaker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CircuitState {
     Closed,
@@ -15,6 +16,7 @@ struct CircuitInner {
     half_open_in_flight: bool,
 }
 
+/// `CircuitBreaker` type for circuit breaker.
 #[derive(Clone)]
 pub struct CircuitBreaker {
     failure_threshold: usize,
@@ -37,7 +39,10 @@ impl CircuitBreaker {
     }
 
     pub fn state(&self) -> CircuitState {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if g.state == CircuitState::Open {
             if let Some(opened_at) = g.opened_at {
                 if opened_at.elapsed() >= self.recovery_timeout {
@@ -50,7 +55,10 @@ impl CircuitBreaker {
     }
 
     pub fn allow(&self) -> bool {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if g.state == CircuitState::Open {
             if let Some(opened_at) = g.opened_at {
                 if opened_at.elapsed() >= self.recovery_timeout {
@@ -74,14 +82,20 @@ impl CircuitBreaker {
     }
 
     pub fn release_half_open(&self) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if g.state == CircuitState::HalfOpen {
             g.half_open_in_flight = false;
         }
     }
 
     pub fn record_success(&self) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         g.state = CircuitState::Closed;
         g.consecutive_failures = 0;
         g.opened_at = None;
@@ -89,7 +103,10 @@ impl CircuitBreaker {
     }
 
     pub fn record_failure(&self) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         g.half_open_in_flight = false;
         g.consecutive_failures += 1;
         if g.consecutive_failures >= self.failure_threshold || g.state == CircuitState::HalfOpen {

@@ -5,6 +5,7 @@
 use super::decode::*;
 use super::*;
 
+/// Trait defining `ConnectionTrait` behavior for connection.
 #[async_trait]
 pub trait ConnectionTrait: Send + Sync {
     fn get_database_backend(&self) -> DatabaseBackend;
@@ -18,6 +19,7 @@ pub trait ConnectionTrait: Send + Sync {
     async fn query_all(&self, stmt: Statement) -> std::result::Result<Vec<QueryResult>, DbErr>;
 }
 
+/// Trait defining `TransactionTrait` behavior for connection.
 #[async_trait]
 pub trait TransactionTrait: Send + Sync {
     async fn begin(&self) -> std::result::Result<DatabaseTransaction, DbErr>;
@@ -35,6 +37,7 @@ enum PoolInner {
     Unsupported,
 }
 
+/// `DatabaseConnection` type for connection.
 #[derive(Clone)]
 pub struct DatabaseConnection {
     inner: PoolInner,
@@ -605,10 +608,12 @@ enum TxInner {
     Unsupported,
 }
 
+/// `DatabaseTransaction` type for connection.
 pub struct DatabaseTransaction {
     backend: DatabaseBackend,
     log_sql: bool,
     inner: Arc<Mutex<Option<TxInner>>>,
+    cleanup_sqls: Arc<Mutex<Vec<String>>>,
 }
 
 impl fmt::Debug for DatabaseTransaction {
@@ -619,12 +624,105 @@ impl fmt::Debug for DatabaseTransaction {
     }
 }
 
+impl Drop for DatabaseTransaction {
+    fn drop(&mut self) {
+        // Fast-path: no cleanup statements queued or transaction already completed.
+        if self.cleanup_sqls.try_lock().is_ok_and(|g| g.is_empty()) {
+            return;
+        }
+        if self.inner.try_lock().is_ok_and(|g| g.is_none()) {
+            return;
+        }
+
+        let inner = Arc::clone(&self.inner);
+        let cleanup_sqls = Arc::clone(&self.cleanup_sqls);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let cleanup = std::mem::take(&mut *cleanup_sqls.lock().await);
+                if cleanup.is_empty() {
+                    return;
+                }
+                let mut guard = inner.lock().await;
+                if let Some(mut tx) = guard.take() {
+                    Self::run_cleanup_on_tx(&mut tx, cleanup).await;
+                    match tx {
+                        #[cfg(feature = "sqlite")]
+                        TxInner::Sqlite(t) => {
+                            let _ = t.rollback().await;
+                        }
+                        #[cfg(feature = "postgres")]
+                        TxInner::Postgres(t) => {
+                            let _ = t.rollback().await;
+                        }
+                        #[cfg(feature = "mysql")]
+                        TxInner::MySql(t) => {
+                            let _ = t.rollback().await;
+                        }
+                        #[cfg(not(any(
+                            feature = "sqlite",
+                            feature = "postgres",
+                            feature = "mysql"
+                        )))]
+                        TxInner::Unsupported => {}
+                    }
+                }
+            });
+        } else {
+            tracing::warn!(
+                backend = ?self.backend,
+                "DatabaseTransaction dropped with pending session cleanup SQL outside a Tokio runtime"
+            );
+        }
+    }
+}
+
 impl DatabaseTransaction {
+    /// Register session-reset SQL statements (e.g. MySQL `SET SESSION ... = DEFAULT`)
+    /// to run on this transaction's connection right before `commit()` or `rollback()`,
+    /// preventing pooled connection state poisoning.
+    pub(crate) async fn add_cleanup_sqls(&self, sqls: Vec<String>) {
+        if !sqls.is_empty() {
+            self.cleanup_sqls.lock().await.extend(sqls);
+        }
+    }
+
+    async fn run_cleanup_on_tx(tx: &mut TxInner, sqls: Vec<String>) {
+        #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mysql")))]
+        let _ = (tx, sqls);
+        #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+        for sql in sqls {
+            let res = match tx {
+                #[cfg(feature = "sqlite")]
+                TxInner::Sqlite(t) => sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone()))
+                    .execute(&mut **t)
+                    .await
+                    .map(|_| ()),
+                #[cfg(feature = "postgres")]
+                TxInner::Postgres(t) => sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone()))
+                    .execute(&mut **t)
+                    .await
+                    .map(|_| ()),
+                #[cfg(feature = "mysql")]
+                TxInner::MySql(t) => sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone()))
+                    .execute(&mut **t)
+                    .await
+                    .map(|_| ()),
+            };
+            if let Err(err) = res {
+                tracing::warn!(sql = %sql, error = %err, "Failed to run transaction session cleanup SQL");
+            }
+        }
+    }
+
     pub async fn commit(self) -> std::result::Result<(), DbErr> {
         let mut guard = self.inner.lock().await;
-        let tx = guard
+        let mut tx = guard
             .take()
             .ok_or_else(|| DbErr::custom("Transaction already completed"))?;
+        let cleanup = std::mem::take(&mut *self.cleanup_sqls.lock().await);
+        if !cleanup.is_empty() {
+            Self::run_cleanup_on_tx(&mut tx, cleanup).await;
+        }
         match tx {
             #[cfg(feature = "sqlite")]
             TxInner::Sqlite(t) => t.commit().await.map_err(DbErr::from),
@@ -639,9 +737,13 @@ impl DatabaseTransaction {
 
     pub async fn rollback(self) -> std::result::Result<(), DbErr> {
         let mut guard = self.inner.lock().await;
-        let tx = guard
+        let mut tx = guard
             .take()
             .ok_or_else(|| DbErr::custom("Transaction already completed"))?;
+        let cleanup = std::mem::take(&mut *self.cleanup_sqls.lock().await);
+        if !cleanup.is_empty() {
+            Self::run_cleanup_on_tx(&mut tx, cleanup).await;
+        }
         match tx {
             #[cfg(feature = "sqlite")]
             TxInner::Sqlite(t) => t.rollback().await.map_err(DbErr::from),
@@ -722,6 +824,7 @@ impl TransactionTrait for DatabaseConnection {
             backend,
             log_sql: self.log_sql,
             inner: Arc::new(Mutex::new(Some(tx_inner))),
+            cleanup_sqls: Arc::new(Mutex::new(Vec::new())),
         })
     }
 }

@@ -17,7 +17,7 @@ fn sanitize_partition_expr(expr: &str) -> String {
             let safe_fn = sanitize_identifier(fn_name);
             let safe_args: Vec<String> = args_str
                 .split(',')
-                .map(|a| a.trim())
+                .map(str::trim)
                 .filter(|a| !a.is_empty())
                 .map(sanitize_identifier)
                 .collect();
@@ -285,6 +285,7 @@ fn validate_ch_expr(expr: &str) -> String {
     }
 }
 
+/// Enumeration of `ClickHouseEngine` variants for ddl.
 #[derive(Debug, Clone)]
 pub enum ClickHouseEngine {
     MergeTree,
@@ -327,6 +328,7 @@ impl ClickHouseEngine {
     }
 }
 
+/// Builder for constructing `ClickHouseTableBuilder` in ddl.
 #[derive(Debug, Clone)]
 pub struct ClickHouseTableBuilder {
     table: String,
@@ -491,6 +493,7 @@ fn is_valid_clickhouse_skip_index_type(raw: &str) -> bool {
     })
 }
 
+/// `ClickHouseDdl` type for ddl.
 pub struct ClickHouseDdl;
 
 impl ClickHouseDdl {

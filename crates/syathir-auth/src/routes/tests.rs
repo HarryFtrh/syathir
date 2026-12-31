@@ -65,6 +65,13 @@ mod route_lifecycle_tests {
         )
         .await;
         assert_eq!(chg_resp.status(), StatusCode::OK);
+        let clear_cookie = chg_resp
+            .headers()
+            .get(axum::http::header::SET_COOKIE)
+            .expect("change_password must emit Set-Cookie clear header")
+            .to_str()
+            .unwrap();
+        assert!(clear_cookie.contains("Max-Age=0"));
         let updated = users
             .find_by_email("newuser@example.com")
             .await
@@ -287,6 +294,9 @@ mod route_lifecycle_tests {
         let rot_res = refresh_token(
             Extension(auth.clone()),
             Some(Extension(rstore.clone())),
+            None,
+            None,
+            HeaderMap::new(),
             Json(RefreshRequest {
                 refresh_token: refresh_tok,
             }),
@@ -333,6 +343,9 @@ mod route_lifecycle_tests {
         let after_rev = refresh_token(
             Extension(auth),
             Some(Extension(rstore)),
+            None,
+            None,
+            HeaderMap::new(),
             Json(RefreshRequest {
                 refresh_token: rotated_refresh,
             }),
@@ -387,6 +400,9 @@ mod route_lifecycle_tests {
         let resp = passkey_login_finish(
             Some(Extension(store)),
             Some(Extension(auth)),
+            None,
+            None,
+            HeaderMap::new(),
             Json(PasskeyLoginFinishRequest {
                 credential_id: Some("cred-deleted-user".into()),
                 authenticator_data_b64: URL_SAFE_NO_PAD.encode(&auth_data),
@@ -402,17 +418,17 @@ mod route_lifecycle_tests {
     fn test_oauth_metadata_uses_server_config_from_env() {
         let _lock = crate::test_env::LOCK
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _g_env = crate::test_env::EnvGuard::set("APP_ENV", "local");
         let _g_url = crate::test_env::EnvGuard::remove("APP_URL");
-        let _g_host = crate::test_env::EnvGuard::set("APP_HOST", "10.0.0.5");
+        let _g_host = crate::test_env::EnvGuard::set("APP_HOST", "192.0.2.5");
         let _g_port = crate::test_env::EnvGuard::set("APP_PORT", "8443");
 
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
         let Json(meta) = rt.block_on(oauth_metadata(None, HeaderMap::new()));
-        assert_eq!(meta.issuer, "http://10.0.0.5:8443");
+        assert_eq!(meta.issuer, "http://192.0.2.5:8443");
     }
 
     #[tokio::test]
@@ -456,7 +472,6 @@ mod route_lifecycle_tests {
             Extension(auth.clone()),
             #[cfg(feature = "database")]
             None,
-            #[cfg(feature = "database")]
             None,
             Json(IntrospectRequest {
                 token: target_token.clone(),
@@ -491,7 +506,6 @@ mod route_lifecycle_tests {
             Extension(auth),
             #[cfg(feature = "database")]
             None,
-            #[cfg(feature = "database")]
             None,
             Json(IntrospectRequest {
                 token: target_token,
@@ -676,7 +690,6 @@ mod route_lifecycle_tests {
             Extension(auth.clone()),
             #[cfg(feature = "database")]
             None,
-            #[cfg(feature = "database")]
             None,
             Json(IntrospectRequest {
                 token: target_token.clone(),
@@ -956,10 +969,9 @@ mod route_lifecycle_tests {
     async fn test_oauth_state_try_store_returns_err_on_db_failure() {
         let db = syathir_orm::Db::memory().await.unwrap();
         // Do NOT ensure table so INSERT fails with a DB error.
-        let store =
-            crate::OAuthStateStore::database_with_options(Arc::new(db.conn), false)
-                .await
-                .unwrap();
+        let store = crate::OAuthStateStore::database_with_options(Arc::new(db.conn), false)
+            .await
+            .unwrap();
         let res = store.try_store("st-fail", "verifier-fail", 300).await;
         assert!(
             matches!(res, Err(syathir_core::SyathirError::Database(_))),
@@ -1049,8 +1061,9 @@ mod route_lifecycle_tests {
                     FailMode::FindErr => {
                         Err(syathir_core::SyathirError::Database("db timeout".into()))
                     }
-                    FailMode::FindMissing => Ok(None),
-                    FailMode::ConsumeErr | FailMode::ConsumeMissing => Ok(None),
+                    FailMode::FindMissing | FailMode::ConsumeErr | FailMode::ConsumeMissing => {
+                        Ok(None)
+                    }
                 }
             }
             async fn update_counter(
@@ -1082,16 +1095,208 @@ mod route_lifecycle_tests {
         };
 
         let cases = [
-            (FailMode::ConsumeErr, StatusCode::SERVICE_UNAVAILABLE, "consume_challenge error -> 503"),
-            (FailMode::ConsumeMissing, StatusCode::UNAUTHORIZED, "consume_challenge None -> 401"),
-            (FailMode::FindErr, StatusCode::SERVICE_UNAVAILABLE, "find_credential error -> 503"),
-            (FailMode::FindMissing, StatusCode::UNAUTHORIZED, "find_credential None -> 401"),
+            (
+                FailMode::ConsumeErr,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "consume_challenge error -> 503",
+            ),
+            (
+                FailMode::ConsumeMissing,
+                StatusCode::UNAUTHORIZED,
+                "consume_challenge None -> 401",
+            ),
+            (
+                FailMode::FindErr,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "find_credential error -> 503",
+            ),
+            (
+                FailMode::FindMissing,
+                StatusCode::UNAUTHORIZED,
+                "find_credential None -> 401",
+            ),
         ];
 
         for (mode, expected, msg) in cases {
             let store: Arc<dyn crate::passkey::PasskeyStore> = Arc::new(MockPasskeyStore(mode));
-            let resp = passkey_login_finish(Some(Extension(store)), None, Json(make_req())).await;
+            let resp = passkey_login_finish(
+                Some(Extension(store)),
+                None,
+                None,
+                None,
+                HeaderMap::new(),
+                Json(make_req()),
+            )
+            .await;
             assert_eq!(resp.status(), expected, "{msg}");
         }
+    }
+
+    #[tokio::test]
+    async fn test_refresh_token_enforces_session_ownership_and_clears_revoked_scopes() {
+        let users = Arc::new(MemoryUserProvider::new());
+        let reg = crate::SessionRegistry::new();
+        let auth = Auth::with_all(
+            users.clone(),
+            Arc::new(crate::MemoryTokenStore::new()),
+            Arc::new(crate::LoginThrottler::default()),
+            "0123456789abcdef0123456789abcdef",
+        )
+        .with_session_registry(reg.clone());
+        let rstore = crate::token::RefreshTokenStore::default();
+
+        let _ = register(
+            Extension(auth.clone()),
+            None,
+            None,
+            HeaderMap::new(),
+            Json(RegisterRequest {
+                name: "User A".into(),
+                email: "usera@example.com".into(),
+                password: "StrongPassword123!".into(),
+            }),
+        )
+        .await;
+        let _ = register(
+            Extension(auth.clone()),
+            None,
+            None,
+            HeaderMap::new(),
+            Json(RegisterRequest {
+                name: "User B".into(),
+                email: "userb@example.com".into(),
+                password: "StrongPassword123!".into(),
+            }),
+        )
+        .await;
+
+        let login_a = login(
+            Extension(auth.clone()),
+            None,
+            Some(Extension(rstore.clone())),
+            None,
+            None,
+            HeaderMap::new(),
+            Json(LoginRequest {
+                email: "usera@example.com".into(),
+                password: "StrongPassword123!".into(),
+                remember_me: false,
+                totp_code: None,
+            }),
+        )
+        .await;
+        let body_a: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(login_a.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let access_a = body_a["token"].as_str().unwrap().to_string();
+        let refresh_a = body_a["refresh_token"].as_str().unwrap().to_string();
+
+        let login_b = login(
+            Extension(auth.clone()),
+            None,
+            Some(Extension(rstore.clone())),
+            None,
+            None,
+            HeaderMap::new(),
+            Json(LoginRequest {
+                email: "userb@example.com".into(),
+                password: "StrongPassword123!".into(),
+                remember_me: false,
+                totp_code: None,
+            }),
+        )
+        .await;
+        let body_b: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(login_b.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let access_b = body_b["token"].as_str().unwrap().to_string();
+
+        // Seed stale non-empty scopes on User A's prior session while User A has empty scopes in provider.
+        let sid_a = crate::SessionRegistry::derive_session_id(&access_a);
+        let user_a_rec = users
+            .find_by_email("usera@example.com")
+            .await
+            .unwrap()
+            .unwrap();
+        reg.register_async(
+            sid_a,
+            user_a_rec.user.id,
+            Some("10.0.0.1".into()),
+            Some("AgentA".into()),
+            vec!["tenant:stale".into()],
+            None,
+        )
+        .await
+        .unwrap();
+
+        // 1. Rotate User A's refresh token while passing User B's bearer token in Authorization:
+        //    must NOT revoke User B's token or inherit User B's session.
+        let mut cross_headers = HeaderMap::new();
+        cross_headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {access_b}").parse().unwrap(),
+        );
+        let rot1 = refresh_token(
+            Extension(auth.clone()),
+            Some(Extension(rstore.clone())),
+            None,
+            None,
+            cross_headers,
+            Json(RefreshRequest {
+                refresh_token: refresh_a,
+            }),
+        )
+        .await;
+        assert_eq!(rot1.status(), StatusCode::OK);
+        assert!(
+            auth.tokens().subject(&access_b).await.unwrap().is_some(),
+            "User B's access token must not be revoked when User A refreshes"
+        );
+        let rot1_body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(rot1.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let refresh_a2 = rot1_body["refresh_token"].as_str().unwrap().to_string();
+
+        // 2. Rotate User A's refresh token with User A's own stale-scoped bearer token:
+        //    fresh empty user.scopes must clear stale prev_session.scopes.
+        let mut own_headers = HeaderMap::new();
+        own_headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {access_a}").parse().unwrap(),
+        );
+        let rot2 = refresh_token(
+            Extension(auth.clone()),
+            Some(Extension(rstore.clone())),
+            None,
+            None,
+            own_headers,
+            Json(RefreshRequest {
+                refresh_token: refresh_a2,
+            }),
+        )
+        .await;
+        assert_eq!(rot2.status(), StatusCode::OK);
+        let rot2_body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(rot2.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let new_access_a = rot2_body["access_token"].as_str().unwrap();
+        let new_sid_a = crate::SessionRegistry::derive_session_id(new_access_a);
+        let new_sess = reg.get_async(&new_sid_a).await.unwrap().unwrap();
+        assert!(
+            new_sess.scopes.is_empty(),
+            "revoked empty user scopes must not fall back to stale prev_session.scopes"
+        );
     }
 }

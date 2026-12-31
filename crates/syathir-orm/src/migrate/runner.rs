@@ -9,12 +9,14 @@ use super::{db_err, exec};
 use crate::db::{Backend, Db};
 use crate::driver::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
 
+/// `Migrator` type for runner.
 pub struct Migrator {
     dirs: Vec<PathBuf>,
     embedded: Vec<(String, String)>,
     table_name: String,
 }
 
+/// `MigrationFile` type for runner.
 #[derive(Debug, Clone)]
 pub struct MigrationFile {
     pub name: String,
@@ -23,6 +25,7 @@ pub struct MigrationFile {
     pub down: String,
 }
 
+/// `MigrationStatus` type for runner.
 #[derive(Debug, Clone)]
 pub struct MigrationStatus {
     pub name: String,
@@ -76,8 +79,7 @@ impl Migrator {
     pub fn dir(&self) -> &Path {
         self.dirs
             .first()
-            .map(|p| p.as_path())
-            .unwrap_or_else(|| Path::new("."))
+            .map_or_else(|| Path::new("."), std::path::PathBuf::as_path)
     }
 
     pub fn dirs(&self) -> &[PathBuf] {
@@ -266,7 +268,8 @@ impl Migrator {
     }
 
     pub async fn up(&self, db: &Db) -> Result<Vec<String>> {
-        let lock_key = migrator_lock_key_async(&self.dirs).await;
+        let table = self.validated_table()?;
+        let lock_key = migrator_lock_key_async(&table).await;
         let lock = acquire_migration_lock(db, lock_key).await?;
         let res = self.up_unlocked(db).await;
         lock.release().await;
@@ -303,7 +306,8 @@ impl Migrator {
     }
 
     pub async fn down(&self, db: &Db, steps: u32) -> Result<Vec<String>> {
-        let lock_key = migrator_lock_key_async(&self.dirs).await;
+        let table = self.validated_table()?;
+        let lock_key = migrator_lock_key_async(&table).await;
         let lock = acquire_migration_lock(db, lock_key).await?;
         let res = self.down_unlocked(db, steps).await;
         lock.release().await;
@@ -320,15 +324,18 @@ impl Migrator {
         let by_name: std::collections::HashMap<_, _> =
             files.into_iter().map(|f| (f.name.clone(), f)).collect();
 
-        let max_batch = applied.iter().map(|(_, b)| *b).max().unwrap_or(0);
-        let steps_i64 = i64::from(steps);
-        let min_batch_i64 = (i64::from(max_batch) - steps_i64 + 1).max(1);
-        let min_batch = i32::try_from(min_batch_i64).unwrap_or(i32::MAX);
+        let distinct_batches: std::collections::BTreeSet<i32> =
+            applied.iter().map(|(_, b)| *b).collect();
+        let target_batches: std::collections::HashSet<i32> = distinct_batches
+            .into_iter()
+            .rev()
+            .take(steps as usize)
+            .collect();
 
         let mut to_rollback: Vec<(usize, (String, i32))> = applied
             .into_iter()
             .enumerate()
-            .filter(|(_, (_, b))| *b >= min_batch)
+            .filter(|(_, (_, b))| target_batches.contains(b))
             .collect();
 
         to_rollback.sort_by(|(idx_a, (_, batch_a)), (idx_b, (_, batch_b))| {
@@ -357,19 +364,43 @@ impl Migrator {
     }
 }
 
+fn is_up_marker(line: &str) -> bool {
+    let trimmed = line.trim().to_ascii_lowercase();
+    let Some(rest) = trimmed.strip_prefix("--") else {
+        return false;
+    };
+    let comment = rest.trim();
+    comment == "migrate:up" || comment.starts_with("migrate:up ") || comment == "+migrate up"
+}
+
+fn is_down_marker(line: &str) -> bool {
+    let trimmed = line.trim().to_ascii_lowercase();
+    let Some(rest) = trimmed.strip_prefix("--") else {
+        return false;
+    };
+    let comment = rest.trim();
+    comment == "migrate:down" || comment.starts_with("migrate:down ") || comment == "+migrate down"
+}
+
 pub(super) fn split_migration(body: &str) -> (String, String) {
     let body = body.trim_start_matches('\u{feff}');
+    let has_up_marker = body.lines().any(is_up_marker);
+
     let mut up = String::new();
     let mut down = String::new();
-    let mut section = Section::None;
+    let mut header_no_tx = false;
+    let mut section = if has_up_marker {
+        Section::None
+    } else {
+        Section::Up
+    };
 
     for line in body.lines() {
-        let trimmed = line.trim().to_ascii_lowercase();
-        if trimmed.starts_with("-- migrate:up") || trimmed == "-- +migrate up" {
+        if is_up_marker(line) {
             section = Section::Up;
             continue;
         }
-        if trimmed.starts_with("-- migrate:down") || trimmed == "-- +migrate down" {
+        if is_down_marker(line) {
             section = Section::Down;
             continue;
         }
@@ -383,41 +414,20 @@ pub(super) fn split_migration(body: &str) -> (String, String) {
                 down.push('\n');
             }
             Section::None => {
-                up.push_str(line);
-                up.push('\n');
+                if is_no_transaction_line(line) {
+                    header_no_tx = true;
+                }
             }
         }
     }
 
-    if body.to_ascii_lowercase().contains("migrate:up")
-        || body.to_ascii_lowercase().contains("+migrate up")
-    {
-        let mut up2 = String::new();
-        let mut down2 = String::new();
-        let mut section = Section::None;
-        for line in body.lines() {
-            let trimmed = line.trim().to_ascii_lowercase();
-            if trimmed.starts_with("-- migrate:up") || trimmed == "-- +migrate up" {
-                section = Section::Up;
-                continue;
-            }
-            if trimmed.starts_with("-- migrate:down") || trimmed == "-- +migrate down" {
-                section = Section::Down;
-                continue;
-            }
-            match section {
-                Section::Up => {
-                    up2.push_str(line);
-                    up2.push('\n');
-                }
-                Section::Down => {
-                    down2.push_str(line);
-                    down2.push('\n');
-                }
-                Section::None => {}
-            }
+    if header_no_tx {
+        if !up.trim().is_empty() && !has_no_transaction_directive(&up) {
+            up = format!("-- migrate:no-transaction\n{up}");
         }
-        return (up2, down2);
+        if !down.trim().is_empty() && !has_no_transaction_directive(&down) {
+            down = format!("-- migrate:no-transaction\n{down}");
+        }
     }
 
     (up, down)
@@ -430,11 +440,159 @@ enum Section {
     Down,
 }
 
+fn is_no_transaction_line(line: &str) -> bool {
+    let lower = line.trim().to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("--") else {
+        return false;
+    };
+    let comment = rest.trim();
+    comment == "migrate:no-transaction" || comment == "+migrate no-transaction"
+}
+
 fn has_no_transaction_directive(sql: &str) -> bool {
-    sql.lines().any(|line| {
-        let lower = line.trim().to_ascii_lowercase();
-        lower == "-- migrate:no-transaction" || lower == "-- +migrate no-transaction"
-    })
+    sql.lines().any(is_no_transaction_line)
+}
+
+/// Split a SQL script into individual non-empty executable statements, respecting
+/// single/double-quoted literals, `--` line comments, nested `/* */` block comments,
+/// and PostgreSQL `$tag$...$tag$` dollar-quoted blocks.
+pub(super) fn split_sql_statements(sql: &str) -> Vec<String> {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let mut has_code = false;
+
+    while i < len {
+        let b = bytes[i];
+        // Line comment: -- ... \n
+        if b == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Block comment: /* ... */ (supports nesting)
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            let mut depth = 1usize;
+            while i < len && depth > 0 {
+                if bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && i + 1 < len && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Single-quoted string literal ('...')
+        if b == b'\'' {
+            has_code = true;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\'' {
+                    if i + 1 < len && bytes[i + 1] == b'\'' {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Double-quoted identifier ("...")
+        if b == b'"' {
+            has_code = true;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'"' {
+                    if i + 1 < len && bytes[i + 1] == b'"' {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Dollar-quoted string ($tag$...$tag$ or $$...$$)
+        if b == b'$' {
+            if let Some(tag_end) = find_dollar_quote_tag_end(bytes, i) {
+                has_code = true;
+                let tag = &bytes[i..=tag_end];
+                i = tag_end + 1;
+                while i + tag.len() <= len {
+                    if &bytes[i..i + tag.len()] == tag {
+                        i += tag.len();
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        if b == b';' {
+            if has_code {
+                let stmt = sql[start..i].trim();
+                if !stmt.is_empty() {
+                    out.push(stmt.to_string());
+                }
+            }
+            i += 1;
+            start = i;
+            has_code = false;
+            continue;
+        }
+        if !b.is_ascii_whitespace() {
+            has_code = true;
+        }
+        i += 1;
+    }
+
+    if has_code {
+        let tail = sql[start..].trim();
+        if !tail.is_empty() {
+            out.push(tail.to_string());
+        }
+    }
+    out
+}
+
+fn find_dollar_quote_tag_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut j = start + 1;
+    if j >= bytes.len() {
+        return None;
+    }
+    if bytes[j] == b'$' {
+        return Some(j);
+    }
+    if !(bytes[j].is_ascii_alphabetic() || bytes[j] == b'_') {
+        return None;
+    }
+    j += 1;
+    while j < bytes.len() {
+        let c = bytes[j];
+        if c == b'$' {
+            return Some(j);
+        }
+        if !(c.is_ascii_alphanumeric() || c == b'_') {
+            return None;
+        }
+        j += 1;
+    }
+    None
 }
 
 async fn exec_migration_up(
@@ -446,8 +604,11 @@ async fn exec_migration_up(
 ) -> Result<()> {
     let script = up_sql.trim();
     if has_no_transaction_directive(script) {
-        if !script.is_empty() {
-            db.conn.execute_unprepared(script).await.map_err(db_err)?;
+        for stmt_sql in split_sql_statements(script) {
+            db.conn
+                .execute_unprepared(&stmt_sql)
+                .await
+                .map_err(db_err)?;
         }
         let backend = db.conn.get_database_backend();
         let now = match backend {
@@ -513,8 +674,11 @@ async fn exec_migration_down(db: &Db, table: &str, name: &str, down_sql: &str) -
     };
 
     if has_no_transaction_directive(script) {
-        if !script.is_empty() {
-            db.conn.execute_unprepared(script).await.map_err(db_err)?;
+        for stmt_sql in split_sql_statements(script) {
+            db.conn
+                .execute_unprepared(&stmt_sql)
+                .await
+                .map_err(db_err)?;
         }
         db.conn.execute(delete_stmt).await.map_err(db_err)?;
         return Ok(());
@@ -527,4 +691,48 @@ async fn exec_migration_down(db: &Db, table: &str, name: &str, down_sql: &str) -
     txn.execute(delete_stmt).await.map_err(db_err)?;
     txn.commit().await.map_err(db_err)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn embedded_migrator_runs_tracks_status_and_rolls_back() {
+        let db = Db::memory().await.unwrap();
+        let migrator = Migrator::from_embedded(&[
+            (
+                "0001_create_items.sql",
+                "-- migrate:up\nCREATE TABLE mig_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n-- migrate:down\nDROP TABLE mig_items;",
+            ),
+            (
+                "0002_no_tx_index.sql",
+                "-- migrate:up\n-- migrate:no-transaction\nCREATE INDEX idx_mig_items_name ON mig_items(name);\n-- migrate:down\n-- migrate:no-transaction\nDROP INDEX idx_mig_items_name;",
+            ),
+        ]);
+
+        let applied = migrator.up(&db).await.unwrap();
+        assert_eq!(applied, vec!["0001_create_items", "0002_no_tx_index"]);
+
+        // Second run must be idempotent.
+        let again = migrator.up(&db).await.unwrap();
+        assert!(again.is_empty());
+
+        let statuses = migrator.status(&db).await.unwrap();
+        assert_eq!(statuses.len(), 2);
+        assert!(statuses.iter().all(|s| s.applied && s.batch == Some(1)));
+
+        let rolled = migrator.down(&db, 1).await.unwrap();
+        assert_eq!(rolled, vec!["0002_no_tx_index", "0001_create_items"]);
+
+        let statuses_after = migrator.status(&db).await.unwrap();
+        assert!(statuses_after.iter().all(|s| !s.applied));
+    }
+
+    #[tokio::test]
+    async fn migrator_rejects_invalid_table_identifier() {
+        let db = Db::memory().await.unwrap();
+        let migrator = Migrator::from_embedded(&[]).with_table("bad; DROP TABLE users");
+        assert!(migrator.up(&db).await.is_err());
+    }
 }

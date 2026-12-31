@@ -3,6 +3,7 @@ use crate::notify::notification::DatabaseNotification;
 use crate::notify::notifier::Notifier;
 use std::sync::Arc;
 
+/// `NotifierFake` type for fake.
 #[derive(Clone, Default)]
 pub struct NotifierFake {
     db: Arc<MemoryDatabase>,
@@ -31,8 +32,7 @@ impl NotifierFake {
         let items = self.db.for_user(notifiable_key).await;
         assert!(
             !items.is_empty(),
-            "Expected at least one notification sent to `{}`, but found none.",
-            notifiable_key
+            "Expected at least one notification sent to `{notifiable_key}`, but found none."
         );
     }
 
@@ -52,8 +52,7 @@ impl NotifierFake {
         let count = self.count(notifiable_key).await;
         assert_eq!(
             count, 0,
-            "Expected no notifications sent to `{}`, but found {}.",
-            notifiable_key, count
+            "Expected no notifications sent to `{notifiable_key}`, but found {count}."
         );
     }
 }

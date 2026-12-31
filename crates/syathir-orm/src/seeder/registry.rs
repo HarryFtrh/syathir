@@ -3,6 +3,7 @@ use crate::seeder::Seeder;
 use async_trait::async_trait;
 use syathir_core::Result;
 
+/// `DatabaseSeeder` type for registry.
 #[derive(Default)]
 pub struct DatabaseSeeder {
     seeders: Vec<Box<dyn Seeder>>,
@@ -50,7 +51,7 @@ impl DatabaseSeeder {
 #[async_trait]
 impl Seeder for DatabaseSeeder {
     async fn run(&self, db: &DatabaseConnection) -> Result<()> {
-        DatabaseSeeder::run(self, db).await
+        Self::run(self, db).await
     }
 
     fn seeder_name(&self) -> &'static str {

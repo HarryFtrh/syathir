@@ -2,7 +2,7 @@ mod lock;
 mod runner;
 mod seeder;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests;
 
 pub(crate) use lock::acquire_migration_lock;
@@ -126,20 +126,32 @@ pub async fn boot_database(app_root: impl AsRef<Path>) -> Result<crate::Db> {
 }
 
 pub fn resolve_database_url(app_root: &Path) -> Result<String> {
-    let _ = dotenvy::from_path(app_root.join(".env"));
-    if let Ok(url) = std::env::var("DATABASE_URL") {
-        if !url.is_empty() {
-            return Ok(url);
+    // Parse `.env` into a local map without mutating process-wide environment variables
+    // (this function may be called from `spawn_blocking` concurrently with other threads).
+    let mut dotenv_vars = std::collections::HashMap::new();
+    if let Ok(iter) = dotenvy::from_path_iter(app_root.join(".env")) {
+        for item in iter.flatten() {
+            dotenv_vars.entry(item.0).or_insert(item.1);
         }
     }
-    let filename = syathir_core::env_or("SQLITE_FILENAME", syathir_core::DEFAULT_SQLITE_FILENAME);
+    let get_var = |key: &str| -> Option<String> {
+        std::env::var(key)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .or_else(|| dotenv_vars.get(key).filter(|v| !v.is_empty()).cloned())
+    };
+    if let Some(url) = get_var("DATABASE_URL") {
+        return Ok(url);
+    }
+    let filename = get_var("SQLITE_FILENAME")
+        .unwrap_or_else(|| syathir_core::DEFAULT_SQLITE_FILENAME.to_string());
     let db_path = app_root
         .join(syathir_core::DEFAULT_DATABASE_DIR)
         .join(filename);
     if let Some(parent) = db_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let flags = syathir_core::env_or("SQLITE_FLAGS", DEFAULT_SQLITE_MODE);
+    let flags = get_var("SQLITE_FLAGS").unwrap_or_else(|| DEFAULT_SQLITE_MODE.to_string());
     Ok(build_sqlite_url_with_flags(&db_path, &flags))
 }
 

@@ -10,9 +10,8 @@
 
 | Feature | Cargo Flag | Default? | Description |
 |---|---|---|---|
-| Core Auth & RBAC | `auth` | **Yes** | Argon2id password hashing, bearer/cookie tokens, TOTP, Policies, ABAC, Login Throttler, Device Sessions |
-| Database Auth & RBAC | `database-auth` | **Yes** | `DatabaseUserProvider`, `DatabaseTokenStore`, `DatabaseRbacStore`, typed `RbacSeeder` |
-| Redis Token Store | `redis-auth` | Opt-in | `RedisTokenStore` for distributed session/token revocation |
+| Core & Database Auth/RBAC | `auth` | **Yes** | Argon2id password hashing, bearer/cookie tokens, TOTP, Policies, ABAC, Login Throttler, Device Sessions, `DatabaseUserProvider`, `DatabaseTokenStore`, `DatabaseRbacStore`, typed `RbacSeeder` |
+| Redis Auth & Token Store | `redis` | Opt-in | `RedisTokenStore`, Redis-backed login throttler, session registry, and distributed token revocation |
 | Social OAuth2 | `oauth` | Opt-in | `OAuth`, `SocialProvider`, `SocialUser`, `OAuthStateStore` |
 | Passkeys / WebAuthn | `passkey` | Opt-in | WebAuthn passkey registration & assertion verification (`verify_webauthn_assertion`, `PasskeyStore`) |
 
@@ -131,9 +130,8 @@ let social_user: SocialUser = provider.user_from_code_with_pkce(&code, &verifier
 
 | Fitur | Cargo Flag | Default? | Penjelasan |
 |---|---|---|---|
-| Core Auth & RBAC | `auth` | **Ya** | Hash password Argon2id, bearer/cookie token, TOTP, Policy, ABAC, Login Throttler, Device Sessions |
-| Database Auth & RBAC | `database-auth` | **Ya** | `DatabaseUserProvider`, `DatabaseTokenStore`, `DatabaseRbacStore`, typed `RbacSeeder` |
-| Redis Token Store | `redis-auth` | Opt-in | `RedisTokenStore` untuk pencabutan sesi/token terdistribusi |
+| Core & Database Auth/RBAC | `auth` | **Ya** | Hash password Argon2id, bearer/cookie token, TOTP, Policy, ABAC, Login Throttler, Device Sessions, `DatabaseUserProvider`, `DatabaseTokenStore`, `DatabaseRbacStore`, typed `RbacSeeder` |
+| Redis Auth & Token Store | `redis` | Opt-in | `RedisTokenStore`, login throttler & session registry berbasis Redis, serta pencabutan token terdistribusi |
 | Social OAuth2 | `oauth` | Opt-in | `OAuth`, `SocialProvider`, `SocialUser`, `OAuthStateStore` |
 | Passkeys / WebAuthn | `passkey` | Opt-in | Registrasi & verifikasi WebAuthn passkey (`verify_webauthn_assertion`, `PasskeyStore`) |
 

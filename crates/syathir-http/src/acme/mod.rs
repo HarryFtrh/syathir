@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+/// Configuration options for `AcmeConfig` in acme.
 #[derive(Debug, Clone)]
 pub struct AcmeConfig {
     pub domains: Vec<String>,
@@ -122,6 +123,7 @@ use axum::Router;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
+/// Storage or driver implementation `AcmeChallengeStore` for acme.
 #[derive(Debug, Clone, Default)]
 pub struct AcmeChallengeStore {
     tokens: Arc<RwLock<HashMap<String, String>>>,
@@ -140,7 +142,7 @@ fn is_valid_acme_token(token: &str) -> bool {
 
 fn read_challenge_file_bounded(path: &std::path::Path) -> Option<String> {
     use std::io::Read;
-    let file = std::fs::File::open(path).ok()?;
+    let file = syathir_core::open_file_nofollow(path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_ACME_CHALLENGE_BYTES as u64 {
         return None;
@@ -157,22 +159,11 @@ fn read_challenge_file_bounded(path: &std::path::Path) -> Option<String> {
 }
 
 async fn read_challenge_file_bounded_async(path: &std::path::Path) -> Option<String> {
-    use tokio::io::AsyncReadExt;
-    let file = tokio::fs::File::open(path).await.ok()?;
-    let meta = file.metadata().await.ok()?;
-    if !meta.is_file() || meta.len() > MAX_ACME_CHALLENGE_BYTES as u64 {
-        return None;
-    }
-    let mut buf = Vec::with_capacity((meta.len() as usize).min(MAX_ACME_CHALLENGE_BYTES));
-    file.take((MAX_ACME_CHALLENGE_BYTES + 1) as u64)
-        .read_to_end(&mut buf)
+    let path_owned = path.to_path_buf();
+    tokio::task::spawn_blocking(move || read_challenge_file_bounded(&path_owned))
         .await
-        .ok()?;
-    if buf.len() > MAX_ACME_CHALLENGE_BYTES {
-        return None;
-    }
-    let text = String::from_utf8(buf).ok()?;
-    Some(text.trim().to_string())
+        .ok()
+        .flatten()
 }
 
 impl AcmeChallengeStore {

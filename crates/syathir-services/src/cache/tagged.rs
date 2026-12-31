@@ -16,6 +16,7 @@ fn tag_version_ttl() -> Duration {
     )
 }
 
+/// `TaggedCache` type for tagged.
 #[derive(Clone)]
 pub struct TaggedCache {
     driver: Arc<dyn CacheDriver>,
@@ -74,9 +75,14 @@ impl TaggedCache {
     }
 
     async fn build_composite_key(&self, key: &str) -> Result<String> {
+        let v_keys: Vec<String> = self.tags.iter().map(|t| self.tag_version_key(t)).collect();
+        let fetched = self.driver.get_many(&v_keys).await?;
         let mut segments = Vec::with_capacity(self.tags.len());
-        for tag in &self.tags {
-            let ver = self.get_or_create_tag_version(tag).await?;
+        for (tag, maybe_ver) in self.tags.iter().zip(fetched) {
+            let ver = match maybe_ver {
+                Some(v) => v,
+                None => self.get_or_create_tag_version(tag).await?,
+            };
             segments.push(format!("{tag}:{ver}"));
         }
 
@@ -128,8 +134,12 @@ impl TaggedCache {
     {
         let full_key = self.build_composite_key(key).await?;
 
-        if let Some(val) = self.get::<T>(key).await? {
-            return Ok(val);
+        if let Some(json) = self.driver.get(&full_key).await? {
+            let entry: CacheEntry<T> = serde_json::from_str(&json)
+                .map_err(|e| SyathirError::Internal(format!("Cache deserialize failed: {e}")))?;
+            if entry.is_fresh() {
+                return Ok(entry.value);
+            }
         }
 
         let driver = self.driver.clone();
@@ -185,12 +195,16 @@ impl TaggedCache {
             .as_millis();
 
         let ttl = tag_version_ttl();
-        for tag in &self.tags {
-            let v_key = self.tag_version_key(tag);
-            let nonce = uuid::Uuid::new_v4().simple().to_string();
-            let new_ver = format!("{now_ms}_{}", &nonce[..12]);
-            self.driver.set(&v_key, &new_ver, ttl).await?;
-        }
-        Ok(())
+        let entries: Vec<(String, String)> = self
+            .tags
+            .iter()
+            .map(|tag| {
+                let v_key = self.tag_version_key(tag);
+                let nonce = uuid::Uuid::new_v4().simple().to_string();
+                let new_ver = format!("{now_ms}_{}", &nonce[..12]);
+                (v_key, new_ver)
+            })
+            .collect();
+        self.driver.set_many(&entries, ttl).await
     }
 }

@@ -1,6 +1,4 @@
-pub fn escape_html(s: &str) -> String {
-    crate::security::escape_html(s)
-}
+pub use syathir_core::escape_html;
 
 fn get_json_value<'a>(data: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
     if path.is_empty() {
@@ -281,19 +279,73 @@ fn is_directive_boundary(after: &str) -> bool {
     }
 }
 
-pub fn render_template(template: &str, data: &serde_json::Value) -> String {
-    render_scoped(template, data, 0)
+const MAX_RENDER_LOOP_ITERATIONS: usize = 100_000;
+const MAX_RENDER_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+
+struct RenderBudget {
+    remaining_iters: usize,
+    remaining_bytes: usize,
 }
 
-fn render_scoped(template: &str, data: &serde_json::Value, depth: usize) -> String {
-    if depth > MAX_CONTROL_FLOW_DEPTH {
-        return interpolate_variables(template, data);
+impl RenderBudget {
+    fn new() -> Self {
+        Self {
+            remaining_iters: MAX_RENDER_LOOP_ITERATIONS,
+            remaining_bytes: MAX_RENDER_OUTPUT_BYTES,
+        }
     }
 
-    let mut out = String::with_capacity(template.len());
+    fn push_bounded(&mut self, out: &mut String, chunk: &str) {
+        if self.remaining_bytes == 0 || chunk.is_empty() {
+            return;
+        }
+        if chunk.len() <= self.remaining_bytes {
+            out.push_str(chunk);
+            self.remaining_bytes -= chunk.len();
+        } else {
+            let mut end = self.remaining_bytes;
+            while end > 0 && !chunk.is_char_boundary(end) {
+                end -= 1;
+            }
+            out.push_str(&chunk[..end]);
+            self.remaining_bytes = 0;
+        }
+    }
+
+    fn take_iter(&mut self) -> bool {
+        if self.remaining_iters == 0 {
+            return false;
+        }
+        self.remaining_iters -= 1;
+        true
+    }
+}
+
+pub fn render_template(template: &str, data: &serde_json::Value) -> String {
+    let mut budget = RenderBudget::new();
+    render_scoped(template, data, 0, &mut budget)
+}
+
+fn render_scoped(
+    template: &str,
+    data: &serde_json::Value,
+    depth: usize,
+    budget: &mut RenderBudget,
+) -> String {
+    if budget.remaining_bytes == 0 {
+        return String::new();
+    }
+    if depth > MAX_CONTROL_FLOW_DEPTH {
+        let mut out = String::new();
+        let chunk = interpolate_variables(template, data);
+        budget.push_bounded(&mut out, &chunk);
+        return out;
+    }
+
+    let mut out = String::with_capacity(template.len().min(budget.remaining_bytes));
     let mut i = 0;
 
-    while i < template.len() {
+    while i < template.len() && budget.remaining_bytes > 0 {
         let remainder = &template[i..];
 
         if remainder.starts_with("@if(") {
@@ -312,7 +364,7 @@ fn render_scoped(template: &str, data: &serde_json::Value, depth: usize) -> Stri
                             None => "",
                         }
                     };
-                    out.push_str(&render_scoped(chosen_branch, data, depth + 1));
+                    out.push_str(&render_scoped(chosen_branch, data, depth + 1, budget));
                     i += (3 + close_paren + 1) + endif_idx + 6;
                     continue;
                 }
@@ -326,7 +378,7 @@ fn render_scoped(template: &str, data: &serde_json::Value, depth: usize) -> Stri
                 if let Some(end_idx) = find_balanced_unless_end(after_header) {
                     if !eval_condition(cond_expr, data) {
                         let branch = &after_header[..end_idx];
-                        out.push_str(&render_scoped(branch, data, depth + 1));
+                        out.push_str(&render_scoped(branch, data, depth + 1, budget));
                     }
                     i += (7 + close_paren + 1) + end_idx + 10;
                     continue;
@@ -362,6 +414,9 @@ fn render_scoped(template: &str, data: &serde_json::Value, depth: usize) -> Stri
                                     );
                                     let key_slot = key_name.filter(|k| !k.is_empty());
                                     for (idx, elem) in arr.iter().enumerate() {
+                                        if !budget.take_iter() || budget.remaining_bytes == 0 {
+                                            break;
+                                        }
                                         if let serde_json::Value::Object(ref mut loop_map) =
                                             loop_val
                                         {
@@ -385,6 +440,7 @@ fn render_scoped(template: &str, data: &serde_json::Value, depth: usize) -> Stri
                                             loop_body,
                                             &loop_val,
                                             depth + 1,
+                                            budget,
                                         ));
                                     }
                                 }
@@ -395,6 +451,9 @@ fn render_scoped(template: &str, data: &serde_json::Value, depth: usize) -> Stri
                                     );
                                     let key_slot = key_name.filter(|k| !k.is_empty());
                                     for (idx, (k_str, elem)) in obj.iter().enumerate() {
+                                        if !budget.take_iter() || budget.remaining_bytes == 0 {
+                                            break;
+                                        }
                                         if let serde_json::Value::Object(ref mut loop_map) =
                                             loop_val
                                         {
@@ -420,12 +479,18 @@ fn render_scoped(template: &str, data: &serde_json::Value, depth: usize) -> Stri
                                             loop_body,
                                             &loop_val,
                                             depth + 1,
+                                            budget,
                                         ));
                                     }
                                 }
                                 _ => {
                                     if let Some(fallback) = empty_body {
-                                        out.push_str(&render_scoped(fallback, data, depth + 1));
+                                        out.push_str(&render_scoped(
+                                            fallback,
+                                            data,
+                                            depth + 1,
+                                            budget,
+                                        ));
                                     }
                                 }
                             }
@@ -440,9 +505,9 @@ fn render_scoped(template: &str, data: &serde_json::Value, depth: usize) -> Stri
         let step = remainder.chars().next().map_or(1, char::len_utf8);
         let next_at = remainder[step..]
             .find('@')
-            .map(|offset| step + offset)
-            .unwrap_or(remainder.len());
-        out.push_str(&interpolate_variables(&remainder[..next_at], data));
+            .map_or(remainder.len(), |offset| step + offset);
+        let chunk = interpolate_variables(&remainder[..next_at], data);
+        budget.push_bounded(&mut out, &chunk);
         i += next_at;
     }
 

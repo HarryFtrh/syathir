@@ -8,9 +8,11 @@ use serde_json::json;
 
 use crate::{Auth, User};
 
+/// `CurrentUser` type for extract.
 #[derive(Clone, Debug, Default)]
 pub struct CurrentUser(pub Option<User>);
 
+/// `AuthUser` type for extract.
 pub struct AuthUser(pub User);
 
 impl std::ops::Deref for AuthUser {
@@ -95,10 +97,12 @@ impl AuthUser {
     }
 }
 
+/// Trait defining `RoleSpec` behavior for extract.
 pub trait RoleSpec: Send + Sync + 'static {
     const ROLE: &'static str;
 }
 
+/// `RequireRole` type for extract.
 pub struct RequireRole<R: RoleSpec>(pub User, std::marker::PhantomData<R>);
 
 impl<R: RoleSpec> std::ops::Deref for RequireRole<R> {
@@ -139,7 +143,7 @@ where
             match store.effective_for_scopes(user.id, &scopes).await {
                 Ok(eff) => {
                     if eff.roles.iter().any(|r| r.eq_ignore_ascii_case(R::ROLE)) {
-                        return Ok(RequireRole(user.clone(), std::marker::PhantomData));
+                        return Ok(Self(user.clone(), std::marker::PhantomData));
                     }
                     return Err(forbidden_response());
                 }
@@ -149,14 +153,16 @@ where
         if !crate::Authorizable::has_role(user, R::ROLE) {
             return Err(forbidden_response());
         }
-        Ok(RequireRole(user.clone(), std::marker::PhantomData))
+        Ok(Self(user.clone(), std::marker::PhantomData))
     }
 }
 
+/// Trait defining `PermissionSpec` behavior for extract.
 pub trait PermissionSpec: Send + Sync + 'static {
     const PERMISSION: &'static str;
 }
 
+/// `RequirePermission` type for extract.
 pub struct RequirePermission<P: PermissionSpec>(pub User, std::marker::PhantomData<P>);
 
 impl<P: PermissionSpec> std::ops::Deref for RequirePermission<P> {
@@ -250,10 +256,11 @@ where
         if !check_permission_with_extensions(&parts.extensions, user, P::PERMISSION).await {
             return Err(forbidden_response());
         }
-        Ok(RequirePermission(user.clone(), std::marker::PhantomData))
+        Ok(Self(user.clone(), std::marker::PhantomData))
     }
 }
 
+/// Trait defining `PolicyRule` behavior for extract.
 pub trait PolicyRule: Send + Sync + 'static {
     fn check(user: &User) -> bool;
 }
@@ -270,6 +277,7 @@ macro_rules! define_policy {
     };
 }
 
+/// `Authorized` type for extract.
 pub struct Authorized<P: PolicyRule>(pub User, std::marker::PhantomData<P>);
 
 impl<P: PolicyRule> Authorized<P> {
@@ -300,10 +308,11 @@ where
         if !effective_user.is_active || !P::check(&effective_user) {
             return Err(forbidden_response());
         }
-        Ok(Authorized(effective_user, std::marker::PhantomData))
+        Ok(Self(effective_user, std::marker::PhantomData))
     }
 }
 
+/// `MaybeUser` type for extract.
 pub struct MaybeUser(pub Option<User>);
 
 impl<S> FromRequestParts<S> for AuthUser
@@ -314,7 +323,7 @@ where
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         if let Some(CurrentUser(Some(user))) = parts.extensions.get::<CurrentUser>() {
-            return Ok(AuthUser(user.clone()));
+            return Ok(Self(user.clone()));
         }
         Err(unauthorized_response())
     }
@@ -331,7 +340,7 @@ where
             .extensions
             .get::<CurrentUser>()
             .and_then(|c| c.0.clone());
-        Ok(MaybeUser(user))
+        Ok(Self(user))
     }
 }
 
@@ -441,10 +450,10 @@ pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| {
-            let cookie_name = auth_opt
-                .as_ref()
-                .map(|a| a.cookie_name())
-                .unwrap_or(crate::session::SESSION_COOKIE_NAME);
+            let cookie_name = auth_opt.as_ref().map_or(
+                crate::session::SESSION_COOKIE_NAME,
+                super::Auth::cookie_name,
+            );
             crate::session::extract_session_token_with_name(req.headers(), cookie_name)
         });
 
@@ -497,8 +506,9 @@ pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
     if let Some(ref u) = user {
         let prefix = auth_opt
             .as_ref()
-            .map(|a| a.identity_prefix().to_string())
-            .unwrap_or_else(crate::default_identity_prefix);
+            .map_or_else(crate::default_identity_prefix, |a| {
+                a.identity_prefix().to_string()
+            });
         req.extensions_mut()
             .insert(syathir_core::VerifiedIdentity(format!("{prefix}{}", u.id)));
         syathir_core::set_correlation_user(u.id.to_string());
@@ -535,7 +545,7 @@ impl<S: Send + Sync> FromRequestParts<S> for crate::Auth {
         parts: &mut Parts,
         _state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
-        parts.extensions.get::<crate::Auth>().cloned().ok_or((
+        parts.extensions.get::<Self>().cloned().ok_or((
             StatusCode::INTERNAL_SERVER_ERROR,
             "Auth extension missing — call app.with_auth(auth)",
         ))
@@ -609,5 +619,149 @@ mod tests {
             .await
             .expect("should allow matching role");
         assert_eq!(extracted.email, "admin@b.com");
+    }
+
+    #[tokio::test]
+    async fn auth_user_returns_401_without_identity_and_200_with_identity() {
+        use axum::body::Body;
+        use axum::routing::get;
+        use axum::Router;
+        use tower::ServiceExt;
+
+        async fn protected(AuthUser(user): AuthUser) -> String {
+            user.email
+        }
+
+        let app = Router::new().route("/me", get(protected));
+
+        // Without CurrentUser extension -> 401
+        let res = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/me")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        // With CurrentUser(None) -> 401
+        let mut req_none = HttpRequest::builder()
+            .uri("/me")
+            .body(Body::empty())
+            .unwrap();
+        req_none.extensions_mut().insert(CurrentUser(None));
+        let res = app.clone().oneshot(req_none).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        // With CurrentUser(Some(user)) -> 200
+        let mut req_some = HttpRequest::builder()
+            .uri("/me")
+            .body(Body::empty())
+            .unwrap();
+        req_some
+            .extensions_mut()
+            .insert(CurrentUser(Some(User::new(10, "alice@b.com", "Alice"))));
+        let res = app.oneshot(req_some).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn maybe_user_extracts_none_and_some() {
+        let (mut parts, _) = HttpRequest::builder()
+            .uri("/")
+            .body(())
+            .unwrap()
+            .into_parts();
+
+        // Missing extension -> None
+        let MaybeUser(u) = MaybeUser::from_request_parts(&mut parts, &())
+            .await
+            .unwrap();
+        assert!(u.is_none());
+
+        // Explicit CurrentUser(None) -> None
+        parts.extensions.insert(CurrentUser(None));
+        let MaybeUser(u) = MaybeUser::from_request_parts(&mut parts, &())
+            .await
+            .unwrap();
+        assert!(u.is_none());
+
+        // CurrentUser(Some(user)) -> Some
+        parts
+            .extensions
+            .insert(CurrentUser(Some(User::new(42, "bob@b.com", "Bob"))));
+        let MaybeUser(u) = MaybeUser::from_request_parts(&mut parts, &())
+            .await
+            .unwrap();
+        let user = u.expect("expected Some(User)");
+        assert_eq!(user.id, 42);
+        assert_eq!(user.email, "bob@b.com");
+    }
+
+    #[tokio::test]
+    async fn require_role_and_permission_router_returns_403_and_200() {
+        use axum::body::Body;
+        use axum::routing::get;
+        use axum::Router;
+        use tower::ServiceExt;
+
+        async fn admin_only(RequireRole(u, _): RequireRole<AdminRole>) -> String {
+            u.email
+        }
+        async fn write_orders(
+            RequirePermission(u, _): RequirePermission<OrdersWritePerm>,
+        ) -> String {
+            u.email
+        }
+
+        let app = Router::new()
+            .route("/admin", get(admin_only))
+            .route("/orders", get(write_orders));
+
+        let basic_user = User::new(3, "basic@b.com", "Basic").with_role("user");
+
+        // Missing role -> 403
+        let mut req = HttpRequest::builder()
+            .uri("/admin")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(CurrentUser(Some(basic_user.clone())));
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        // Missing permission -> 403
+        let mut req = HttpRequest::builder()
+            .uri("/orders")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(CurrentUser(Some(basic_user)));
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        // Matching role -> 200
+        let admin = User::new(1, "admin@b.com", "Admin").with_role("admin");
+        let mut req = HttpRequest::builder()
+            .uri("/admin")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(CurrentUser(Some(admin)));
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // Matching permission -> 200
+        let writer = User::new(2, "writer@b.com", "Writer")
+            .with_role("staff")
+            .with_permission("orders:write");
+        let mut req = HttpRequest::builder()
+            .uri("/orders")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(CurrentUser(Some(writer)));
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
     }
 }

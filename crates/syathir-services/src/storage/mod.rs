@@ -27,6 +27,7 @@ pub(crate) fn max_stream_bytes() -> u64 {
         .max(1024)
 }
 
+/// Trait defining `Driver` behavior for storage.
 #[async_trait]
 pub trait Driver: Send + Sync {
     async fn put(&self, path: &str, bytes: &[u8]) -> Result<()>;
@@ -79,8 +80,7 @@ pub trait Driver: Send + Sync {
         let clean = validate_relative_path(path)?;
         let expires = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs().saturating_add(expires_in.as_secs()))
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_secs().saturating_add(expires_in.as_secs()));
         let secret = resolve_storage_secret()?;
         let signature = compute_hmac_signature(clean, expires, &secret);
         Ok(format!(
@@ -96,8 +96,7 @@ pub trait Driver: Send + Sync {
         let clean = validate_relative_path(path)?;
         let expires = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs().saturating_add(expires_in.as_secs()))
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_secs().saturating_add(expires_in.as_secs()));
         let secret = resolve_storage_secret()?;
         let signature = compute_hmac_upload_signature(clean, expires, &secret);
         Ok(format!(
@@ -113,8 +112,13 @@ pub trait Driver: Send + Sync {
 
     /// Moves/renames an object from `from` to `to`.
     async fn move_file(&self, from: &str, to: &str) -> Result<()> {
-        self.copy(from, to).await?;
-        self.delete(from).await
+        let clean_from = validate_relative_path(from)?;
+        let clean_to = validate_relative_path(to)?;
+        if clean_from == clean_to {
+            return Ok(());
+        }
+        self.copy(clean_from, clean_to).await?;
+        self.delete(clean_from).await
     }
 
     /// Lists stored object paths under `prefix` (empty string lists all).
@@ -141,9 +145,8 @@ fn compute_hmac_url_sig(purpose: &str, path: &str, expires: u64, secret: &str) -
     use sha2::Sha256;
     type HmacSha256 = Hmac<Sha256>;
 
-    let mut mac = match HmacSha256::new_from_slice(secret.as_bytes()) {
-        Ok(m) => m,
-        Err(_) => return String::new(),
+    let Ok(mut mac) = HmacSha256::new_from_slice(secret.as_bytes()) else {
+        return String::new();
     };
     mac.update(format!("{purpose}:{path}:{expires}").as_bytes());
     hex::encode(mac.finalize().into_bytes())
@@ -158,8 +161,7 @@ fn verify_hmac_url_sig(
 ) -> bool {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs());
     if now > expires {
         return false;
     }
@@ -202,7 +204,7 @@ fn validate_relative_path(path: &str) -> Result<&str> {
             "Storage path cannot be empty".to_string(),
         ));
     }
-    if path.chars().any(|c| c.is_control()) {
+    if path.chars().any(char::is_control) {
         return Err(SyathirError::Validation(format!(
             "Control character detected in storage path '{path}'"
         )));
@@ -278,6 +280,7 @@ fn map_open_error(e: std::io::Error, path: &str) -> SyathirError {
     SyathirError::Io(e)
 }
 
+/// `LocalDisk` type for storage.
 pub struct LocalDisk {
     root: PathBuf,
     base_url: String,
@@ -464,9 +467,29 @@ impl Driver for LocalDisk {
             fs::create_dir_all(parent).await?;
         }
         self.ensure_within_root(&full).await?;
-        let mut file = self.open_for_write(&full).await?;
+        let parent = full
+            .parent()
+            .ok_or_else(|| SyathirError::Validation("Invalid storage file path".into()))?;
+        let mut rand_id = [0u8; 8];
+        getrandom::fill(&mut rand_id)
+            .map_err(|e| SyathirError::Internal(format!("CSPRNG failure: {e}")))?;
+        let hex_id: String = rand_id.iter().map(|b| format!("{b:02x}")).collect();
+        let tmp_path = parent.join(format!(".syathir_put_{hex_id}.tmp"));
+        struct RemovePutTmp(Option<PathBuf>);
+        impl Drop for RemovePutTmp {
+            fn drop(&mut self) {
+                if let Some(p) = self.0.take() {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+        let mut tmp_guard = RemovePutTmp(Some(tmp_path.clone()));
+        let mut file = self.open_for_write(&tmp_path).await?;
         tokio::io::AsyncWriteExt::write_all(&mut file, bytes).await?;
         tokio::io::AsyncWriteExt::flush(&mut file).await?;
+        drop(file);
+        fs::rename(&tmp_path, &full).await?;
+        tmp_guard.0 = None;
         Ok(())
     }
 
@@ -515,7 +538,7 @@ impl Driver for LocalDisk {
         path: &str,
         reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
     ) -> Result<()> {
-        LocalDisk::put_stream_with_limit(self, path, reader, max_stream_bytes()).await
+        Self::put_stream_with_limit(self, path, reader, max_stream_bytes()).await
     }
 
     async fn put_stream_with_limit(
@@ -524,7 +547,7 @@ impl Driver for LocalDisk {
         reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
         max_bytes: u64,
     ) -> Result<()> {
-        LocalDisk::put_stream_with_limit(self, path, reader, max_bytes).await
+        Self::put_stream_with_limit(self, path, reader, max_bytes).await
     }
 
     async fn get_stream(&self, path: &str) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {
@@ -551,8 +574,7 @@ impl Driver for LocalDisk {
         let clean = Self::validate_relative_path(path)?;
         let expires = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs().saturating_add(expires_in.as_secs()))
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_secs().saturating_add(expires_in.as_secs()));
         let secret = self.resolve_secret().await?;
         let signature = compute_hmac_signature(clean, expires, &secret);
         Ok(format!(
@@ -569,8 +591,7 @@ impl Driver for LocalDisk {
         let clean = Self::validate_relative_path(path)?;
         let expires = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs().saturating_add(expires_in.as_secs()))
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_secs().saturating_add(expires_in.as_secs()));
         let secret = self.resolve_secret().await?;
         let signature = compute_hmac_upload_signature(clean, expires, &secret);
         Ok(format!(
@@ -594,16 +615,29 @@ impl Driver for LocalDisk {
         if !fs::try_exists(&start_dir).await.unwrap_or(false) {
             return Ok(Vec::new());
         }
+        const MAX_LIST_ENTRIES: usize = 50_000;
         let canon_root = fs::canonicalize(&self.root).await?;
         let mut results = Vec::new();
         let mut stack = vec![start_dir];
         while let Some(dir) = stack.pop() {
-            let mut entries = match fs::read_dir(&dir).await {
-                Ok(e) => e,
-                Err(_) => continue,
+            if results.len() >= MAX_LIST_ENTRIES {
+                break;
+            }
+            let Ok(mut entries) = fs::read_dir(&dir).await else {
+                continue;
             };
             while let Ok(Some(entry)) = entries.next_entry().await {
+                if results.len() >= MAX_LIST_ENTRIES {
+                    break;
+                }
                 let path = entry.path();
+                if let Some(fname) = path.file_name().and_then(|n| n.to_str()) {
+                    if (fname.starts_with(".syathir_put_") || fname.starts_with(".syathir_stream_"))
+                        && fname.ends_with(".tmp")
+                    {
+                        continue;
+                    }
+                }
                 let Ok(meta) = fs::symlink_metadata(&path).await else {
                     continue;
                 };
@@ -626,6 +660,7 @@ impl Driver for LocalDisk {
     }
 }
 
+/// `MemoryDisk` type for storage.
 #[derive(Default)]
 pub struct MemoryDisk {
     files: tokio::sync::RwLock<std::collections::HashMap<String, Vec<u8>>>,
@@ -704,6 +739,7 @@ impl MemoryDisk {
     }
 }
 
+/// `Disk` type for storage.
 #[derive(Clone)]
 pub struct Disk {
     driver: Arc<dyn Driver>,
@@ -725,11 +761,13 @@ impl Disk {
 
     pub fn url(&self, path: &str) -> Result<String> {
         let clean = validate_relative_path(path)?;
+        // Always delegate to driver first so security-restricted drivers (e.g. EncryptedDisk) cannot be bypassed.
+        let driver_url = self.driver.url(clean)?;
         if let Some(ref base) = self.base_url {
             let trimmed = base.trim_end_matches('/');
             Ok(format!("{trimmed}/{clean}"))
         } else {
-            self.driver.url(clean)
+            Ok(driver_url)
         }
     }
 
@@ -832,6 +870,7 @@ impl Disk {
 
 pub const DEFAULT_STORAGE_DISK: &str = syathir_core::config::DEFAULT_STORAGE_DISK;
 
+/// `Storage` type for storage.
 #[derive(Clone, Default)]
 pub struct Storage {
     default: String,
@@ -976,7 +1015,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Storage {
         parts: &mut axum::http::request::Parts,
         _state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
-        parts.extensions.get::<Storage>().cloned().ok_or((
+        parts.extensions.get::<Self>().cloned().ok_or((
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             "Storage extension missing — call app.with_storage(storage)",
         ))

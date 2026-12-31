@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+/// `PaginationMeta` type for response.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PaginationMeta {
     pub current_page: u64,
@@ -37,7 +38,7 @@ impl PaginationMeta {
         let sep = if base_uri.contains('?') { '&' } else { '?' };
         let mut links = Vec::new();
 
-        links.push(format!("<{}{sep}page=1>; rel=\"first\"", base_uri));
+        links.push(format!("<{base_uri}{sep}page=1>; rel=\"first\""));
 
         if self.current_page > 1 {
             links.push(format!(
@@ -64,6 +65,7 @@ impl PaginationMeta {
     }
 }
 
+/// Response or result type `PaginatedResponse` for response.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PaginatedResponse<T> {
     pub success: bool,
@@ -73,12 +75,14 @@ pub struct PaginatedResponse<T> {
 
 impl<T> PaginatedResponse<T> {
     pub fn new(items: Vec<T>, page: u64, per_page: u64, total: u64) -> Self {
+        let current_page = page.max(1);
         let safe_per_page = per_page.max(1);
         let last_page = total.div_ceil(safe_per_page).max(1);
         let count = items.len() as u64;
         let from = if count > 0 {
             Some(
-                page.saturating_sub(1)
+                current_page
+                    .saturating_sub(1)
                     .saturating_mul(safe_per_page)
                     .saturating_add(1),
             )
@@ -91,7 +95,7 @@ impl<T> PaginatedResponse<T> {
             success: true,
             data: items,
             meta: PaginationMeta {
-                current_page: page,
+                current_page,
                 per_page: safe_per_page,
                 total,
                 last_page,
@@ -120,5 +124,19 @@ impl<T> PaginatedResponse<T> {
 impl<T: Serialize> axum::response::IntoResponse for PaginatedResponse<T> {
     fn into_response(self) -> axum::response::Response {
         (axum::http::StatusCode::OK, axum::Json(self)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paginated_response_clamps_page_zero_to_one() {
+        let resp = PaginatedResponse::new(vec!["a", "b"], 0, 10, 2);
+        assert_eq!(resp.meta.current_page, 1);
+        assert_eq!(resp.meta.from, Some(1));
+        assert_eq!(resp.meta.to, Some(2));
+        assert_eq!(resp.meta.last_page, 1);
     }
 }

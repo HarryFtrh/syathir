@@ -6,6 +6,7 @@ use crate::driver::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statem
 use serde_json::Value as JsonValue;
 use syathir_core::{Result, SyathirError};
 
+/// Response or result type `FixtureReport` for fixtures.
 #[derive(Clone, Debug, Default)]
 pub struct FixtureReport {
     pub tables_count: usize,
@@ -15,6 +16,7 @@ pub struct FixtureReport {
     pub details: HashMap<String, usize>,
 }
 
+/// `FixtureTable` type for fixtures.
 #[derive(Clone, Debug)]
 pub struct FixtureTable {
     pub table_name: String,
@@ -39,20 +41,19 @@ impl FixtureTable {
 
     pub fn from_json_file(path: &Path) -> Result<Self> {
         let content = fs::read_to_string(path).map_err(|e| {
-            SyathirError::Config(format!("Failed to read fixture file {:?}: {e}", path))
+            SyathirError::Config(format!("Failed to read fixture file {path:?}: {e}"))
         })?;
         let table_name = Self::extract_table_name(path);
 
         let val: JsonValue = serde_json::from_str(&content)
-            .map_err(|e| SyathirError::Config(format!("Invalid JSON in {:?}: {e}", path)))?;
+            .map_err(|e| SyathirError::Config(format!("Invalid JSON in {path:?}: {e}")))?;
 
         let array = match val {
             JsonValue::Array(arr) => arr,
             JsonValue::Object(obj) => vec![JsonValue::Object(obj)],
             _ => {
                 return Err(SyathirError::Config(format!(
-                    "Fixture JSON in {:?} must be an array of objects",
-                    path
+                    "Fixture JSON in {path:?} must be an array of objects"
                 )))
             }
         };
@@ -69,18 +70,15 @@ impl FixtureTable {
 
     pub fn from_csv_file(path: &Path) -> Result<Self> {
         let content = fs::read_to_string(path)
-            .map_err(|e| SyathirError::Config(format!("Failed to read CSV {:?}: {e}", path)))?;
+            .map_err(|e| SyathirError::Config(format!("Failed to read CSV {path:?}: {e}")))?;
         let table_name = Self::extract_table_name(path);
 
         let mut lines = content.lines().filter(|l| !l.trim().is_empty());
-        let header_line = match lines.next() {
-            Some(h) => h,
-            None => {
-                return Ok(Self {
-                    table_name,
-                    rows: Vec::new(),
-                })
-            }
+        let Some(header_line) = lines.next() else {
+            return Ok(Self {
+                table_name,
+                rows: Vec::new(),
+            });
         };
 
         let headers: Vec<String> = parse_csv_line(header_line);
@@ -157,6 +155,7 @@ fn parse_inferred_value(s: &str) -> JsonValue {
     JsonValue::String(trimmed.to_string())
 }
 
+/// `FixtureLoader` type for fixtures.
 pub struct FixtureLoader;
 
 impl FixtureLoader {
@@ -170,8 +169,7 @@ impl FixtureLoader {
             let mut entries: Vec<PathBuf> = fs::read_dir(&dir_owned)
                 .map_err(|e| {
                     SyathirError::Config(format!(
-                        "Failed to read fixture directory {:?}: {e}",
-                        dir_owned
+                        "Failed to read fixture directory {dir_owned:?}: {e}"
                     ))
                 })?
                 .filter_map(|e| e.ok().map(|ent| ent.path()))
@@ -225,52 +223,27 @@ impl FixtureLoader {
         }
 
         let backend = db.get_database_backend();
-        let mut count = 0;
+        let table_ident = crate::validate_sql_ident(&table.table_name)?;
+        let table_quoted = match backend {
+            DatabaseBackend::MySql => format!("`{table_ident}`"),
+            _ => format!("\"{table_ident}\""),
+        };
 
+        // Group rows by identical sorted column set so homogeneous fixtures (CSV & standard JSON)
+        // execute in chunked multi-row INSERT statements instead of O(N) per-row round-trips.
+        let mut groups: std::collections::BTreeMap<Vec<String>, Vec<&_>> =
+            std::collections::BTreeMap::new();
         for row in &table.rows {
             if row.is_empty() {
                 continue;
             }
+            let mut cols: Vec<String> = row.keys().cloned().collect();
+            cols.sort();
+            groups.entry(cols).or_default().push(row);
+        }
 
-            let mut cols = Vec::new();
-            let mut placeholders = Vec::new();
-            let mut values = Vec::new();
-
-            let mut param_idx = 0usize;
-            for (col_name, json_val) in row.iter() {
-                cols.push(col_name.clone());
-
-                if matches!(json_val, JsonValue::Null) {
-                    placeholders.push("NULL".to_string());
-                    continue;
-                }
-
-                param_idx += 1;
-                let param_placeholder = match backend {
-                    DatabaseBackend::Postgres => format!("${param_idx}"),
-                    DatabaseBackend::Sqlite | DatabaseBackend::MySql => "?".to_string(),
-                };
-                placeholders.push(param_placeholder);
-
-                let sea_val = match json_val {
-                    JsonValue::Null => unreachable!(),
-                    JsonValue::Bool(b) => Value::Bool(Some(*b)),
-                    JsonValue::Number(n) => {
-                        if let Some(i) = n.as_i64() {
-                            Value::BigInt(Some(i))
-                        } else if let Some(f) = n.as_f64() {
-                            Value::Double(Some(f))
-                        } else {
-                            Value::String(Some(Box::new(n.to_string())))
-                        }
-                    }
-                    JsonValue::String(s) => Value::String(Some(Box::new(s.clone()))),
-                    other => Value::String(Some(Box::new(other.to_string()))),
-                };
-                values.push(sea_val);
-            }
-
-            let table_ident = crate::validate_sql_ident(&table.table_name)?;
+        let mut count = 0usize;
+        for (cols, rows) in groups {
             let mut validated_cols = Vec::with_capacity(cols.len());
             for c in &cols {
                 let id = crate::validate_sql_ident(c)?;
@@ -279,34 +252,67 @@ impl FixtureLoader {
                     _ => format!("\"{id}\""),
                 });
             }
-            let table_quoted = match backend {
-                DatabaseBackend::MySql => format!("`{table_ident}`"),
-                _ => format!("\"{table_ident}\""),
-            };
-            let sql = match backend {
-                DatabaseBackend::MySql => format!(
-                    "INSERT IGNORE INTO {} ({}) VALUES ({})",
-                    table_quoted,
-                    validated_cols.join(", "),
-                    placeholders.join(", ")
-                ),
-                _ => format!(
-                    "INSERT INTO {} ({}) VALUES ({}) ON CONFLICT DO NOTHING",
-                    table_quoted,
-                    validated_cols.join(", "),
-                    placeholders.join(", ")
-                ),
-            };
+            let col_list = validated_cols.join(", ");
+            let chunk_size = (900 / cols.len().max(1)).clamp(1, 500);
 
-            let stmt = Statement::from_sql_and_values(backend, sql, values);
-            let exec_res = db.execute(stmt).await.map_err(|e| {
-                SyathirError::Database(format!(
-                    "Failed to insert fixture into '{}': {e}",
-                    table.table_name
-                ))
-            })?;
+            for chunk in rows.chunks(chunk_size) {
+                let mut tuple_strs = Vec::with_capacity(chunk.len());
+                let mut values = Vec::with_capacity(chunk.len() * cols.len());
+                let mut param_idx = 0usize;
 
-            count += exec_res.rows_affected() as usize;
+                for row in chunk {
+                    let mut phs = Vec::with_capacity(cols.len());
+                    for col_name in &cols {
+                        let json_val = row.get(col_name).unwrap_or(&JsonValue::Null);
+                        if matches!(json_val, JsonValue::Null) {
+                            phs.push("NULL".to_string());
+                            continue;
+                        }
+                        param_idx += 1;
+                        phs.push(match backend {
+                            DatabaseBackend::Postgres => format!("${param_idx}"),
+                            DatabaseBackend::Sqlite | DatabaseBackend::MySql => "?".to_string(),
+                        });
+                        let sea_val = match json_val {
+                            JsonValue::Null => unreachable!(),
+                            JsonValue::Bool(b) => Value::Bool(Some(*b)),
+                            JsonValue::Number(n) => {
+                                if let Some(i) = n.as_i64() {
+                                    Value::BigInt(Some(i))
+                                } else if let Some(f) = n.as_f64() {
+                                    Value::Double(Some(f))
+                                } else {
+                                    Value::String(Some(Box::new(n.to_string())))
+                                }
+                            }
+                            JsonValue::String(s) => Value::String(Some(Box::new(s.clone()))),
+                            other => Value::String(Some(Box::new(other.to_string()))),
+                        };
+                        values.push(sea_val);
+                    }
+                    tuple_strs.push(format!("({})", phs.join(", ")));
+                }
+
+                let values_sql = tuple_strs.join(", ");
+                let sql = match backend {
+                    DatabaseBackend::MySql => format!(
+                        "INSERT IGNORE INTO {table_quoted} ({col_list}) VALUES {values_sql}"
+                    ),
+                    _ => format!(
+                        "INSERT INTO {table_quoted} ({col_list}) VALUES {values_sql} ON CONFLICT DO NOTHING"
+                    ),
+                };
+
+                let stmt = Statement::from_sql_and_values(backend, sql, values);
+                let exec_res = db.execute(stmt).await.map_err(|e| {
+                    SyathirError::Database(format!(
+                        "Failed to insert fixture into '{}': {e}",
+                        table.table_name
+                    ))
+                })?;
+
+                count += exec_res.rows_affected() as usize;
+            }
         }
 
         Ok(count)

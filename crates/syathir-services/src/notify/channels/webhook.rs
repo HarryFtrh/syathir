@@ -1,15 +1,18 @@
 use super::*;
 
+/// Trait defining `WebhookChannel` behavior for webhook.
 #[async_trait]
 pub trait WebhookChannel: Send + Sync {
     async fn send(&self, webhook_url: &str, payload: Value) -> Result<()>;
 }
 
+/// Trait defining `CustomChannel` behavior for webhook.
 #[async_trait]
 pub trait CustomChannel: Send + Sync {
     async fn send(&self, notifiable: &dyn Notifiable, payload: Value) -> Result<()>;
 }
 
+/// `MemoryWebhookChannel` type for webhook.
 #[derive(Default)]
 pub struct MemoryWebhookChannel {
     pub sent: RwLock<Vec<(String, Value)>>,
@@ -28,14 +31,18 @@ impl MemoryWebhookChannel {
 #[async_trait]
 impl WebhookChannel for MemoryWebhookChannel {
     async fn send(&self, webhook_url: &str, payload: Value) -> Result<()> {
-        self.sent
-            .write()
-            .await
-            .push((webhook_url.to_string(), payload));
+        const MAX_MEMORY_WEBHOOKS: usize = 10_000;
+        let mut sent = self.sent.write().await;
+        if sent.len() >= MAX_MEMORY_WEBHOOKS {
+            let overflow = sent.len() + 1 - MAX_MEMORY_WEBHOOKS;
+            sent.drain(0..overflow);
+        }
+        sent.push((webhook_url.to_string(), payload));
         Ok(())
     }
 }
 
+/// `LogWebhookChannel` type for webhook.
 pub struct LogWebhookChannel;
 
 #[async_trait]
@@ -50,6 +57,7 @@ impl WebhookChannel for LogWebhookChannel {
     }
 }
 
+/// Response or result type `WebhookDeliveryResult` for webhook.
 #[cfg(feature = "http-client")]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WebhookDeliveryResult {
@@ -104,6 +112,7 @@ pub(super) fn sign_outgoing_standard_webhook(
     Ok(parts.join(" "))
 }
 
+/// `HttpWebhookChannel` type for webhook.
 #[cfg(feature = "http-client")]
 #[derive(Clone)]
 pub struct HttpWebhookChannel {
@@ -144,7 +153,16 @@ impl HttpWebhookChannel {
         }
     }
 
+    /// Creates a channel using a caller-supplied `reqwest::Client`.
+    ///
+    /// # Security
+    /// Supplying a custom client bypasses the default SSRF-hardened DNS resolver and
+    /// `redirect::Policy::none()`. Ensure the custom client enforces equivalent protections
+    /// unless private IPs are intentionally allowed.
     pub fn with_client(client: reqwest::Client) -> Self {
+        tracing::warn!(
+            "HttpWebhookChannel::with_client bypasses the default SSRF-hardened HTTP client while allow_private_ips is false; ensure your custom client disables redirects and blocks private/metadata IPs"
+        );
         Self {
             client: Ok(client),
             timeout: std::time::Duration::from_secs(10),

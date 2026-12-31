@@ -4,6 +4,7 @@ use std::sync::Arc;
 use syathir_core::{Result, SyathirError};
 use tokio::sync::RwLock;
 
+/// `Translator` type for translator.
 #[derive(Clone)]
 pub struct Translator {
     translations: Arc<RwLock<HashMap<String, HashMap<String, String>>>>,

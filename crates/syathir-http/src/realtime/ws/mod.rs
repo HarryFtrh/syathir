@@ -7,7 +7,7 @@ pub use codec::{
 };
 pub use handshake::{
     compute_accept_key, validate_handshake, validate_handshake_with_origins,
-    validate_origin_with_allowlist,
+    validate_origin_with_allowlist, validate_origin_with_allowlist_and_trust,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -26,6 +26,7 @@ pub fn max_ws_frame_bytes() -> usize {
         .max(1024)
 }
 
+/// Enumeration of `Message` variants for ws.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Message {
     Text(String),
@@ -63,6 +64,7 @@ impl From<Message> for axum::extract::ws::Message {
     }
 }
 
+/// Error variants for ws error.
 #[derive(Debug, thiserror::Error)]
 pub enum WsError {
     #[error("I/O error: {0}")]
@@ -91,59 +93,94 @@ impl Drop for DisconnectGuard {
         if !self.active {
             return;
         }
-        let removed = match self.hub.clients.try_write() {
-            Ok(mut clients) => {
-                let matches_sender = clients
-                    .get(&self.client_id)
-                    .is_some_and(|existing| existing.same_channel(&self.tx));
-                if matches_sender {
-                    clients.remove(&self.client_id);
-                }
-                matches_sender
-            }
-            Err(_) => {
-                if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                    let hub = self.hub.clone();
-                    let client_id = self.client_id.clone();
-                    let tx = self.tx.clone();
-                    handle.spawn(async move {
-                        let _ = hub.disconnect_if_same(&client_id, &tx).await;
-                    });
-                }
+        // Acquire `clients -> rooms` together before mutating either map so a stale
+        // disconnecting socket can never evict rooms joined by a newer reconnection.
+        if let Ok(mut clients) = self.hub.clients.try_write() {
+            let matches_sender = clients
+                .get(&self.client_id)
+                .is_some_and(|existing| existing.same_channel(&self.tx));
+            if !matches_sender {
                 return;
             }
+            if let Ok(mut rooms) = self.hub.rooms.try_write() {
+                clients.remove(&self.client_id);
+                rooms.remove_client(&self.client_id);
+                return;
+            }
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let hub = self.hub.clone();
+            let client_id = self.client_id.clone();
+            let tx = self.tx.clone();
+            handle.spawn(async move {
+                let _ = hub.disconnect_if_same(&client_id, &tx).await;
+            });
+        }
+    }
+}
+
+#[derive(Default)]
+struct RoomState {
+    rooms: HashMap<String, HashSet<String>>,
+    client_rooms: HashMap<String, HashSet<String>>,
+}
+
+impl RoomState {
+    fn join(&mut self, room: &str, client_id: &str) {
+        self.rooms
+            .entry(room.to_string())
+            .or_default()
+            .insert(client_id.to_string());
+        self.client_rooms
+            .entry(client_id.to_string())
+            .or_default()
+            .insert(room.to_string());
+    }
+
+    fn leave(&mut self, room: &str, client_id: &str) {
+        let is_empty = if let Some(members) = self.rooms.get_mut(room) {
+            members.remove(client_id);
+            members.is_empty()
+        } else {
+            false
         };
-        if removed {
-            match self.hub.rooms.try_write() {
-                Ok(mut rooms) => {
-                    rooms.retain(|_, members| {
-                        members.remove(&self.client_id);
-                        !members.is_empty()
-                    });
-                }
-                Err(_) => {
-                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                        let hub = self.hub.clone();
-                        let client_id = self.client_id.clone();
-                        handle.spawn(async move {
-                            let mut rooms = hub.rooms.write().await;
-                            rooms.retain(|_, members| {
-                                members.remove(&client_id);
-                                !members.is_empty()
-                            });
-                        });
-                    }
+        if is_empty {
+            self.rooms.remove(room);
+        }
+        let client_empty = if let Some(joined) = self.client_rooms.get_mut(client_id) {
+            joined.remove(room);
+            joined.is_empty()
+        } else {
+            false
+        };
+        if client_empty {
+            self.client_rooms.remove(client_id);
+        }
+    }
+
+    fn remove_client(&mut self, client_id: &str) {
+        if let Some(joined) = self.client_rooms.remove(client_id) {
+            for room in joined {
+                let is_empty = if let Some(members) = self.rooms.get_mut(&room) {
+                    members.remove(client_id);
+                    members.is_empty()
+                } else {
+                    false
+                };
+                if is_empty {
+                    self.rooms.remove(&room);
                 }
             }
         }
     }
 }
 
+/// `WebSocketHub` type for ws.
 #[derive(Clone)]
 pub struct WebSocketHub {
     node_id: String,
     clients: Arc<RwLock<HashMap<String, mpsc::Sender<Message>>>>,
-    rooms: Arc<RwLock<HashMap<String, HashSet<String>>>>,
+    rooms: Arc<RwLock<RoomState>>,
     client_buffer_capacity: usize,
     cluster: Option<Arc<dyn crate::realtime::broadcast::BroadcastClusterDriver>>,
 }
@@ -165,7 +202,7 @@ impl WebSocketHub {
         Self {
             node_id: uuid::Uuid::new_v4().to_string(),
             clients: Arc::new(RwLock::new(HashMap::new())),
-            rooms: Arc::new(RwLock::new(HashMap::new())),
+            rooms: Arc::new(RwLock::new(RoomState::default())),
             client_buffer_capacity,
             cluster: None,
         }
@@ -194,10 +231,8 @@ impl WebSocketHub {
             redis_url,
             self.node_id.clone(),
         )?
-        .with_prefix(syathir_core::env_or(
-            "WS_REDIS_PREFIX",
-            &syathir_core::env_or("BROADCAST_REDIS_PREFIX", "syathir:broadcast"),
-        ));
+        // Dedicated namespace isolated from BROADCAST_REDIS_PREFIX so BroadcastHub never exposes __ws:* rooms.
+        .with_prefix(syathir_core::env_or("WS_REDIS_PREFIX", "syathir:ws"));
         Ok(self.with_cluster(driver))
     }
 
@@ -206,10 +241,7 @@ impl WebSocketHub {
         &self,
         redis_url: impl Into<String>,
     ) -> tokio::task::JoinHandle<()> {
-        let prefix = syathir_core::env_or(
-            "WS_REDIS_PREFIX",
-            &syathir_core::env_or("BROADCAST_REDIS_PREFIX", "syathir:broadcast"),
-        );
+        let prefix = syathir_core::env_or("WS_REDIS_PREFIX", "syathir:ws");
         self.spawn_redis_subscriber_with_prefix(redis_url, prefix)
     }
 
@@ -260,38 +292,23 @@ impl WebSocketHub {
     }
 
     pub async fn disconnect(&self, client_id: &str) {
-        {
-            let mut clients = self.clients.write().await;
-            clients.remove(client_id);
-        }
-        {
-            let mut rooms = self.rooms.write().await;
-            rooms.retain(|_, members| {
-                members.remove(client_id);
-                !members.is_empty()
-            });
-        }
+        let mut clients = self.clients.write().await;
+        clients.remove(client_id);
+        let mut rooms = self.rooms.write().await;
+        rooms.remove_client(client_id);
     }
 
     async fn disconnect_if_same(&self, client_id: &str, sender: &mpsc::Sender<Message>) -> bool {
-        let removed = {
-            let mut clients = self.clients.write().await;
-            let matches_sender = clients
-                .get(client_id)
-                .is_some_and(|existing| existing.same_channel(sender));
-            if matches_sender {
-                clients.remove(client_id);
-            }
-            matches_sender
-        };
-        if removed {
+        let mut clients = self.clients.write().await;
+        let matches_sender = clients
+            .get(client_id)
+            .is_some_and(|existing| existing.same_channel(sender));
+        if matches_sender {
+            clients.remove(client_id);
             let mut rooms = self.rooms.write().await;
-            rooms.retain(|_, members| {
-                members.remove(client_id);
-                !members.is_empty()
-            });
+            rooms.remove_client(client_id);
         }
-        removed
+        matches_sender
     }
 
     pub async fn join(&self, room: &str, client_id: &str) {
@@ -300,23 +317,12 @@ impl WebSocketHub {
             return;
         }
         let mut rooms = self.rooms.write().await;
-        rooms
-            .entry(room.to_string())
-            .or_default()
-            .insert(client_id.to_string());
+        rooms.join(room, client_id);
     }
 
     pub async fn leave(&self, room: &str, client_id: &str) {
         let mut rooms = self.rooms.write().await;
-        let is_empty = if let Some(members) = rooms.get_mut(room) {
-            members.remove(client_id);
-            members.is_empty()
-        } else {
-            false
-        };
-        if is_empty {
-            rooms.remove(room);
-        }
+        rooms.leave(room, client_id);
     }
 
     pub async fn send_to(&self, client_id: &str, msg: Message) -> bool {
@@ -365,8 +371,8 @@ impl WebSocketHub {
         // intermediate `Vec<String>` member ID cloning.
         let senders: Vec<mpsc::Sender<Message>> = {
             let clients = self.clients.read().await;
-            let rooms = self.rooms.read().await;
-            let Some(members) = rooms.get(room) else {
+            let state = self.rooms.read().await;
+            let Some(members) = state.rooms.get(room) else {
                 return 0;
             };
             members
@@ -433,13 +439,16 @@ impl WebSocketHub {
     }
 
     pub async fn room_clients(&self, room: &str) -> usize {
-        let rooms = self.rooms.read().await;
-        rooms.get(room).map(|m| m.len()).unwrap_or(0)
+        let state = self.rooms.read().await;
+        state
+            .rooms
+            .get(room)
+            .map_or(0, std::collections::HashSet::len)
     }
 
     pub async fn active_rooms(&self) -> Vec<String> {
-        let rooms = self.rooms.read().await;
-        rooms.keys().cloned().collect()
+        let state = self.rooms.read().await;
+        state.rooms.keys().cloned().collect()
     }
 
     /// Drive a connected [`axum::extract::ws::WebSocket`] backed by `tokio-tungstenite`,
@@ -647,9 +656,11 @@ mod tests {
         headers.insert("origin", HeaderValue::from_static("http://app.example.com"));
         headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
         assert_eq!(
-            validate_origin_with_allowlist(&headers, &[]).unwrap_err(),
+            validate_origin_with_allowlist_and_trust(&headers, &[], true).unwrap_err(),
             StatusCode::FORBIDDEN
         );
+        // Untrusted peer cannot spoof X-Forwarded-Proto to alter scheme validation
+        assert!(validate_origin_with_allowlist_and_trust(&headers, &[], false).is_ok());
 
         let mut fwd_headers = HeaderMap::new();
         fwd_headers.insert("host", HeaderValue::from_static("app.example.com"));
@@ -659,7 +670,7 @@ mod tests {
             HeaderValue::from_static("for=1.2.3.4;proto=https"),
         );
         assert_eq!(
-            validate_origin_with_allowlist(&fwd_headers, &[]).unwrap_err(),
+            validate_origin_with_allowlist_and_trust(&fwd_headers, &[], true).unwrap_err(),
             StatusCode::FORBIDDEN
         );
 
@@ -739,5 +750,40 @@ mod tests {
         assert!(hub.disconnect_if_same("c1", &new_ref).await);
         assert_eq!(hub.total_clients().await, 0);
         assert_eq!(hub.room_clients("room-a").await, 0);
+    }
+
+    #[tokio::test]
+    async fn test_ws_disconnect_guard_under_rooms_contention_preserves_reconnected_rooms() {
+        let hub = WebSocketHub::new();
+
+        let (tx_old, _rx_old) = mpsc::channel(16);
+        let guard_old = DisconnectGuard {
+            hub: hub.clone(),
+            client_id: "c-race".to_string(),
+            tx: tx_old.clone(),
+            active: true,
+        };
+        hub.connect("c-race", tx_old).await;
+        hub.join("room-old", "c-race").await;
+
+        // Hold `rooms` write lock so DisconnectGuard::drop cannot acquire both locks immediately
+        // and must fall back to spawning `disconnect_if_same` without mutating `clients`.
+        let rooms_lock = hub.rooms.write().await;
+        drop(guard_old);
+
+        // New connection arrives and replaces `c-race` while the stale drop task is waiting.
+        let (tx_new, mut rx_new) = mpsc::channel(16);
+        hub.connect("c-race", tx_new).await;
+        drop(rooms_lock);
+
+        // Give the spawned stale cleanup task time to run.
+        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        hub.join("room-new", "c-race").await;
+        assert_eq!(hub.total_clients().await, 1);
+        assert_eq!(hub.room_clients("room-new").await, 1);
+        assert!(hub.send_to("c-race", Message::Text("alive".into())).await);
+        assert_eq!(rx_new.recv().await.unwrap(), Message::Text("alive".into()));
     }
 }

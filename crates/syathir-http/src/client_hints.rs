@@ -13,6 +13,7 @@ pub const HEADER_SEC_CH_UA_PLATFORM: &str = "sec-ch-ua-platform";
 pub const HEADER_SEC_CH_DPR: &str = "sec-ch-dpr";
 pub const HEADER_SEC_CH_VIEWPORT_WIDTH: &str = "sec-ch-viewport-width";
 
+/// `ClientHints` type for client hints.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ClientHints {
     pub is_mobile: bool,
@@ -37,8 +38,7 @@ where
             .headers
             .get(HEADER_SEC_CH_UA_MOBILE)
             .and_then(|v| v.to_str().ok())
-            .map(|s| s.trim() == "?1")
-            .unwrap_or(false);
+            .is_some_and(|s| s.trim() == "?1");
 
         let platform = parts
             .headers
@@ -63,7 +63,8 @@ where
             .headers
             .get(HEADER_SEC_CH_DPR)
             .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<f32>().ok());
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0);
 
         let viewport_width = parts
             .headers

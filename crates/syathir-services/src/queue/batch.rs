@@ -22,6 +22,7 @@ fn decrement_pending(atomic: &AtomicUsize) -> usize {
 type BatchCallback =
     Arc<dyn Fn(BatchHandle) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
+/// `BatchHandle` type for batch.
 #[derive(Clone)]
 pub struct BatchHandle {
     id: String,
@@ -84,30 +85,49 @@ struct TrackedBatchJob {
     on_then: Option<BatchCallback>,
     on_catch: Option<BatchCallback>,
     on_finally: Option<BatchCallback>,
+    attempts: std::sync::atomic::AtomicU32,
+    settled: AtomicBool,
 }
 
 #[async_trait]
 impl Job for TrackedBatchJob {
     async fn handle(&self) -> Result<()> {
+        let attempt = self
+            .attempts
+            .fetch_add(1, Ordering::SeqCst)
+            .saturating_add(1);
+        let max_attempts = self
+            .inner
+            .retry_policy()
+            .map_or_else(|| self.inner.max_retries(), |p| p.max_attempts)
+            .max(1);
         let res = if self.handle.is_cancelled() {
             Ok(())
         } else {
             self.inner.handle().await
         };
-        if res.is_err() {
-            self.handle.failed_jobs.fetch_add(1, Ordering::SeqCst);
-        }
-        let prev = decrement_pending(&self.handle.pending_jobs);
-        if prev == 1 {
-            if self.handle.has_failures() {
-                if let Some(ref cb) = self.on_catch {
+        let is_terminal = res.is_ok() || attempt >= max_attempts;
+        if is_terminal
+            && self
+                .settled
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        {
+            if res.is_err() {
+                self.handle.failed_jobs.fetch_add(1, Ordering::SeqCst);
+            }
+            let prev = decrement_pending(&self.handle.pending_jobs);
+            if prev == 1 {
+                if self.handle.has_failures() {
+                    if let Some(ref cb) = self.on_catch {
+                        cb(self.handle.clone()).await;
+                    }
+                } else if let Some(ref cb) = self.on_then {
                     cb(self.handle.clone()).await;
                 }
-            } else if let Some(ref cb) = self.on_then {
-                cb(self.handle.clone()).await;
-            }
-            if let Some(ref cb) = self.on_finally {
-                cb(self.handle.clone()).await;
+                if let Some(ref cb) = self.on_finally {
+                    cb(self.handle.clone()).await;
+                }
             }
         }
         res
@@ -158,6 +178,7 @@ impl Job for TrackedBatchJob {
     }
 }
 
+/// `JobBatch` type for batch.
 pub struct JobBatch {
     id: String,
     name: String,
@@ -282,16 +303,19 @@ impl JobBatch {
             }
             return Ok(handle);
         }
+        let mut tracked_jobs: Vec<Box<dyn Job>> = Vec::with_capacity(self.jobs.len());
         for job in self.jobs {
-            let tracked = TrackedBatchJob {
+            tracked_jobs.push(Box::new(TrackedBatchJob {
                 inner: job,
                 handle: handle.clone(),
                 on_then: self.on_then.clone(),
                 on_catch: self.on_catch.clone(),
                 on_finally: self.on_finally.clone(),
-            };
-            queue.push(Box::new(tracked)).await?;
+                attempts: std::sync::atomic::AtomicU32::new(0),
+                settled: AtomicBool::new(false),
+            }));
         }
+        queue.push_batch(tracked_jobs).await?;
         Ok(handle)
     }
 
@@ -301,6 +325,7 @@ impl JobBatch {
     }
 }
 
+/// `JobChain` type for batch.
 pub struct JobChain {
     id: String,
     jobs: Vec<Box<dyn Job>>,
@@ -483,5 +508,56 @@ mod tests {
         assert_eq!(handle.progress(), 100.0);
         assert!(then_called.load(Ordering::SeqCst));
         assert!(finally_called.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn test_batch_dispatch_uses_push_batch_instead_of_n_plus_1_pushes() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct CountingQueue {
+            inner: MemoryQueue,
+            push_calls: AtomicUsize,
+            push_batch_calls: AtomicUsize,
+        }
+
+        #[async_trait]
+        impl Queue for CountingQueue {
+            async fn push(&self, job: Box<dyn Job>) -> Result<()> {
+                self.push_calls.fetch_add(1, Ordering::SeqCst);
+                self.inner.push(job).await
+            }
+            async fn push_batch(&self, jobs: Vec<Box<dyn Job>>) -> Result<()> {
+                self.push_batch_calls.fetch_add(1, Ordering::SeqCst);
+                self.inner.push_batch(jobs).await
+            }
+            async fn pop(&self) -> Result<Option<Box<dyn Job>>> {
+                self.inner.pop().await
+            }
+            async fn len(&self) -> usize {
+                self.inner.len().await
+            }
+        }
+
+        let q = CountingQueue {
+            inner: MemoryQueue::new(),
+            push_calls: AtomicUsize::new(0),
+            push_batch_calls: AtomicUsize::new(0),
+        };
+        let jobs: Vec<Box<dyn Job>> = (0..25)
+            .map(|i| Box::new(TestJob { _val: i }) as Box<dyn Job>)
+            .collect();
+        let handle = JobBatch::new("BatchBulk", jobs)
+            .dispatch_with_handle(&q)
+            .await
+            .unwrap();
+        assert_eq!(q.push_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(q.push_batch_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(q.len().await, 25);
+
+        while let Some(job) = q.pop().await.unwrap() {
+            job.handle().await.unwrap();
+        }
+        assert!(handle.is_finished());
+        assert_eq!(handle.progress(), 100.0);
     }
 }

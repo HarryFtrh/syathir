@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use validator::ValidationError;
 
+/// `Password` type for password.
 #[derive(Debug, Clone)]
 pub struct Password {
     min_length: usize,
@@ -78,14 +79,13 @@ impl Password {
             if count > max {
                 let mut err = ValidationError::new("password_too_long");
                 err.message = Some(Cow::Owned(format!(
-                    "Password cannot exceed {} characters",
-                    max
+                    "Password cannot exceed {max} characters"
                 )));
                 return Err(err);
             }
         }
 
-        if self.require_uppercase && !password.chars().any(|c| c.is_uppercase()) {
+        if self.require_uppercase && !password.chars().any(char::is_uppercase) {
             let mut err = ValidationError::new("password_missing_uppercase");
             err.message = Some(Cow::Borrowed(
                 "Password must contain at least one uppercase letter",
@@ -93,7 +93,7 @@ impl Password {
             return Err(err);
         }
 
-        if self.require_lowercase && !password.chars().any(|c| c.is_lowercase()) {
+        if self.require_lowercase && !password.chars().any(char::is_lowercase) {
             let mut err = ValidationError::new("password_missing_lowercase");
             err.message = Some(Cow::Borrowed(
                 "Password must contain at least one lowercase letter",
@@ -101,7 +101,7 @@ impl Password {
             return Err(err);
         }
 
-        if self.require_numbers && !password.chars().any(|c| c.is_numeric()) {
+        if self.require_numbers && !password.chars().any(char::is_numeric) {
             let mut err = ValidationError::new("password_missing_number");
             err.message = Some(Cow::Borrowed(
                 "Password must contain at least one numeric digit",
@@ -174,7 +174,9 @@ mod tests {
             }
         }
 
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _guard = EnvGuard {
             prev: std::env::var("AUTH_MIN_PASSWORD_LENGTH").ok(),
         };

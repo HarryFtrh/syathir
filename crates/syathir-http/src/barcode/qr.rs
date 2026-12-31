@@ -7,7 +7,7 @@ use super::encode_monochrome_png;
 /// ISO/IEC 18004 QR Code Error Correction Level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EcLevel {
-    /// ~7% recovery capacity (highest data density, great for long QRIS payloads).
+    /// ~7% recovery capacity (highest data density, great for long structured payment payloads).
     L,
     /// ~15% recovery capacity (recommended default).
     M,
@@ -40,8 +40,8 @@ impl EcLevel {
 /// Version parameters: `(total_data_codewords, ec_codewords_per_block, num_blocks_g1, data_cw_g1, num_blocks_g2, data_cw_g2)`.
 type VersionSpec = (usize, usize, usize, usize, usize, usize);
 
-// ISO/IEC 18004 Table 9 for Versions 1..=10, indexed by [version - 1][ec_level.index()].
-const VERSION_SPECS: [[VersionSpec; 4]; 10] = [
+// ISO/IEC 18004 Table 9 for Versions 1..=15, indexed by [version - 1][ec_level.index()].
+const VERSION_SPECS: [[VersionSpec; 4]; 15] = [
     // V1 (21x21)
     [
         (19, 7, 1, 19, 0, 0),
@@ -112,9 +112,44 @@ const VERSION_SPECS: [[VersionSpec; 4]; 10] = [
         (154, 24, 6, 19, 2, 20),
         (122, 28, 6, 15, 2, 16),
     ],
+    // V11 (61x61)
+    [
+        (324, 20, 4, 81, 0, 0),
+        (254, 30, 1, 50, 4, 51),
+        (180, 28, 4, 22, 4, 23),
+        (140, 24, 3, 12, 8, 13),
+    ],
+    // V12 (65x65)
+    [
+        (370, 24, 2, 92, 2, 93),
+        (290, 22, 6, 36, 2, 37),
+        (206, 26, 4, 20, 6, 21),
+        (158, 28, 7, 14, 4, 15),
+    ],
+    // V13 (69x69)
+    [
+        (428, 26, 4, 107, 0, 0),
+        (334, 22, 8, 37, 1, 38),
+        (244, 24, 8, 20, 4, 21),
+        (180, 22, 12, 11, 4, 12),
+    ],
+    // V14 (73x73)
+    [
+        (461, 30, 3, 115, 1, 116),
+        (365, 24, 4, 40, 5, 41),
+        (261, 20, 11, 16, 5, 17),
+        (197, 24, 11, 12, 5, 13),
+    ],
+    // V15 (77x77)
+    [
+        (523, 22, 5, 87, 1, 88),
+        (415, 24, 5, 41, 5, 42),
+        (295, 30, 5, 24, 7, 25),
+        (223, 24, 11, 12, 7, 13),
+    ],
 ];
 
-const ALIGNMENT_CENTERS: [&[usize]; 10] = [
+const ALIGNMENT_CENTERS: [&[usize]; 15] = [
     &[],
     &[6, 18],
     &[6, 22],
@@ -125,9 +160,14 @@ const ALIGNMENT_CENTERS: [&[usize]; 10] = [
     &[6, 24, 42],
     &[6, 26, 46],
     &[6, 28, 50],
+    &[6, 30, 54],
+    &[6, 32, 58],
+    &[6, 34, 62],
+    &[6, 26, 46, 66],
+    &[6, 26, 48, 70],
 ];
 
-/// Pure-Rust ISO/IEC 18004 QR Code encoder (Byte mode, Versions 1..=10, EC levels L/M/Q/H).
+/// Pure-Rust ISO/IEC 18004 QR Code encoder (Byte mode, Versions 1..=15, EC levels L/M/Q/H).
 #[derive(Debug, Clone)]
 pub struct QrCode {
     version: usize,
@@ -150,9 +190,9 @@ impl QrCode {
             ));
         }
 
-        // Select smallest version 1..=10 whose byte-mode capacity fits `bytes`.
+        // Select smallest version 1..=15 whose byte-mode capacity fits `bytes`.
         let mut chosen_version = None;
-        for ver in 1..=10usize {
+        for ver in 1..=15usize {
             let (total_data_cw, _, _, _, _, _) = VERSION_SPECS[ver - 1][ec.index()];
             let count_bits = if ver <= 9 { 8 } else { 16 };
             let total_bits = 4 + count_bits + bytes.len() * 8;
@@ -163,7 +203,7 @@ impl QrCode {
         }
         let version = chosen_version.ok_or_else(|| {
             SyathirError::Validation(format!(
-                "QR code payload ({} bytes) exceeds Version 10 capacity for EC level {:?}",
+                "QR code payload ({} bytes) exceeds Version 15 capacity for EC level {:?}",
                 bytes.len(),
                 ec
             ))
@@ -261,7 +301,10 @@ impl QrCode {
     /// Return a `data:image/svg+xml;base64,...` URI ready for HTML/JSON embedding.
     pub fn to_data_uri_svg(&self, module_px: u32, quiet_zone: u32) -> String {
         let svg = self.to_svg(module_px, quiet_zone);
-        format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg.as_bytes()))
+        format!(
+            "data:image/svg+xml;base64,{}",
+            STANDARD.encode(svg.as_bytes())
+        )
     }
 
     /// Return a `data:image/png;base64,...` URI ready for HTML/JSON embedding.
@@ -392,7 +435,13 @@ fn interleave_with_ecc(data: &[u8], spec: VersionSpec) -> Vec<u8> {
     out
 }
 
-fn place_finder(size: usize, top: isize, left: isize, grid: &mut [Vec<bool>], res: &mut [Vec<bool>]) {
+fn place_finder(
+    size: usize,
+    top: isize,
+    left: isize,
+    grid: &mut [Vec<bool>],
+    res: &mut [Vec<bool>],
+) {
     for dy in -1..=7isize {
         for dx in -1..=7isize {
             let y = top + dy;
@@ -633,6 +682,46 @@ fn penalty_score(grid: &[Vec<bool>]) -> u32 {
         }
     }
 
+    // Rule 3: finder-like 1:1:3:1:1 patterns preceded or followed by 4 light modules (+40 each)
+    const PAT_A: [bool; 11] = [
+        true, false, true, true, true, false, true, false, false, false, false,
+    ];
+    const PAT_B: [bool; 11] = [
+        false, false, false, false, true, false, true, true, true, false, true,
+    ];
+    if n >= 11 {
+        for row in grid {
+            for c in 0..=n - 11 {
+                let slice = &row[c..c + 11];
+                if slice == PAT_A || slice == PAT_B {
+                    score += 40;
+                }
+            }
+        }
+        #[allow(clippy::needless_range_loop)]
+        for c in 0..n {
+            for r in 0..=n - 11 {
+                let mut match_a = true;
+                let mut match_b = true;
+                for k in 0..11 {
+                    let v = grid[r + k][c];
+                    if v != PAT_A[k] {
+                        match_a = false;
+                    }
+                    if v != PAT_B[k] {
+                        match_b = false;
+                    }
+                    if !match_a && !match_b {
+                        break;
+                    }
+                }
+                if match_a || match_b {
+                    score += 40;
+                }
+            }
+        }
+    }
+
     // Rule 4: dark module balance around 50%
     let dark: usize = grid.iter().flatten().filter(|&&b| b).count();
     let total = n * n;
@@ -649,13 +738,15 @@ mod tests {
 
     #[test]
     fn qr_code_encodes_short_and_long_qris_payloads_to_svg_and_valid_png() {
-        let qr = QrCode::new("https://velora.id/inv/INV-2026-001").unwrap();
+        let qr = QrCode::new("https://example.com/inv/INV-2026-001").unwrap();
         assert_eq!(qr.version(), 3);
         assert_eq!(qr.size(), 29);
 
         let svg = qr.to_svg(4, 2);
         assert!(svg.starts_with("<svg ") && svg.ends_with("</svg>"));
-        assert!(qr.to_data_uri_svg(4, 2).starts_with("data:image/svg+xml;base64,"));
+        assert!(qr
+            .to_data_uri_svg(4, 2)
+            .starts_with("data:image/svg+xml;base64,"));
 
         let png = qr.to_png(4, 2);
         assert_eq!(
@@ -670,8 +761,8 @@ mod tests {
         )
         .is_ok());
 
-        // Realistic Indonesian QRIS EMVCo payload (~190 bytes) -> Version 8/9 with EC Level L.
-        let qris_payload = "00020101021226670016COM.NOBUBANK.WWW01189360050300000879140214520100000000010303UMI51440014ID.CO.QRIS.WWW0215ID10200211817450303UMI52045912530336054061500005802ID5914APOTEK VELORA6007JAKARTA6105121906304ABCD";
+        // Realistic EMVCo payment payload (~190 bytes) -> Version 8/9 with EC Level L.
+        let qris_payload = "00020101021226670016COM.EXAMPLEBANK.WWW01189360050300000879140214520100000000010303UMI51440014COM.EMVCO.PAY.WWW0215ID10200211817450303UMI52045912530336054061500005802ID5912MERCHANT ONE6010METRO CITY6105121906304ABCD";
         let qris = QrCode::with_ec_level(qris_payload, EcLevel::L).unwrap();
         assert!(qris.version() >= 7 && qris.version() <= 10);
         let matrix = qris.to_matrix();
@@ -681,9 +772,113 @@ mod tests {
     }
 
     #[test]
+    fn qr_code_supports_long_dynamic_qris_up_to_version_15() {
+        // 340-byte dynamic EMVCo payment payload with merchant name + invoice reference + terminal ID.
+        let dynamic_qris = format!(
+            "00020101021226670016COM.EXAMPLEBANK.WWW01189360050300000879140214520100000000010303UMI51440014COM.EMVCO.PAY.WWW0215ID10200211817450303UMI5204591253033605408125000005802ID5921MERCHANT EXAMPLE CORP6010METRO CITY61051219062460118INV-2026-0001234560512TERM-POS-0010706POS-01{}6304ABCD",
+            "0".repeat(70)
+        );
+        assert!(dynamic_qris.len() >= 320);
+        let qr_m = QrCode::with_ec_level(&dynamic_qris, EcLevel::M).unwrap();
+        assert!((13..=15).contains(&qr_m.version()));
+        assert_eq!(qr_m.size(), qr_m.version() * 4 + 17);
+
+        // Near-max Version 15-L capacity (515 bytes) must succeed.
+        let max_v15 = "Q".repeat(515);
+        let qr_v15 = QrCode::with_ec_level(&max_v15, EcLevel::L).unwrap();
+        assert_eq!(qr_v15.version(), 15);
+        assert_eq!(qr_v15.size(), 77);
+    }
+
+    #[test]
     fn qr_code_rejects_empty_and_oversized_payloads() {
         assert!(QrCode::new("").is_err());
-        let too_big = "A".repeat(400);
+        let too_big = "A".repeat(600);
         assert!(QrCode::with_ec_level(&too_big, EcLevel::L).is_err());
+    }
+
+    #[test]
+    fn qr_code_covers_all_ec_levels_version_transitions_data_uri_png_and_zero_quiet_zone() {
+        // All 4 EC levels on the same payload: higher EC requires equal or larger version.
+        let sample = "SYATHIR-QR-TEST-01"; // 18 bytes
+        let l = QrCode::with_ec_level(sample, EcLevel::L).unwrap();
+        let m = QrCode::with_ec_level(sample, EcLevel::M).unwrap();
+        let q = QrCode::with_ec_level(sample, EcLevel::Q).unwrap();
+        let h = QrCode::with_ec_level(sample, EcLevel::H).unwrap();
+        assert!(l.version() <= m.version());
+        assert!(m.version() <= q.version());
+        assert!(q.version() <= h.version());
+
+        // Exact version transitions for EcLevel::L:
+        // V1 max = 17 bytes -> 18 bytes transitions to V2
+        assert_eq!(
+            QrCode::with_ec_level("A".repeat(17), EcLevel::L)
+                .unwrap()
+                .version(),
+            1
+        );
+        assert_eq!(
+            QrCode::with_ec_level("A".repeat(18), EcLevel::L)
+                .unwrap()
+                .version(),
+            2
+        );
+
+        // V6 max = 134 bytes -> 135 bytes transitions to V7 (45x45, introduces version info)
+        assert_eq!(
+            QrCode::with_ec_level("A".repeat(134), EcLevel::L)
+                .unwrap()
+                .version(),
+            6
+        );
+        let v7 = QrCode::with_ec_level("A".repeat(135), EcLevel::L).unwrap();
+        assert_eq!(v7.version(), 7);
+        assert_eq!(v7.size(), 45);
+
+        // V9 max = 230 bytes -> 231 bytes transitions to V10 (57x57, 16-bit byte count)
+        assert_eq!(
+            QrCode::with_ec_level("A".repeat(230), EcLevel::L)
+                .unwrap()
+                .version(),
+            9
+        );
+        let v10 = QrCode::with_ec_level("A".repeat(231), EcLevel::L).unwrap();
+        assert_eq!(v10.version(), 10);
+        assert_eq!(v10.size(), 57);
+
+        // V14 max = 458 bytes -> 459..=520 bytes is V15 (77x77); 521 bytes exceeds V15
+        assert_eq!(
+            QrCode::with_ec_level("A".repeat(458), EcLevel::L)
+                .unwrap()
+                .version(),
+            14
+        );
+        let v15 = QrCode::with_ec_level("A".repeat(520), EcLevel::L).unwrap();
+        assert_eq!(v15.version(), 15);
+        assert_eq!(v15.size(), 77);
+        assert!(QrCode::with_ec_level("A".repeat(521), EcLevel::L).is_err());
+
+        // to_data_uri_png() produces a valid base64 PNG data URI
+        let data_uri = l.to_data_uri_png(3, 1);
+        let b64 = data_uri
+            .strip_prefix("data:image/png;base64,")
+            .expect("PNG data URI prefix");
+        let decoded = STANDARD.decode(b64).expect("valid base64");
+        assert_eq!(
+            syathir_core::upload::detect_magic_bytes(&decoded),
+            Some(syathir_core::upload::MagicKind::Png)
+        );
+
+        // quiet_zone = 0 renders exact module dimensions without border padding
+        let v1 = QrCode::with_ec_level("HI", EcLevel::L).unwrap();
+        assert_eq!(v1.size(), 21);
+        let svg_no_qz = v1.to_svg(3, 0);
+        assert!(svg_no_qz.contains(r#"width="63" height="63""#));
+        let png_no_qz = v1.to_png(3, 0);
+        let png_w =
+            u32::from_be_bytes([png_no_qz[16], png_no_qz[17], png_no_qz[18], png_no_qz[19]]);
+        let png_h =
+            u32::from_be_bytes([png_no_qz[20], png_no_qz[21], png_no_qz[22], png_no_qz[23]]);
+        assert_eq!((png_w, png_h), (63, 63));
     }
 }

@@ -12,6 +12,7 @@ use crate::search::engine::SearchEngine;
 #[cfg(feature = "database-search")]
 use crate::search::query::{RawSearchResult, SearchQuery};
 
+/// Storage or driver implementation `DatabaseEngine` for database.
 #[cfg(feature = "database-search")]
 #[derive(Clone)]
 pub struct DatabaseEngine {
@@ -150,6 +151,69 @@ impl DatabaseEngine {
 }
 
 #[cfg(feature = "database-search")]
+fn decode_search_row(row: &syathir_orm::QueryResult) -> Result<SearchDocument> {
+    let doc_id: String = row
+        .try_get_by_index(0)
+        .map_err(|e| SyathirError::Database(e.to_string()))?;
+    let scopes = row
+        .try_get_by_index::<serde_json::Value>(1)
+        .ok()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let fields = row
+        .try_get_by_index::<serde_json::Value>(2)
+        .ok()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    Ok(SearchDocument {
+        id: doc_id,
+        scopes,
+        fields,
+    })
+}
+
+#[cfg(feature = "database-search")]
+fn sort_search_documents(docs: &mut [SearchDocument], sort_col: &str, asc: bool) {
+    let rank = |v: Option<&serde_json::Value>| -> u8 {
+        match v {
+            None => 0,
+            Some(serde_json::Value::Null) => 1,
+            Some(serde_json::Value::Bool(_)) => 2,
+            Some(serde_json::Value::Number(_)) => 3,
+            Some(serde_json::Value::String(_)) => 4,
+            Some(serde_json::Value::Array(_)) => 5,
+            Some(serde_json::Value::Object(_)) => 6,
+        }
+    };
+    docs.sort_by(|a, b| {
+        let val_a = a.fields.get(sort_col);
+        let val_b = b.fields.get(sort_col);
+        let cmp = rank(val_a)
+            .cmp(&rank(val_b))
+            .then_with(|| match (val_a, val_b) {
+                (Some(serde_json::Value::Bool(ba)), Some(serde_json::Value::Bool(bb))) => {
+                    ba.cmp(bb)
+                }
+                (Some(serde_json::Value::Number(na)), Some(serde_json::Value::Number(nb))) => {
+                    let f_a = na.as_f64().unwrap_or(0.0);
+                    let f_b = nb.as_f64().unwrap_or(0.0);
+                    f_a.total_cmp(&f_b)
+                }
+                (Some(serde_json::Value::String(sa)), Some(serde_json::Value::String(sb))) => {
+                    sa.cmp(sb)
+                }
+                _ => std::cmp::Ordering::Equal,
+            })
+            .then_with(|| a.id.cmp(&b.id));
+        if asc {
+            cmp
+        } else {
+            cmp.reverse()
+        }
+    });
+}
+
+#[cfg(feature = "database-search")]
 #[async_trait]
 impl SearchEngine for DatabaseEngine {
     fn name(&self) -> &'static str {
@@ -225,20 +289,18 @@ impl SearchEngine for DatabaseEngine {
         if !needs_in_memory_refinement {
             let count_sql = format!("SELECT COUNT(*) AS total FROM {table} WHERE {where_clause}");
             let count_stmt = Statement::from_sql_and_values(backend, &count_sql, values.clone());
-
             let count_res = self
                 .db
                 .query_one(count_stmt)
                 .await
                 .map_err(|e| SyathirError::Database(e.to_string()))?;
-
             let total: i64 = count_res
                 .and_then(|row| row.try_get_by_index(0).ok())
                 .unwrap_or(0);
 
+            let max_limit = self.max_candidates.clamp(1, 1_000);
             let offset = query.offset().min(i64::MAX as u64);
-            let limit = query.per_page.min(i64::MAX as u64);
-
+            let limit = query.per_page.clamp(1, max_limit);
             let query_sql = format!(
                 "SELECT document_id, scopes_json, fields_json FROM {table} WHERE {where_clause} ORDER BY document_id ASC LIMIT {} OFFSET {}",
                 Self::placeholder(backend, param_idx),
@@ -253,29 +315,10 @@ impl SearchEngine for DatabaseEngine {
                 .query_all(select_stmt)
                 .await
                 .map_err(|e| SyathirError::Database(e.to_string()))?;
-
-            let mut docs = Vec::new();
-            for row in rows {
-                let doc_id: String = row
-                    .try_get_by_index(0)
-                    .map_err(|e| SyathirError::Database(e.to_string()))?;
-                let scopes = row
-                    .try_get_by_index::<serde_json::Value>(1)
-                    .ok()
-                    .and_then(|v| serde_json::from_value(v).ok())
-                    .unwrap_or_default();
-                let fields = row
-                    .try_get_by_index::<serde_json::Value>(2)
-                    .ok()
-                    .and_then(|v| serde_json::from_value(v).ok())
-                    .unwrap_or_default();
-
-                docs.push(SearchDocument {
-                    id: doc_id,
-                    scopes,
-                    fields,
-                });
-            }
+            let docs = rows
+                .iter()
+                .map(decode_search_row)
+                .collect::<Result<Vec<_>>>()?;
 
             return Ok(RawSearchResult::new(
                 docs,
@@ -301,90 +344,23 @@ impl SearchEngine for DatabaseEngine {
             .map_err(|e| SyathirError::Database(e.to_string()))?;
 
         let mut matched = Vec::new();
-        for row in rows {
-            let doc_id: String = row
-                .try_get_by_index(0)
-                .map_err(|e| SyathirError::Database(e.to_string()))?;
-            let scopes = row
-                .try_get_by_index::<serde_json::Value>(1)
-                .ok()
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default();
-            let fields = row
-                .try_get_by_index::<serde_json::Value>(2)
-                .ok()
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default();
-
-            let doc = SearchDocument {
-                id: doc_id,
-                scopes,
-                fields,
-            };
-
+        for row in &rows {
+            let doc = decode_search_row(row)?;
             let scopes_ok = query
                 .scopes
                 .iter()
                 .all(|(k, v)| doc.scopes.get(k) == Some(v));
-            if !scopes_ok {
-                continue;
-            }
-
             let filters_ok = query
                 .filters
                 .iter()
                 .all(|(k, v)| doc.fields.get(k) == Some(v));
-            if !filters_ok {
-                continue;
+            if scopes_ok && filters_ok {
+                matched.push(doc);
             }
-
-            matched.push(doc);
         }
 
         if let Some(ref sort_col) = query.sort_field {
-            let asc = query.sort_ascending;
-            matched.sort_by(|a, b| {
-                let rank = |v: Option<&serde_json::Value>| -> u8 {
-                    match v {
-                        None => 0,
-                        Some(serde_json::Value::Null) => 1,
-                        Some(serde_json::Value::Bool(_)) => 2,
-                        Some(serde_json::Value::Number(_)) => 3,
-                        Some(serde_json::Value::String(_)) => 4,
-                        Some(serde_json::Value::Array(_)) => 5,
-                        Some(serde_json::Value::Object(_)) => 6,
-                    }
-                };
-                let val_a = a.fields.get(sort_col);
-                let val_b = b.fields.get(sort_col);
-                let cmp = rank(val_a)
-                    .cmp(&rank(val_b))
-                    .then_with(|| match (val_a, val_b) {
-                        (Some(serde_json::Value::Bool(ba)), Some(serde_json::Value::Bool(bb))) => {
-                            ba.cmp(bb)
-                        }
-                        (
-                            Some(serde_json::Value::Number(na)),
-                            Some(serde_json::Value::Number(nb)),
-                        ) => {
-                            let f_a = na.as_f64().unwrap_or(0.0);
-                            let f_b = nb.as_f64().unwrap_or(0.0);
-                            f_a.total_cmp(&f_b)
-                        }
-                        (
-                            Some(serde_json::Value::String(sa)),
-                            Some(serde_json::Value::String(sb)),
-                        ) => sa.cmp(sb),
-                        _ => std::cmp::Ordering::Equal,
-                    })
-                    .then_with(|| a.id.cmp(&b.id));
-
-                if asc {
-                    cmp
-                } else {
-                    cmp.reverse()
-                }
-            });
+            sort_search_documents(&mut matched, sort_col, query.sort_ascending);
         }
 
         let total = matched.len() as u64;
@@ -404,83 +380,113 @@ impl SearchEngine for DatabaseEngine {
     }
 
     async fn index_documents(&self, index: &str, docs: &[SearchDocument]) -> Result<()> {
+        if docs.is_empty() {
+            return Ok(());
+        }
         let backend = self.db.get_database_backend();
         let (table, tenant_col, location_col) = self.validated_identifiers()?;
 
-        for doc in docs {
-            let tenant_id = doc
-                .scopes
-                .get(&self.tenant_scope)
-                .cloned()
-                .unwrap_or_default();
-            let location_id = doc
-                .scopes
-                .get(&self.location_scope)
-                .cloned()
-                .unwrap_or_default();
-            let scopes_json =
-                serde_json::to_string(&doc.scopes).unwrap_or_else(|_| "{}".to_string());
-            let fields_json =
-                serde_json::to_string(&doc.fields).unwrap_or_else(|_| "{}".to_string());
+        // 7 bind params per doc -> 100 docs = 700 params (safely under SQLite 999 / PG / MySQL limits).
+        for chunk in docs.chunks(100) {
+            let mut tuples = Vec::with_capacity(chunk.len());
+            let mut values = Vec::with_capacity(chunk.len() * 7);
 
-            let mut search_tokens = vec![doc.id.clone()];
-            for val in doc.fields.values() {
-                match val {
-                    serde_json::Value::String(s) => search_tokens.push(s.clone()),
-                    serde_json::Value::Number(n) => search_tokens.push(n.to_string()),
-                    serde_json::Value::Array(arr) => {
-                        for item in arr {
-                            if let serde_json::Value::String(s) = item {
-                                search_tokens.push(s.clone());
-                            } else if let serde_json::Value::Number(n) = item {
-                                search_tokens.push(n.to_string());
+            for (i, doc) in chunk.iter().enumerate() {
+                let tenant_id = doc
+                    .scopes
+                    .get(&self.tenant_scope)
+                    .cloned()
+                    .unwrap_or_default();
+                let location_id = doc
+                    .scopes
+                    .get(&self.location_scope)
+                    .cloned()
+                    .unwrap_or_default();
+                let scopes_json =
+                    serde_json::to_string(&doc.scopes).unwrap_or_else(|_| "{}".to_string());
+                let fields_json =
+                    serde_json::to_string(&doc.fields).unwrap_or_else(|_| "{}".to_string());
+
+                let mut search_tokens = vec![doc.id.clone()];
+                for val in doc.fields.values() {
+                    match val {
+                        serde_json::Value::String(s) => search_tokens.push(s.clone()),
+                        serde_json::Value::Number(n) => search_tokens.push(n.to_string()),
+                        serde_json::Value::Array(arr) => {
+                            for item in arr {
+                                if let serde_json::Value::String(s) = item {
+                                    search_tokens.push(s.clone());
+                                } else if let serde_json::Value::Number(n) = item {
+                                    search_tokens.push(n.to_string());
+                                }
                             }
                         }
+                        _ => {}
                     }
-                    _ => {}
                 }
-            }
-            let search_text = search_tokens.join(" ");
+                let search_text = search_tokens.join(" ");
 
+                let base = i * 7;
+                match backend {
+                    DatabaseBackend::Postgres => tuples.push(format!(
+                        "(${}, ${}, ${}, ${}, ${}::jsonb, ${}::jsonb, ${})",
+                        base + 1,
+                        base + 2,
+                        base + 3,
+                        base + 4,
+                        base + 5,
+                        base + 6,
+                        base + 7
+                    )),
+                    DatabaseBackend::MySql => tuples.push("(?, ?, ?, ?, ?, ?, ?)".to_string()),
+                    DatabaseBackend::Sqlite => tuples.push(format!(
+                        "(${}, ${}, ${}, ${}, ${}, ${}, ${})",
+                        base + 1,
+                        base + 2,
+                        base + 3,
+                        base + 4,
+                        base + 5,
+                        base + 6,
+                        base + 7
+                    )),
+                }
+
+                values.push(index.into());
+                values.push(doc.id.clone().into());
+                values.push(tenant_id.into());
+                values.push(location_id.into());
+                values.push(scopes_json.into());
+                values.push(fields_json.into());
+                values.push(search_text.into());
+            }
+
+            let values_sql = tuples.join(", ");
             let sql = match backend {
                 DatabaseBackend::Postgres => format!(
-                    "INSERT INTO {table} (index_name, document_id, {tenant_col}, {location_col}, scopes_json, fields_json, search_text)
-                    VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7)
-                    ON CONFLICT (index_name, {tenant_col}, document_id) DO UPDATE SET
-                        {location_col} = EXCLUDED.{location_col},
-                        scopes_json = EXCLUDED.scopes_json,
-                        fields_json = EXCLUDED.fields_json,
-                        search_text = EXCLUDED.search_text"
+                    "INSERT INTO {table} (index_name, document_id, {tenant_col}, {location_col}, scopes_json, fields_json, search_text) \
+                     VALUES {values_sql} \
+                     ON CONFLICT (index_name, {tenant_col}, document_id) DO UPDATE SET \
+                         {location_col} = EXCLUDED.{location_col}, \
+                         scopes_json = EXCLUDED.scopes_json, \
+                         fields_json = EXCLUDED.fields_json, \
+                         search_text = EXCLUDED.search_text"
                 ),
                 DatabaseBackend::MySql => format!(
-                    "INSERT INTO {table} (index_name, document_id, {tenant_col}, {location_col}, scopes_json, fields_json, search_text)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    ON DUPLICATE KEY UPDATE
-                        {location_col} = VALUES({location_col}),
-                        scopes_json = VALUES(scopes_json),
-                        fields_json = VALUES(fields_json),
-                        search_text = VALUES(search_text)"
+                    "INSERT INTO {table} (index_name, document_id, {tenant_col}, {location_col}, scopes_json, fields_json, search_text) \
+                     VALUES {values_sql} \
+                     ON DUPLICATE KEY UPDATE \
+                         {location_col} = VALUES({location_col}), \
+                         scopes_json = VALUES(scopes_json), \
+                         fields_json = VALUES(fields_json), \
+                         search_text = VALUES(search_text)"
                 ),
                 DatabaseBackend::Sqlite => format!(
-                    "INSERT OR REPLACE INTO {table} (index_name, document_id, {tenant_col}, {location_col}, scopes_json, fields_json, search_text)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7)"
+                    "INSERT OR REPLACE INTO {table} (index_name, document_id, {tenant_col}, {location_col}, scopes_json, fields_json, search_text) \
+                     VALUES {values_sql}"
                 ),
             };
 
-            let stmt = Statement::from_sql_and_values(
-                backend,
-                &sql,
-                [
-                    index.into(),
-                    doc.id.clone().into(),
-                    tenant_id.into(),
-                    location_id.into(),
-                    scopes_json.into(),
-                    fields_json.into(),
-                    search_text.into(),
-                ],
-            );
-
+            let stmt = Statement::from_sql_and_values(backend, &sql, values);
             self.db
                 .execute(stmt)
                 .await
@@ -512,32 +518,47 @@ impl SearchEngine for DatabaseEngine {
             }
             None => None,
         };
+        if ids.is_empty() {
+            return Ok(());
+        }
         let backend = self.db.get_database_backend();
         let (table, tenant_col, _) = self.validated_identifiers()?;
-        let sql = match trimmed_tenant {
-            Some(_) => format!(
-                "DELETE FROM {table} WHERE index_name = {} AND document_id = {} AND {tenant_col} = {}",
-                Self::placeholder(backend, 1),
-                Self::placeholder(backend, 2),
-                Self::placeholder(backend, 3)
-            ),
-            None => format!(
-                "DELETE FROM {table} WHERE index_name = {} AND document_id = {}",
-                Self::placeholder(backend, 1),
-                Self::placeholder(backend, 2)
-            ),
-        };
 
-        for id in ids {
-            let stmt = if let Some(tid) = trimmed_tenant {
-                Statement::from_sql_and_values(
-                    backend,
-                    &sql,
-                    [index.into(), id.clone().into(), tid.into()],
-                )
+        for chunk in ids.chunks(500) {
+            let (sql, values) = if let Some(tid) = trimmed_tenant {
+                let p_idx = Self::placeholder(backend, 1);
+                let p_tid = Self::placeholder(backend, 2);
+                let in_ph: Vec<String> = (0..chunk.len())
+                    .map(|i| Self::placeholder(backend, i + 3))
+                    .collect();
+                let sql = format!(
+                    "DELETE FROM {table} WHERE index_name = {p_idx} AND {tenant_col} = {p_tid} AND document_id IN ({})",
+                    in_ph.join(", ")
+                );
+                let mut vals = Vec::with_capacity(chunk.len() + 2);
+                vals.push(index.into());
+                vals.push(tid.into());
+                for id in chunk {
+                    vals.push(id.clone().into());
+                }
+                (sql, vals)
             } else {
-                Statement::from_sql_and_values(backend, &sql, [index.into(), id.clone().into()])
+                let p_idx = Self::placeholder(backend, 1);
+                let in_ph: Vec<String> = (0..chunk.len())
+                    .map(|i| Self::placeholder(backend, i + 2))
+                    .collect();
+                let sql = format!(
+                    "DELETE FROM {table} WHERE index_name = {p_idx} AND document_id IN ({})",
+                    in_ph.join(", ")
+                );
+                let mut vals = Vec::with_capacity(chunk.len() + 1);
+                vals.push(index.into());
+                for id in chunk {
+                    vals.push(id.clone().into());
+                }
+                (sql, vals)
             };
+            let stmt = Statement::from_sql_and_values(backend, &sql, values);
             self.db
                 .execute(stmt)
                 .await
@@ -662,8 +683,11 @@ mod tests {
         let engine = DatabaseEngine::new(db.conn.clone());
         engine.ensure_table().await.unwrap();
 
-        let doc = SearchDocument::new("doc-1", json_fields(serde_json::json!({ "title": "Alpha" })))
-            .with_scope("tenant", "t1");
+        let doc = SearchDocument::new(
+            "doc-1",
+            json_fields(serde_json::json!({ "title": "Alpha" })),
+        )
+        .with_scope("tenant", "t1");
         engine.index_documents("items", &[doc]).await.unwrap();
 
         let err_empty = engine
@@ -688,5 +712,49 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.total, 0);
+    }
+
+    #[tokio::test]
+    async fn test_database_engine_batched_upsert_and_scoped_delete_across_chunks() {
+        let db = syathir_orm::Db::connect("sqlite::memory:").await.unwrap();
+        let engine = DatabaseEngine::new(db.conn.clone());
+        engine.ensure_table().await.unwrap();
+
+        // 250 documents span 3 upsert chunks (100 + 100 + 50).
+        let docs: Vec<SearchDocument> = (0..250)
+            .map(|i| {
+                SearchDocument::new(
+                    format!("doc-{i}"),
+                    json_fields(serde_json::json!({ "title": format!("BulkItem {i}") })),
+                )
+                .with_scope("tenant", if i < 220 { "t1" } else { "t2" })
+            })
+            .collect();
+        engine.index_documents("bulk", &docs).await.unwrap();
+
+        let res_t1 = engine
+            .search(&SearchQuery::new("bulk", "BulkItem").with_scope("tenant", "t1"))
+            .await
+            .unwrap();
+        assert_eq!(res_t1.total, 220);
+
+        // Delete 600 IDs (2 chunks of 500 + 100) scoped to t1 — must not delete t2 docs.
+        let ids: Vec<String> = (0..600).map(|i| format!("doc-{i}")).collect();
+        engine
+            .delete_documents_scoped("bulk", &ids, Some("t1"))
+            .await
+            .unwrap();
+
+        let after_t1 = engine
+            .search(&SearchQuery::new("bulk", "BulkItem").with_scope("tenant", "t1"))
+            .await
+            .unwrap();
+        assert_eq!(after_t1.total, 0);
+
+        let after_t2 = engine
+            .search(&SearchQuery::new("bulk", "BulkItem").with_scope("tenant", "t2"))
+            .await
+            .unwrap();
+        assert_eq!(after_t2.total, 30);
     }
 }

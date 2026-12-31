@@ -15,6 +15,7 @@ use tracing_subscriber::layer::Context;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::Layer;
 
+/// Configuration options for `OtlpConfig` in otlp.
 #[derive(Clone)]
 pub struct OtlpConfig {
     pub endpoint: String,
@@ -195,6 +196,7 @@ impl OtlpConfig {
     }
 }
 
+/// `OtlpSpanData` type for otlp.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OtlpSpanData {
     pub trace_id: String,
@@ -282,6 +284,9 @@ pub fn build_otlp_json_payload(config: &OtlpConfig, spans: &[OtlpSpanData]) -> V
     })
 }
 
+const MAX_BUFFERED_OTLP_SPANS: usize = 10_000;
+
+/// `OtlpSpanBuffer` type for otlp.
 #[derive(Debug, Clone, Default)]
 pub struct OtlpSpanBuffer {
     spans: Arc<Mutex<Vec<OtlpSpanData>>>,
@@ -294,6 +299,10 @@ impl OtlpSpanBuffer {
 
     pub fn push(&self, span: OtlpSpanData) {
         if let Ok(mut guard) = self.spans.lock() {
+            if guard.len() >= MAX_BUFFERED_OTLP_SPANS {
+                let overflow = guard.len() + 1 - MAX_BUFFERED_OTLP_SPANS;
+                guard.drain(0..overflow);
+            }
             guard.push(span);
         }
     }
@@ -303,7 +312,7 @@ impl OtlpSpanBuffer {
     }
 
     pub fn len(&self) -> usize {
-        self.spans.lock().map(|g| g.len()).unwrap_or(0)
+        self.spans.lock().map_or(0, |g| g.len())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -391,8 +400,7 @@ static SPAN_COUNTER: AtomicU64 = AtomicU64::new(1);
 fn now_unix_nanos() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_nanos())
 }
 
 fn generate_trace_id_hex() -> String {
@@ -405,6 +413,7 @@ fn generate_span_id_hex(id: &Id) -> String {
     format!("{:016x}", mixed.max(1))
 }
 
+/// Middleware or guard type `OtlpLayer` for otlp.
 #[derive(Clone)]
 pub struct OtlpLayer {
     #[cfg(feature = "otlp")]
@@ -505,6 +514,7 @@ impl OtlpLayer {
 #[cfg(feature = "otlp")]
 pub type OtlpFlushHandle = OtlpExporterHandle;
 
+/// `OtlpExporterHandle` type for otlp.
 #[cfg(feature = "otlp")]
 #[derive(Clone)]
 pub struct OtlpExporterHandle {

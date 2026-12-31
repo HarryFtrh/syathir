@@ -215,6 +215,7 @@ fn strip_versioned_prefix(encoded: &str) -> Option<(u32, &str)> {
     Some((ver, b64))
 }
 
+/// `EncryptionKeyring` type for crypto.
 #[derive(Clone)]
 pub struct EncryptionKeyring {
     current_version: u32,

@@ -46,7 +46,7 @@ pub fn new_app(name: &str, parent: &Path, frontend: &str) -> Result<()> {
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"));
         let found = match local_opt.as_deref() {
-            Some("1") | Some("true") | Some("auto") => {
+            Some("1" | "true" | "auto") => {
                 let mut cur = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
                 let mut detected = None;
                 for _ in 0..5 {
@@ -82,9 +82,8 @@ syathir = {{ path = "{clean}" }}
 # syathir = {{ path = "{clean}", features = ["inertia", "redis", "s3", "smtp"] }}"#
                 )
             };
-            let dev_dep = format!(
-                r#"syathir = {{ path = "{clean}", features = ["testing", "sqlite"] }}"#
-            );
+            let dev_dep =
+                format!(r#"syathir = {{ path = "{clean}", features = ["testing", "sqlite"] }}"#);
             (main_dep, dev_dep)
         } else {
             let ver = env!("CARGO_PKG_VERSION");
@@ -102,9 +101,8 @@ syathir = "{ver}"
 # syathir = {{ version = "{ver}", features = ["inertia", "redis", "s3", "smtp"] }}"#
                 )
             };
-            let dev_dep = format!(
-                r#"syathir = {{ version = "{ver}", features = ["testing", "sqlite"] }}"#
-            );
+            let dev_dep =
+                format!(r#"syathir = {{ version = "{ver}", features = ["testing", "sqlite"] }}"#);
             (main_dep, dev_dep)
         }
     };
@@ -237,24 +235,7 @@ MAIL_FROM_NAME="{slug}"
         .replace(&pg_pass, "CHANGE_ME")
         .replace(&redis_pass, "CHANGE_ME");
 
-    {
-        use std::io::Write;
-        let env_path = root.join(".env");
-        let mut opts = fs::OpenOptions::new();
-        opts.create(true).write(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts.open(&env_path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600));
-        }
-        f.write_all(env_content.as_bytes())?;
-    }
+    crate::env_crypto::write_private_file(&root.join(".env"), env_content.as_bytes())?;
     fs::write(root.join(".env.example"), &env_example)?;
     fs::write(
         root.join(".gitignore"),
@@ -463,7 +444,7 @@ async fn main() -> Result<()> {{
 
         fs::write(
             root.join("vite.config.js"),
-            r#"import { defineConfig } from 'vite';
+            r"import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { fileURLToPath, URL } from 'node:url';
 
@@ -483,12 +464,12 @@ export default defineConfig({
     },
   },
 });
-"#,
+",
         )?;
 
         fs::write(
             root.join("tailwind.config.js"),
-            r#"/** @type {import('tailwindcss').Config} */
+            r"/** @type {import('tailwindcss').Config} */
 export default {
   content: [
     './web/**/*.{svelte,js,ts}',
@@ -498,7 +479,7 @@ export default {
   },
   plugins: [],
 };
-"#,
+",
         )?;
     } else if is_react {
         fs::write(
@@ -531,7 +512,7 @@ export default {
 
         fs::write(
             root.join("vite.config.js"),
-            r#"import { defineConfig } from 'vite';
+            r"import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { fileURLToPath, URL } from 'node:url';
 
@@ -551,12 +532,12 @@ export default defineConfig({
     },
   },
 });
-"#,
+",
         )?;
 
         fs::write(
             root.join("tailwind.config.js"),
-            r#"/** @type {import('tailwindcss').Config} */
+            r"/** @type {import('tailwindcss').Config} */
 export default {
   content: [
     './web/**/*.{js,ts,jsx,tsx}',
@@ -566,7 +547,7 @@ export default {
   },
   plugins: [],
 };
-"#,
+",
         )?;
     } else {
         fs::write(
@@ -595,7 +576,7 @@ export default {
 
         fs::write(
             root.join("vite.config.js"),
-            r#"import { defineConfig } from 'vite';
+            r"import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import { fileURLToPath, URL } from 'node:url';
 
@@ -615,12 +596,12 @@ export default defineConfig({
     },
   },
 });
-"#,
+",
         )?;
 
         fs::write(
             root.join("tailwind.config.js"),
-            r#"/** @type {import('tailwindcss').Config} */
+            r"/** @type {import('tailwindcss').Config} */
 export default {
   content: [
     './web/**/*.{vue,js,ts,jsx,tsx}',
@@ -630,7 +611,7 @@ export default {
   },
   plugins: [],
 };
-"#,
+",
         )?;
     }
 
@@ -685,20 +666,48 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
             r#"# {slug} — Syathir v{pkg_ver} Agent & Engineering Guide
 
 ## Architecture & Conventions
-- **Modular Monolith**: Organize domain slices under `src/modules/<domain>/` (`mod.rs`, `api.rs`, `controllers.rs`, `models.rs`, `repositories.rs`, `requests.rs`, `resources.rs`, `services.rs`). Never import another module's private internal layers — communicate only via `api.rs`, `Contract<T>`, or `EventBus`.
+- **Modular Monolith**: Organize domain slices under `src/modules/<domain>/` (`mod.rs`, `api.rs`, `controllers.rs`, `models.rs`, `repositories.rs`, `requests.rs`, `resources.rs`, `services.rs`). Never import another module's private internal layers — communicate only via `api.rs`, `Contract<T>`, or `EventBus`/`DatabaseOutbox`. Verify with `syathir check`.
 - **Zero Unsafe**: Keep `#![forbid(unsafe_code)]`.
 - **Layered Config**: Defaults live in `config/default.toml`, overridden by `config/{{APP_ENV}}.toml` and `.env` / OS environment variables (`AppConfig::load_layered(".")`).
 - **Database & Seeding**:
   - Default database is PostgreSQL (`sqlx 0.9`).
-  - Query API passes `&db` first: `Model::query(&db).where_eq(...).paginate(1, 20).await?`.
+  - Query API passes `&db` first: `Model::query(&db).where_eq(Model::COL_ID, id).paginate(1, 20).await?`. Use generated `Model::COL_*`, `Model::C_*`, `Model::COLUMNS`, and `escape_like_prefix()` for prefix `LIKE` queries.
   - SQL migrations live in `db/migrations/*.sql`; transactional SQL seeders live in `db/seeders/*.sql`.
   - Sync RBAC roles/permissions with typed `syathir::auth::RbacSeeder` (0 raw SQL) and provision admin accounts with `syathir auth create-admin` (Argon2id, zero plaintext credentials in repo).
+- **Async & Graceful Shutdown**:
+  - Use `hash_password_async` / `verify_password_async`, `parse_xlsx_async`, `PdfDocument::render_async`, and `UploadedFile::validate_max_size_async` in async handlers.
+  - Spawn background tasks via `state.spawn_background(...)` and mount `AuditFileSink` via `app.with_audit_sink(sink)` for automatic graceful drain on `SIGTERM`.
 - **Security**:
   - CSRF uses RFC 6648 header `csrf-token` and cookie `_syathir_csrf`.
   - `DB_AUTO_ENSURE_TABLES` defaults to `false` in production; run `syathir db init-system && syathir db migrate`.
-- **CLI Commands** (space-separated): `syathir dev`, `syathir db setup|migrate|seed|init-system`, `syathir auth create-admin`, `syathir add <kind> <name> -m <module>`, `syathir schema generate|admin|diff|drift`, `syathir split module <name> [--grpc]`, `syathir doctor`.
+  - Hyper Slowloris & drain env vars: `HTTP_HEADER_READ_TIMEOUT_SECS` (10), `HTTP_MAX_CONNECTIONS` (4096), `HTTP_PRE_DRAIN_DELAY_MS` (0; set 2000-5000 in K8s).
+- **CLI Commands** (space-separated): `syathir dev`, `syathir check`, `syathir docs`, `syathir db setup|migrate|seed|init-system`, `syathir auth create-admin`, `syathir add <kind> <name> -m <module>`, `syathir schema generate|admin|diff|drift`, `syathir split module <name> [--grpc]`, `syathir doctor`.
 - **Testing**: Use `syathir::testing::TestClient` (with `.acting_as(User::new(id, email, name))`, `.with_csrf(...)`) and `syathir::testing::refresh_database("db/migrations")`.
 "#
+        ),
+    )?;
+
+    fs::create_dir_all(root.join(".agents/skills/syathir"))?;
+    fs::write(
+        root.join(".agents/skills/syathir/SKILL.md"),
+        format!(
+            r"---
+name: syathir
+description: >-
+  Project runbook and framework reference for {slug} built on Syathir v{pkg_ver}.
+  Activate when creating modules, routes, models, migrations, auth/RBAC, background
+  jobs, or debugging this Syathir application.
+---
+
+# {slug} — Syathir v{pkg_ver} Skill
+
+1. Read `AGENTS.md` in the project root for local conventions and CLI commands.
+2. Run `syathir docs` (or inspect embedded docs via `syathir-cli`) to browse all 10 official framework guides (`GETTING_STARTED`, `ARCHITECTURE`, `CONVENTIONS`, `HTTP_AND_INERTIA`, `DATABASE`, `AUTH_AND_RBAC`, `SERVICES`, `CLI_AND_CODEGEN`, `SCHEMA_SPEC`, `TESTING`).
+3. Enforce modular boundaries with `syathir check`, security/hygiene with `syathir doctor`, and formatting/lints with `cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings`.
+4. Use `Model::COL_*` / `Model::C_*` / `Model::COLUMNS` & `Model::verify_schema(&db)` from `#[derive(Record)]`, `QueryBuilder::where_col_eq`, `App::route_layer` for matched-route middleware, `state.spawn_background(...)` for tracked background tasks, enterprise primitives (`ServiceCircuitBreaker`, `DistributedLock`, `StateMachine`, `ApprovalChain`, `RetentionRunner`, `EntitlementManager`, `ops_dashboard_router`), opt-in `graphql`/`grpc` features, and async helpers (`hash_password_async`, `parse_xlsx_async`, `PdfDocument::render_async`) in handlers.
+5. Audit every production change against all **14 engineering classes**: Race/Deadlock, Big-O/Lock Contention, OOM/FD/Task Leaks, Panic/Overflow, Security (Auth/RLS/SQLi/SSRF/Crypto/Upload), N+1 SQL/Redis/HTTP, Tokio Async-Blocking/Pool Starvation, Cross-Engine SQL Mismatch, Async Cancel/Drop-Safety, Idempotency/Retry-Storm/Thundering-Herd, Graceful Drain/Zero-Downtime Migrations, Monotonic/Server Clock Skew, Observability/Cardinality Hygiene, and Supply-Chain/Feature-Matrix builds.
+6. Know framework boundaries upfront: terminate TLS & HTTP/2/3 at a reverse proxy (Caddy/Nginx/Cloudflare/ALB) in front of `App::serve()`, add app-level Kafka/NATS if streaming millions of events/sec, and implement thin vendor payment adapters using `PaymentWebhookVerifier`.
+"
         ),
     )?;
 
@@ -736,7 +745,7 @@ model User {
         .status();
 
     println!(
-        r#"
+        r"
   ███████╗██╗   ██╗ █████╗ ████████╗██╗  ██╗██╗██████╗
   ██╔════╝╚██╗ ██╔╝██╔══██╗╚══██╔══╝██║  ██║██║██╔══██╗
   ███████╗ ╚████╔╝ ███████║   ██║   ███████║██║██████╔╝
@@ -744,7 +753,7 @@ model User {
   ███████║   ██║   ██║  ██║   ██║   ██║  ██║██║██║  ██║
   ╚══════╝   ╚═╝   ╚═╝  ╚═╝   ╚═╝   ╚═╝  ╚═╝╚═╝╚═╝  ╚═╝
   Precision in Motion — Modular Web Framework for Rust
-"#
+"
     );
     println!(
         " [✓] Created Syathir modular monolith `{}` at {}",
@@ -753,7 +762,7 @@ model User {
     );
     println!(" [✓] Initialized `config/default.toml`, `src/config.rs`, `src/modules/`, and `schema.syathir`\n");
     println!("Next steps:");
-    println!("  1. cd {}", slug);
+    println!("  1. cd {slug}");
     println!(
         "  2. syathir db init-system             # Generate PostgreSQL system tables migration"
     );

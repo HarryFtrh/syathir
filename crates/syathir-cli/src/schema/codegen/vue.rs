@@ -5,7 +5,8 @@ use super::super::stubs::StubManager;
 use super::rust::to_snake;
 use super::sql::to_snake_plural;
 use super::{
-    field_to_ts_type, is_editable_field, is_sensitive_secret_field, resolve_pk_name, to_title,
+    field_to_ts_type, is_editable_field_for_model, is_model_scope_field, is_sensitive_secret_field,
+    resolve_pk_name, to_title,
 };
 
 fn resolve_vue_pk_name(model: &Model) -> String {
@@ -54,7 +55,7 @@ pub fn generate_ts_types(model: &Model, enums: &[Enum], manager: &StubManager) -
             model_fields.push(format!("  {}{}: {};", f.name, opt_mark, ts_type));
         }
 
-        if is_editable_field(f) {
+        if is_editable_field_for_model(model, f) {
             create_fields.push(format!("  {}{}: {};", f.name, opt_mark, ts_type));
             update_fields.push(format!("  {}?: {};", f.name, ts_type));
         }
@@ -87,7 +88,9 @@ pub fn generate_vue_index(model: &Model, manager: &StubManager) -> String {
         .fields
         .iter()
         .filter(|f| {
-            f.name != "deleted_at" && f.scope.is_none() && !is_sensitive_secret_field(&f.name)
+            f.name != "deleted_at"
+                && !is_model_scope_field(model, f)
+                && !is_sensitive_secret_field(&f.name)
         })
         .take(6)
         .collect();
@@ -114,7 +117,7 @@ pub fn generate_vue_index(model: &Model, manager: &StubManager) -> String {
                     f_name = f.name
                 )
             }
-            _ => format!(r#"{{{{ item.{f_name} }}}}"#, f_name = f.name),
+            _ => format!(r"{{{{ item.{f_name} }}}}", f_name = f.name),
         };
 
         td_cells.push(format!(
@@ -145,7 +148,10 @@ pub fn generate_vue_show(model: &Model, manager: &StubManager) -> String {
 
     let mut rows = Vec::new();
     for f in &model.fields {
-        if f.name == "deleted_at" || f.scope.is_some() || is_sensitive_secret_field(&f.name) {
+        if f.name == "deleted_at"
+            || is_model_scope_field(model, f)
+            || is_sensitive_secret_field(&f.name)
+        {
             continue;
         }
         let label = to_title(&f.name);
@@ -195,7 +201,7 @@ pub fn generate_vue_form(model: &Model, enums: &[Enum], manager: &StubManager) -
     let form_fields: Vec<&Field> = model
         .fields
         .iter()
-        .filter(|f| is_editable_field(f))
+        .filter(|f| is_editable_field_for_model(model, f))
         .collect();
 
     let mut form_init_fields = Vec::new();
@@ -218,15 +224,14 @@ pub fn generate_vue_form(model: &Model, enums: &[Enum], manager: &StubManager) -
                     .iter()
                     .find(|e| &e.name == enum_name)
                     .and_then(|e| e.variants.first())
-                    .map(|v| format!("'{v}'"))
-                    .unwrap_or_else(|| "''".to_string());
+                    .map_or_else(|| "''".to_string(), |v| format!("'{v}'"));
                 first_variant
             }
             _ => "''".to_string(),
         };
 
         form_init_fields.push(format!(
-            r#"  {f_name}: props.item?.{f_name} ?? {default_val},"#,
+            r"  {f_name}: props.item?.{f_name} ?? {default_val},",
             f_name = f.name
         ));
 

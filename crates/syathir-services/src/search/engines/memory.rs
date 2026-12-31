@@ -8,6 +8,7 @@ use crate::search::document::SearchDocument;
 use crate::search::engine::{composite_storage_id, extract_tenant_scope, SearchEngine};
 use crate::search::query::{RawSearchResult, SearchQuery};
 
+/// Storage or driver implementation `MemoryEngine` for memory.
 #[derive(Clone)]
 pub struct MemoryEngine {
     indexes: Arc<RwLock<HashMap<String, HashMap<String, SearchDocument>>>>,
@@ -52,26 +53,26 @@ impl SearchEngine for MemoryEngine {
     }
 
     async fn search(&self, query: &SearchQuery) -> Result<RawSearchResult> {
-        let indexes = self.indexes.read().unwrap_or_else(|e| e.into_inner());
-        let docs_map = match indexes.get(&query.index) {
-            Some(map) => map,
-            None => {
-                return Ok(RawSearchResult::new(
-                    Vec::new(),
-                    0,
-                    query.page,
-                    query.per_page,
-                ))
-            }
+        let indexes = self
+            .indexes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(docs_map) = indexes.get(&query.index) else {
+            return Ok(RawSearchResult::new(
+                Vec::new(),
+                0,
+                query.page,
+                query.per_page,
+            ));
         };
 
         let tokens: Vec<String> = query
             .term
             .split_whitespace()
-            .map(|t| t.to_lowercase())
+            .map(str::to_lowercase)
             .collect();
 
-        let mut matched: Vec<SearchDocument> = docs_map
+        let mut matched: Vec<&SearchDocument> = docs_map
             .values()
             .filter(|doc| {
                 for (scope_k, scope_v) in &query.scopes {
@@ -92,16 +93,28 @@ impl SearchEngine for MemoryEngine {
                     return true;
                 }
 
-                let id_lower = doc.id.to_lowercase();
+                fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+                    if needle_lower.is_empty() {
+                        return true;
+                    }
+                    if haystack.is_ascii() && needle_lower.is_ascii() {
+                        let h = haystack.as_bytes();
+                        let n = needle_lower.as_bytes();
+                        return h.len() >= n.len()
+                            && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
+                    }
+                    haystack.to_lowercase().contains(needle_lower)
+                }
+
                 tokens.iter().all(|tok| {
-                    if id_lower.contains(tok) {
+                    if contains_ignore_case(&doc.id, tok) {
                         return true;
                     }
 
                     for val in doc.fields.values() {
                         match val {
                             serde_json::Value::String(s) => {
-                                if s.to_lowercase().contains(tok) {
+                                if contains_ignore_case(s, tok) {
                                     return true;
                                 }
                             }
@@ -113,7 +126,7 @@ impl SearchEngine for MemoryEngine {
                             serde_json::Value::Array(arr) => {
                                 for item in arr {
                                     if let serde_json::Value::String(s) = item {
-                                        if s.to_lowercase().contains(tok) {
+                                        if contains_ignore_case(s, tok) {
                                             return true;
                                         }
                                     } else if let serde_json::Value::Number(n) = item {
@@ -130,61 +143,67 @@ impl SearchEngine for MemoryEngine {
                     false
                 })
             })
-            .cloned()
             .collect();
-
-        if let Some(ref sort_col) = query.sort_field {
-            let asc = query.sort_ascending;
-            fn val_rank(v: Option<&serde_json::Value>) -> u8 {
-                match v {
-                    None | Some(serde_json::Value::Null) => 0,
-                    Some(serde_json::Value::Bool(_)) => 1,
-                    Some(serde_json::Value::Number(_)) => 2,
-                    Some(serde_json::Value::String(_)) => 3,
-                    Some(_) => 4,
-                }
-            }
-            matched.sort_by(|a, b| {
-                let val_a = a.fields.get(sort_col);
-                let val_b = b.fields.get(sort_col);
-                let ord =
-                    val_rank(val_a)
-                        .cmp(&val_rank(val_b))
-                        .then_with(|| match (val_a, val_b) {
-                            (
-                                Some(serde_json::Value::Bool(ba)),
-                                Some(serde_json::Value::Bool(bb)),
-                            ) => ba.cmp(bb),
-                            (
-                                Some(serde_json::Value::Number(na)),
-                                Some(serde_json::Value::Number(nb)),
-                            ) => {
-                                let f_a = na.as_f64().unwrap_or(0.0);
-                                let f_b = nb.as_f64().unwrap_or(0.0);
-                                f_a.total_cmp(&f_b)
-                            }
-                            (
-                                Some(serde_json::Value::String(sa)),
-                                Some(serde_json::Value::String(sb)),
-                            ) => sa.cmp(sb),
-                            _ => std::cmp::Ordering::Equal,
-                        });
-                let oriented = if asc { ord } else { ord.reverse() };
-                oriented.then_with(|| a.id.cmp(&b.id))
-            });
-        } else {
-            matched.sort_by(|a, b| a.id.cmp(&b.id));
-        }
 
         let total = matched.len() as u64;
         let offset = query.offset() as usize;
         let limit = query.per_page as usize;
 
-        let paged_docs = if offset >= matched.len() {
+        let paged_docs = if offset >= matched.len() || limit == 0 {
             Vec::new()
         } else {
             let end = offset.saturating_add(limit).min(matched.len());
-            matched[offset..end].to_vec()
+            if let Some(ref sort_col) = query.sort_field {
+                let asc = query.sort_ascending;
+                fn val_rank(v: Option<&serde_json::Value>) -> u8 {
+                    match v {
+                        None | Some(serde_json::Value::Null) => 0,
+                        Some(serde_json::Value::Bool(_)) => 1,
+                        Some(serde_json::Value::Number(_)) => 2,
+                        Some(serde_json::Value::String(_)) => 3,
+                        Some(_) => 4,
+                    }
+                }
+                let cmp = |a: &&SearchDocument, b: &&SearchDocument| {
+                    let val_a = a.fields.get(sort_col);
+                    let val_b = b.fields.get(sort_col);
+                    let ord =
+                        val_rank(val_a)
+                            .cmp(&val_rank(val_b))
+                            .then_with(|| match (val_a, val_b) {
+                                (
+                                    Some(serde_json::Value::Bool(ba)),
+                                    Some(serde_json::Value::Bool(bb)),
+                                ) => ba.cmp(bb),
+                                (
+                                    Some(serde_json::Value::Number(na)),
+                                    Some(serde_json::Value::Number(nb)),
+                                ) => {
+                                    let f_a = na.as_f64().unwrap_or(0.0);
+                                    let f_b = nb.as_f64().unwrap_or(0.0);
+                                    f_a.total_cmp(&f_b)
+                                }
+                                (
+                                    Some(serde_json::Value::String(sa)),
+                                    Some(serde_json::Value::String(sb)),
+                                ) => sa.cmp(sb),
+                                _ => std::cmp::Ordering::Equal,
+                            });
+                    let oriented = if asc { ord } else { ord.reverse() };
+                    oriented.then_with(|| a.id.cmp(&b.id))
+                };
+                if end < matched.len() {
+                    matched.select_nth_unstable_by(end, cmp);
+                }
+                matched[..end].sort_unstable_by(cmp);
+            } else {
+                let cmp = |a: &&SearchDocument, b: &&SearchDocument| a.id.cmp(&b.id);
+                if end < matched.len() {
+                    matched.select_nth_unstable_by(end, cmp);
+                }
+                matched[..end].sort_unstable_by(cmp);
+            }
+            matched[offset..end].iter().map(|d| (*d).clone()).collect()
         };
 
         Ok(RawSearchResult::new(
@@ -196,30 +215,45 @@ impl SearchEngine for MemoryEngine {
     }
 
     async fn index_documents(&self, index: &str, docs: &[SearchDocument]) -> Result<()> {
-        let mut indexes = self.indexes.write().unwrap_or_else(|e| e.into_inner());
+        const MAX_MEMORY_SEARCH_INDEXES: usize = 256;
+        let mut indexes = self
+            .indexes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !indexes.contains_key(index) && indexes.len() >= MAX_MEMORY_SEARCH_INDEXES {
+            return Err(SyathirError::Validation(format!(
+                "MemoryEngine index limit exceeded (max {MAX_MEMORY_SEARCH_INDEXES})"
+            )));
+        }
         let map = indexes.entry(index.to_string()).or_default();
         let max_docs = syathir_core::env_parse("SEARCH_MEMORY_MAX_DOCS", 20_000usize)
             .unwrap_or(20_000)
             .max(16);
-        if map.len() > max_docs {
-            let evict = (max_docs / 10).max(1);
-            let to_remove: Vec<String> = map.keys().take(evict).cloned().collect();
-            for k in to_remove {
-                map.remove(&k);
-            }
-        }
         for doc in docs {
             let tenant = extract_tenant_scope(&doc.scopes, &self.scope_fields);
             let storage_key = composite_storage_id(&doc.id, tenant);
             map.insert(storage_key, doc.clone());
         }
+        if map.len() > max_docs {
+            let overflow = map.len() - max_docs;
+            let to_remove: Vec<String> = map.keys().take(overflow).cloned().collect();
+            for k in to_remove {
+                map.remove(&k);
+            }
+        }
         Ok(())
     }
 
     async fn delete_documents(&self, index: &str, ids: &[String]) -> Result<()> {
-        let mut indexes = self.indexes.write().unwrap_or_else(|e| e.into_inner());
+        let id_set: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut indexes = self
+            .indexes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(map) = indexes.get_mut(index) {
-            map.retain(|storage_key, doc| !ids.iter().any(|id| storage_key == id || doc.id == *id));
+            map.retain(|storage_key, doc| {
+                !id_set.contains(storage_key.as_str()) && !id_set.contains(doc.id.as_str())
+            });
         }
         Ok(())
     }
@@ -239,7 +273,10 @@ impl SearchEngine for MemoryEngine {
                 "tenant_id must not be empty when performing a scoped delete".into(),
             ));
         }
-        let mut indexes = self.indexes.write().unwrap_or_else(|e| e.into_inner());
+        let mut indexes = self
+            .indexes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(map) = indexes.get_mut(index) {
             for id in ids {
                 let composite = composite_storage_id(id, Some(tid));
@@ -263,7 +300,10 @@ impl SearchEngine for MemoryEngine {
     }
 
     async fn flush_index(&self, index: &str) -> Result<()> {
-        let mut indexes = self.indexes.write().unwrap_or_else(|e| e.into_inner());
+        let mut indexes = self
+            .indexes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         indexes.remove(index);
         Ok(())
     }

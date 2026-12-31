@@ -44,6 +44,7 @@ impl HistogramData {
     }
 }
 
+/// Configuration options for `MetricsConfig` in metrics.
 #[derive(Clone, Debug)]
 pub struct MetricsConfig {
     pub sql_prefix: String,
@@ -72,6 +73,7 @@ impl MetricsConfig {
     }
 }
 
+/// `MetricsRegistry` type for metrics.
 #[derive(Clone)]
 pub struct MetricsRegistry {
     config: MetricsConfig,
@@ -136,7 +138,7 @@ impl MetricsRegistry {
         let counter = self
             .custom_counters
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&key)
             .cloned();
         if let Some(c) = counter {
@@ -145,7 +147,7 @@ impl MetricsRegistry {
             let mut write = self
                 .custom_counters
                 .write()
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !write.contains_key(&key) && write.len() >= self.config.max_cardinality {
                 let overflow_key = "_overflow{overflow=\"true\"}".to_string();
                 let entry = write.entry(overflow_key).or_default();
@@ -166,7 +168,7 @@ impl MetricsRegistry {
         let gauge = self
             .custom_gauges
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&key)
             .cloned();
         if let Some(g) = gauge {
@@ -175,7 +177,7 @@ impl MetricsRegistry {
             let mut write = self
                 .custom_gauges
                 .write()
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !write.contains_key(&key) && write.len() >= self.config.max_cardinality {
                 return;
             }
@@ -189,7 +191,7 @@ impl MetricsRegistry {
         let gauge = self
             .custom_gauges
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&key)
             .cloned();
         if let Some(g) = gauge {
@@ -198,7 +200,7 @@ impl MetricsRegistry {
             let mut write = self
                 .custom_gauges
                 .write()
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !write.contains_key(&key) && write.len() >= self.config.max_cardinality {
                 return;
             }
@@ -212,7 +214,7 @@ impl MetricsRegistry {
         let gauge = self
             .custom_gauges
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&key)
             .cloned();
         if let Some(g) = gauge {
@@ -221,7 +223,7 @@ impl MetricsRegistry {
             let mut write = self
                 .custom_gauges
                 .write()
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !write.contains_key(&key) && write.len() >= self.config.max_cardinality {
                 return;
             }
@@ -238,7 +240,7 @@ impl MetricsRegistry {
         let hist = self
             .custom_histograms
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&key)
             .cloned();
         if let Some(h) = hist {
@@ -247,7 +249,7 @@ impl MetricsRegistry {
             let mut write = self
                 .custom_histograms
                 .write()
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !write.contains_key(&key) && write.len() >= self.config.max_cardinality {
                 let overflow_key = "_overflow{overflow=\"true\"}".to_string();
                 let entry = write
@@ -290,13 +292,12 @@ impl MetricsRegistry {
         let clean_method = Self::escape_prometheus_label(method);
         let clean_path = Self::escape_prometheus_label(path);
         let label = format!(
-            "http_requests_total{{method=\"{}\",path=\"{}\",status=\"{}\"}}",
-            clean_method, clean_path, status
+            "http_requests_total{{method=\"{clean_method}\",path=\"{clean_path}\",status=\"{status}\"}}"
         );
         let counter = self
             .request_counters
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&label)
             .cloned();
 
@@ -306,7 +307,7 @@ impl MetricsRegistry {
             let mut write = self
                 .request_counters
                 .write()
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !write.contains_key(&label) && write.len() >= self.config.max_cardinality {
                 let overflow_label =
                     "http_requests_total{method=\"overflow\",path=\"overflow\",status=\"0\"}"
@@ -330,18 +331,21 @@ impl MetricsRegistry {
         }
         let clean_method = Self::escape_prometheus_label(method);
         let clean_path = Self::escape_prometheus_label(path);
-        let label = format!("method=\"{}\",path=\"{}\"", clean_method, clean_path);
+        let label = format!("method=\"{clean_method}\",path=\"{clean_path}\"");
         let hist = self
             .histograms
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&label)
             .cloned();
 
         if let Some(h) = hist {
             h.observe(duration_secs);
         } else {
-            let mut write = self.histograms.write().unwrap_or_else(|e| e.into_inner());
+            let mut write = self
+                .histograms
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !write.contains_key(&label) && write.len() >= self.config.max_cardinality {
                 let overflow_label = "method=\"overflow\",path=\"overflow\"".to_string();
                 let entry = write
@@ -399,7 +403,7 @@ impl MetricsRegistry {
             let counters = self
                 .request_counters
                 .read()
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (key, count) in counters.iter() {
                 out.push_str(&format!("{} {}\n", key, count.load(Ordering::Relaxed)));
             }
@@ -409,7 +413,10 @@ impl MetricsRegistry {
         out.push_str("# HELP http_request_duration_seconds HTTP request latencies in seconds.\n");
         out.push_str("# TYPE http_request_duration_seconds histogram\n");
         {
-            let hists = self.histograms.read().unwrap_or_else(|e| e.into_inner());
+            let hists = self
+                .histograms
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (label, hist) in hists.iter() {
                 for (i, bucket) in hist.buckets.iter().enumerate() {
                     let count = hist.counts[i].load(Ordering::Relaxed);
@@ -435,7 +442,7 @@ impl MetricsRegistry {
             let counters = self
                 .custom_counters
                 .read()
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !counters.is_empty() {
                 out.push('\n');
                 for (key, count) in counters.iter() {
@@ -445,7 +452,10 @@ impl MetricsRegistry {
         }
 
         {
-            let gauges = self.custom_gauges.read().unwrap_or_else(|e| e.into_inner());
+            let gauges = self
+                .custom_gauges
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !gauges.is_empty() {
                 out.push('\n');
                 for (key, val) in gauges.iter() {
@@ -458,7 +468,7 @@ impl MetricsRegistry {
             let hists = self
                 .custom_histograms
                 .read()
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !hists.is_empty() {
                 out.push('\n');
                 for (key, hist) in hists.iter() {

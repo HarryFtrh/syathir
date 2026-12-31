@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// Trait defining `Searchable` behavior for document.
 pub trait Searchable: Send + Sync + 'static {
     fn index_name() -> &'static str;
 
@@ -9,6 +10,7 @@ pub trait Searchable: Send + Sync + 'static {
     fn to_searchable_value(&self) -> serde_json::Value;
 }
 
+/// `SearchDocument` type for document.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct SearchDocument {
     pub id: String,

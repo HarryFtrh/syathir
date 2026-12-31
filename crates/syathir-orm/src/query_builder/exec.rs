@@ -6,7 +6,7 @@ use syathir_core::{Result, SyathirError};
 use super::types::validate_ident_for_backend;
 use super::{KeysetPage, Page, QueryBuilder, SimplePage};
 
-impl<'a> QueryBuilder<'a> {
+impl QueryBuilder<'_> {
     pub async fn rows(self) -> Result<Vec<QueryResult>> {
         self.rows_ref().await
     }
@@ -89,12 +89,8 @@ impl<'a> QueryBuilder<'a> {
     pub async fn pluck<T: TryGetable>(mut self, col: &str) -> Result<Vec<T>> {
         let backend = self.conn.backend();
         let _ = validate_ident_for_backend(col, backend)?;
-        let alias = col
-            .trim()
-            .rsplit('.')
-            .next()
-            .unwrap_or(col.trim())
-            .to_string();
+        let trimmed = col.trim();
+        let alias = trimmed.rsplit('.').next().unwrap_or(trimmed).to_string();
         self.columns = vec![col.trim().to_string()];
         self.raw_selects.clear();
         let (sql, vals) = self.build_select(None)?;
@@ -113,12 +109,8 @@ impl<'a> QueryBuilder<'a> {
     pub async fn value<T: TryGetable>(mut self, col: &str) -> Result<Option<T>> {
         let backend = self.conn.backend();
         let _ = validate_ident_for_backend(col, backend)?;
-        let alias = col
-            .trim()
-            .rsplit('.')
-            .next()
-            .unwrap_or(col.trim())
-            .to_string();
+        let trimmed = col.trim();
+        let alias = trimmed.rsplit('.').next().unwrap_or(trimmed).to_string();
         self.columns = vec![col.trim().to_string()];
         self.raw_selects.clear();
         self.limit_val = Some(1);
@@ -151,12 +143,15 @@ impl<'a> QueryBuilder<'a> {
             if count == 0 {
                 break;
             }
-            total += count;
+            total = total.saturating_add(count);
             let keep_going = handler(rows).await?;
             if !keep_going || count < batch_size {
                 break;
             }
-            offset += batch_size;
+            let Some(next_offset) = offset.checked_add(batch_size) else {
+                break;
+            };
+            offset = next_offset;
         }
         Ok(total)
     }
@@ -190,7 +185,8 @@ impl<'a> QueryBuilder<'a> {
             if count == 0 {
                 break;
             }
-            let id_alias = id_col.trim().rsplit('.').next().unwrap_or(id_col.trim());
+            let trimmed_id = id_col.trim();
+            let id_alias = trimmed_id.rsplit('.').next().unwrap_or(trimmed_id);
             let next_cursor: i64 = rows
                 .last()
                 .ok_or_else(|| SyathirError::Internal("Empty batch".into()))?
@@ -348,14 +344,111 @@ impl<'a> QueryBuilder<'a> {
         self.count_ref().await
     }
 
-    pub async fn exists(self) -> Result<bool> {
-        Ok(self.count().await? > 0)
+    pub async fn exists(mut self) -> Result<bool> {
+        let backend = self.conn.backend();
+        let needs_subquery = self.distinct_flag
+            || !self.group_bys.is_empty()
+            || !self.havings.is_empty()
+            || !self.unions.is_empty()
+            || self.offset_val.is_some();
+        let (sql, vals) = if needs_subquery {
+            self.lock_mode = None;
+            if self.limit_val.is_none() && self.offset_val.is_none() {
+                self.orders.clear();
+                self.raw_orders.clear();
+            }
+            let (inner_sql, inner_vals) = self.build_select(None)?;
+            (
+                format!("SELECT 1 FROM ({inner_sql}) AS _syathir_exists LIMIT 1"),
+                inner_vals,
+            )
+        } else {
+            self.columns.clear();
+            self.raw_selects = vec!["1".to_string()];
+            self.window_selects.clear();
+            self.orders.clear();
+            self.raw_orders.clear();
+            self.lock_mode = None;
+            self.limit_val = Some(self.limit_val.map_or(1, |l| l.min(1)));
+            self.build_select(None)?
+        };
+        let row = self
+            .conn
+            .query_one(Statement::from_sql_and_values(backend, sql, vals))
+            .await?;
+        Ok(row.is_some())
+    }
+
+    fn build_aggregate_select(
+        &self,
+        col: &str,
+        agg_expr: impl FnOnce(&str) -> String,
+    ) -> Result<(String, Vec<crate::driver::Value>)> {
+        let backend = self.conn.backend();
+        let c = validate_ident_for_backend(col, backend)?;
+        let needs_subquery = self.distinct_flag
+            || !self.group_bys.is_empty()
+            || !self.havings.is_empty()
+            || !self.unions.is_empty()
+            || self.limit_val.is_some()
+            || self.offset_val.is_some();
+        if needs_subquery {
+            let mut sub = self.clone();
+            sub.lock_mode = None;
+            if sub.limit_val.is_none() && sub.offset_val.is_none() {
+                sub.orders.clear();
+                sub.raw_orders.clear();
+            }
+            let outer_col = if sub.columns.is_empty()
+                && sub.raw_selects.is_empty()
+                && sub.window_selects.is_empty()
+                && !sub.distinct_flag
+                && sub.unions.is_empty()
+            {
+                sub.raw_selects.push(format!("{c} AS _syathir_agg_col"));
+                "_syathir_agg_col".to_string()
+            } else {
+                let trimmed = col.trim();
+                let unqualified = trimmed.rsplit('.').next().unwrap_or(trimmed);
+                if !sub.columns.is_empty() && sub.unions.is_empty() {
+                    let already_projected = sub.columns.iter().any(|existing| {
+                        let t = existing.trim();
+                        if t == "*" || t.ends_with(".*") {
+                            return true;
+                        }
+                        let alias_or_col = t
+                            .rsplit_once(" AS ")
+                            .or_else(|| t.rsplit_once(" as "))
+                            .map_or(t, |(_, a)| a.trim());
+                        let existing_unqual = alias_or_col
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or(alias_or_col)
+                            .trim_matches('"')
+                            .trim_matches('`');
+                        existing_unqual.eq_ignore_ascii_case(unqualified)
+                    });
+                    if !already_projected {
+                        sub.columns.push(col.trim().to_string());
+                    }
+                }
+                validate_ident_for_backend(unqualified, backend)?
+            };
+            let (inner_sql, inner_vals) = sub.build_select(None)?;
+            let expr = agg_expr(&outer_col);
+            Ok((
+                format!("SELECT {expr} AS agg_val FROM ({inner_sql}) AS _syathir_agg"),
+                inner_vals,
+            ))
+        } else {
+            let expr = agg_expr(&c);
+            self.build_select(Some(&format!("{expr} AS agg_val")))
+        }
     }
 
     pub async fn sum(self, col: &str) -> Result<f64> {
         let backend = self.conn.backend();
-        let c = validate_ident_for_backend(col, backend)?;
-        let (sql, vals) = self.build_select(Some(&format!("SUM({c}) AS agg_val")))?;
+        let (sql, vals) = self.build_aggregate_select(col, |c| format!("SUM({c})"))?;
         let row = self
             .conn
             .query_one(Statement::from_sql_and_values(backend, sql, vals))
@@ -365,8 +458,7 @@ impl<'a> QueryBuilder<'a> {
 
     pub async fn avg(self, col: &str) -> Result<Option<f64>> {
         let backend = self.conn.backend();
-        let c = validate_ident_for_backend(col, backend)?;
-        let (sql, vals) = self.build_select(Some(&format!("AVG({c}) AS agg_val")))?;
+        let (sql, vals) = self.build_aggregate_select(col, |c| format!("AVG({c})"))?;
         let row = self
             .conn
             .query_one(Statement::from_sql_and_values(backend, sql, vals))
@@ -374,10 +466,55 @@ impl<'a> QueryBuilder<'a> {
         Ok(row.and_then(|r| r.f64("agg_val")))
     }
 
+    /// Exact-precision `SUM(col)` returned as [`crate::Decimal`] (avoids `f64` rounding drift
+    /// on financial / accounting totals). Returns `Decimal::zero()` when no rows match.
+    pub async fn sum_decimal(self, col: &str) -> Result<crate::Decimal> {
+        let backend = self.conn.backend();
+        let cast_type = match backend {
+            crate::driver::DatabaseBackend::MySql => "CHAR",
+            _ => "TEXT",
+        };
+        let (sql, vals) =
+            self.build_aggregate_select(col, |c| format!("CAST(SUM({c}) AS {cast_type})"))?;
+        let row = self
+            .conn
+            .query_one(Statement::from_sql_and_values(backend, sql, vals))
+            .await?;
+        match row.and_then(|r| r.str("agg_val")) {
+            Some(raw) if !raw.trim().is_empty() => raw
+                .trim()
+                .parse::<crate::Decimal>()
+                .map_err(|e| SyathirError::Database(format!("Invalid DECIMAL sum '{raw}': {e}"))),
+            _ => Ok(crate::Decimal::zero()),
+        }
+    }
+
+    /// Exact-precision `AVG(col)` returned as `Option<crate::Decimal>` (avoids `f64` drift).
+    pub async fn avg_decimal(self, col: &str) -> Result<Option<crate::Decimal>> {
+        let backend = self.conn.backend();
+        let cast_type = match backend {
+            crate::driver::DatabaseBackend::MySql => "CHAR",
+            _ => "TEXT",
+        };
+        let (sql, vals) =
+            self.build_aggregate_select(col, |c| format!("CAST(AVG({c}) AS {cast_type})"))?;
+        let row = self
+            .conn
+            .query_one(Statement::from_sql_and_values(backend, sql, vals))
+            .await?;
+        match row.and_then(|r| r.str("agg_val")) {
+            Some(raw) if !raw.trim().is_empty() => {
+                raw.trim().parse::<crate::Decimal>().map(Some).map_err(|e| {
+                    SyathirError::Database(format!("Invalid DECIMAL avg '{raw}': {e}"))
+                })
+            }
+            _ => Ok(None),
+        }
+    }
+
     pub async fn min<T: TryGetable>(self, col: &str) -> Result<Option<T>> {
         let backend = self.conn.backend();
-        let c = validate_ident_for_backend(col, backend)?;
-        let (sql, vals) = self.build_select(Some(&format!("MIN({c}) AS agg_val")))?;
+        let (sql, vals) = self.build_aggregate_select(col, |c| format!("MIN({c})"))?;
         let row = self
             .conn
             .query_one(Statement::from_sql_and_values(backend, sql, vals))
@@ -392,8 +529,7 @@ impl<'a> QueryBuilder<'a> {
 
     pub async fn max<T: TryGetable>(self, col: &str) -> Result<Option<T>> {
         let backend = self.conn.backend();
-        let c = validate_ident_for_backend(col, backend)?;
-        let (sql, vals) = self.build_select(Some(&format!("MAX({c}) AS agg_val")))?;
+        let (sql, vals) = self.build_aggregate_select(col, |c| format!("MAX({c})"))?;
         let row = self
             .conn
             .query_one(Statement::from_sql_and_values(backend, sql, vals))

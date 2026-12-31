@@ -7,7 +7,7 @@ use super::super::validate::validate_schema;
 
 #[test]
 fn test_vue_codegen_index_and_show() {
-    let input = r#"
+    let input = r"
 enum Status {
     ACTIVE
     INACTIVE
@@ -23,7 +23,7 @@ model Product {
     @timestamps
 }
 
-"#;
+";
     let ast = parse_str(input).unwrap();
     let schema = validate_schema(&ast).unwrap();
     let product = &schema.models[0];
@@ -198,7 +198,7 @@ fn test_modular_domain_driven_generation() {
 
 #[test]
 fn test_vue_excludes_sensitive_fields_from_types_and_views() {
-    let input = r#"
+    let input = r"
 model Account {
     id
     email string(120)
@@ -208,7 +208,7 @@ model Account {
     is_admin bool @default(false)
     permissions text?
 }
-"#;
+";
     let ast = parse_str(input).unwrap();
     let schema = validate_schema(&ast).unwrap();
     let account = &schema.models[0];
@@ -238,4 +238,64 @@ model Account {
         assert!(!body.contains("is_admin"));
         assert!(!body.contains("permissions"));
     }
+}
+
+#[test]
+fn test_vue_react_svelte_exclude_implicit_tenant_scope_columns() {
+    use super::super::codegen::react::{
+        generate_react_form, generate_react_index, generate_react_show,
+    };
+    use super::super::codegen::svelte::{
+        generate_svelte_form, generate_svelte_index, generate_svelte_show,
+    };
+
+    let input = r"
+model Product {
+    id
+    @tenant
+    name string(100)
+    price decimal(10, 2)
+}
+";
+    let ast = parse_str(input).unwrap();
+    let schema = validate_schema(&ast).unwrap();
+    let product = &schema.models[0];
+    let mgr = StubManager::new(".", None);
+
+    let ts = generate_ts_types(product, &schema.enums, &mgr);
+    let (_, create_part) = ts
+        .split_once("export interface CreateProductInput {")
+        .unwrap();
+    let (create_body, update_body) = create_part
+        .split_once("export interface UpdateProductInput {")
+        .unwrap();
+    assert!(!create_body.contains("tenant_id"));
+    assert!(!update_body.contains("tenant_id"));
+
+    for out in [
+        generate_vue_form(product, &schema.enums, &mgr),
+        generate_vue_index(product, &mgr),
+        generate_vue_show(product, &mgr),
+        generate_svelte_form(product),
+        generate_svelte_index(product),
+        generate_svelte_show(product),
+    ] {
+        assert!(
+            !out.contains("tenant_id"),
+            "implicit @tenant column must not leak into frontend forms/views"
+        );
+    }
+
+    let react_form = generate_react_form(product, &schema.enums);
+    assert!(!react_form.contains("id=\"tenant_id\""));
+    assert!(!react_form.contains("data.tenant_id"));
+    assert!(!react_form.contains("setData('tenant_id'"));
+
+    let react_index = generate_react_index(product);
+    assert!(!react_index.contains("item.tenant_id"));
+    assert!(!react_index.contains("Tenant Id"));
+
+    let react_show = generate_react_show(product);
+    assert!(!react_show.contains("item.tenant_id"));
+    assert!(!react_show.contains("Tenant Id"));
 }

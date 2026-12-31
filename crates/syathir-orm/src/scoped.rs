@@ -1,12 +1,12 @@
 use crate::db::{
-    apply_postgres_rls_scopes, is_retryable_tx_error, validate_scope_pairs, Backend, Db,
-    IsolationLevel, TxOptions,
+    apply_postgres_rls_scopes, apply_tx_options, is_retryable_tx_error, validate_scope_pairs,
+    Backend, Db, TxOptions,
 };
-use std::time::Duration;
 use crate::driver::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, TransactionTrait,
 };
 use crate::query_builder::{DbExec, QueryConn};
+use std::time::Duration;
 use syathir_core::scope::IsolationScopes;
 use syathir_core::{Result, SyathirError};
 
@@ -35,6 +35,31 @@ pub struct ScopedTx {
     string_scopes: Vec<String>,
 }
 
+/// Optional Axum extension listing scope keys/columns whose database columns are `TEXT`/`VARCHAR`
+/// (e.g. `StringScopeColumns::new(["tenant_id", "branch_id"])`).
+///
+/// When installed as a router `Extension(StringScopeColumns)` (or configured via the
+/// `SYATHIR_STRING_SCOPES` comma-separated environment variable), the [`ScopedDb`] extractor
+/// marks matching scopes as string scopes so all-digit values stay bound as SQL `TEXT`.
+#[derive(Debug, Clone, Default)]
+pub struct StringScopeColumns(pub Vec<String>);
+
+impl StringScopeColumns {
+    pub fn new<I, S>(cols: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self(
+            cols.into_iter()
+                .map(Into::into)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+        )
+    }
+}
+
 pub(crate) fn scope_key_matches(stored: &str, candidate: &str) -> bool {
     stored.eq_ignore_ascii_case(candidate)
         || candidate
@@ -43,6 +68,29 @@ pub(crate) fn scope_key_matches(stored: &str, candidate: &str) -> bool {
         || stored
             .strip_suffix("_id")
             .is_some_and(|base| candidate.eq_ignore_ascii_case(base))
+}
+
+fn value_as_i64(v: &crate::Value) -> Option<i64> {
+    match v {
+        crate::Value::TinyInt(Some(n)) => Some(i64::from(*n)),
+        crate::Value::SmallInt(Some(n)) => Some(i64::from(*n)),
+        crate::Value::Int(Some(n)) => Some(i64::from(*n)),
+        crate::Value::BigInt(Some(n)) => Some(*n),
+        _ => None,
+    }
+}
+
+/// Compare two scope [`crate::Value`]s with integer widening so `Value::Int(Some(42))`
+/// matches `Value::BigInt(Some(42))` while still rejecting type mismatches like
+/// `Value::String("42")` vs `Value::BigInt(42)`.
+pub(crate) fn values_scope_equal(a: &crate::Value, b: &crate::Value) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Some(ia), Some(ib)) = (value_as_i64(a), value_as_i64(b)) {
+        return ia == ib;
+    }
+    false
 }
 
 impl DbExec for ScopedDb {
@@ -146,7 +194,7 @@ impl ScopedDb {
             .iter_mut()
             .find(|(k, _)| scope_key_matches(k, &clean_k))
         {
-            existing.0 = clean_k.clone();
+            existing.0.clone_from(&clean_k);
             existing.1 = clean_v;
         } else {
             self.scopes.push((clean_k.clone(), clean_v));
@@ -159,6 +207,27 @@ impl ScopedDb {
             self.string_scopes.push(clean_k);
         }
         Ok(self)
+    }
+
+    /// Mark one or more scope keys/columns as SQL string scopes (`TEXT`/`VARCHAR`) without
+    /// changing their values.
+    pub fn with_string_scope_columns<I, S>(mut self, cols: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for raw in cols {
+            let clean = raw.into().trim().to_string();
+            if !clean.is_empty()
+                && !self
+                    .string_scopes
+                    .iter()
+                    .any(|k| scope_key_matches(k, &clean))
+            {
+                self.string_scopes.push(clean);
+            }
+        }
+        self
     }
 
     /// Start a scoped [`crate::QueryBuilder`] on `table` with all active isolation scopes
@@ -219,31 +288,12 @@ impl ScopedDb {
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
 
-        if self.backend() == Backend::Postgres {
-            let sql = opts.postgres_set_transaction_sql();
-            txn.execute_unprepared(&sql)
-                .await
-                .map_err(|e| SyathirError::Database(e.to_string()))?;
-            for timeout_sql in opts.postgres_timeout_sqls() {
-                txn.execute_unprepared(&timeout_sql)
-                    .await
-                    .map_err(|e| SyathirError::Database(e.to_string()))?;
-            }
+        let backend = self.backend();
+        apply_tx_options(&txn, backend, &opts).await?;
+        if backend == Backend::Postgres {
             apply_postgres_rls_scopes(&txn, &self.scopes).await?;
         } else {
-            if opts.read_only
-                || opts.isolation != IsolationLevel::ReadCommitted
-                || opts.lock_timeout.is_some()
-                || opts.statement_timeout.is_some()
-            {
-                tracing::warn!(
-                    backend = self.backend().as_str(),
-                    isolation = ?opts.isolation,
-                    read_only = opts.read_only,
-                    "TxOptions isolation/read_only/timeout settings are only enforced on PostgreSQL"
-                );
-            }
-            crate::db::warn_rls_unsupported_once(self.backend());
+            crate::db::warn_rls_unsupported_once(backend);
         }
 
         let scoped_tx = ScopedTx {
@@ -368,18 +418,31 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ScopedDb {
             axum::http::StatusCode::FORBIDDEN,
             "Missing required tenant/isolation scope for ScopedDb",
         ))?;
-        db.scoped_isolation(iso).map_err(|_| {
+        let mut scoped = db.scoped_isolation(iso).map_err(|_| {
             (
                 axum::http::StatusCode::FORBIDDEN,
                 "Invalid or empty tenant/isolation scope for ScopedDb",
             )
-        })
+        })?;
+        if let Some(cols) = parts.extensions.get::<StringScopeColumns>() {
+            scoped = scoped.with_string_scope_columns(cols.0.iter().cloned());
+        }
+        if let Ok(env_cols) = std::env::var("SYATHIR_STRING_SCOPES") {
+            let parsed = env_cols
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            scoped = scoped.with_string_scope_columns(parsed);
+        }
+        Ok(scoped)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "sqlite")]
     use crate::sql::SqlExt;
 
     #[test]
@@ -409,6 +472,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn scoped_db_transaction_with_options_enforces_scope_and_rollback() {
         let db = Db::memory().await.unwrap();
@@ -469,7 +533,10 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(count_seen, 2, "tenant 1 must see only its own 2 rows, never tenant 2");
+        assert_eq!(
+            count_seen, 2,
+            "tenant 1 must see only its own 2 rows, never tenant 2"
+        );
 
         // Returning Err from transaction_with_options must roll back all writes.
         let rollback_res: Result<()> = t1
@@ -497,10 +564,17 @@ mod tests {
         assert_eq!(rolled_back, 0, "failed ScopedTx must roll back writes");
 
         // Tenant 2's row must remain completely untouched.
-        let t2_rows = db.for_tenant("2").unwrap().table("invoices").count().await.unwrap();
+        let t2_rows = db
+            .for_tenant("2")
+            .unwrap()
+            .table("invoices")
+            .count()
+            .await
+            .unwrap();
         assert_eq!(t2_rows, 1);
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn scoped_db_transaction_serializable_retry_retries_transient_and_aborts_non_retryable() {
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -569,6 +643,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn scoped_db_with_string_scope_binds_numeric_string_and_overrides_existing() {
         let db = Db::memory().await.unwrap();
@@ -587,7 +662,10 @@ mod tests {
         assert!(scoped.is_string_scope("tenant"));
         assert!(scoped.is_string_scope("tenant_id"));
         assert_eq!(scoped.scopes().len(), 1);
-        assert_eq!(scoped.scopes()[0], ("tenant_id".to_string(), "12345".to_string()));
+        assert_eq!(
+            scoped.scopes()[0],
+            ("tenant_id".to_string(), "12345".to_string())
+        );
 
         // Numeric BigInt insert must fail closed because with_string_scope locked tenant_id as String.
         let wrong_type = scoped

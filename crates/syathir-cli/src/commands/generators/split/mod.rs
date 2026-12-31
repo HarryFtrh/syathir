@@ -125,7 +125,7 @@ tokio = {{ version = "1", features = ["full"] }}
     fs::write(
         svc.join("SPLIT.md"),
         format!(
-            r#"# Split: `{slug}`
+            r"# Split: `{slug}`
 
 Extracted from the Syathir modular monolith.
 
@@ -144,7 +144,7 @@ Extracted from the Syathir modular monolith.
 5. Enable mTLS / service-to-service auth between the monolith and this service beyond localhost.
 
 Other modules stay in the monolith — only `{slug}` moves.
-"#,
+",
             check_cfg.modules_dir, check_cfg.modules_dir
         ),
     )?;

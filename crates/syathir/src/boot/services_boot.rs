@@ -44,20 +44,15 @@ pub(super) async fn boot_feature_flags(app: App, ctx: &BootCtx<'_>) -> syathir_c
         "redis" => {
             #[cfg(feature = "redis")]
             {
-                let redis_url = config.cache.redis_url.as_deref().ok_or_else(|| {
-                    syathir_core::SyathirError::Config(
-                        "FEATURE_DRIVER=redis requires REDIS_URL to be configured".into(),
-                    )
-                })?;
-                let drv = syathir_services::feature::RedisFeatureDriver::connect(redis_url)
+                let redis_url = infra_boot::resolve_redis_url(config, "FEATURE_DRIVER=redis")?;
+                let drv = syathir_services::feature::RedisFeatureDriver::connect(&redis_url)
                     .map_err(syathir_core::SyathirError::Config)?;
                 syathir_services::feature::FeatureManager::with_driver(std::sync::Arc::new(drv))
             }
             #[cfg(not(feature = "redis"))]
             {
                 return Err(syathir_core::SyathirError::Config(
-                    "FEATURE_DRIVER=redis requires the `redis` feature to be enabled"
-                        .into(),
+                    "FEATURE_DRIVER=redis requires the `redis` feature to be enabled".into(),
                 ));
             }
         }
@@ -133,20 +128,16 @@ pub(super) async fn boot_schedule(app: App, ctx: &BootCtx<'_>) -> syathir_core::
         "redis" => {
             #[cfg(feature = "redis")]
             {
-                let redis_url = config.cache.redis_url.as_deref().ok_or_else(|| {
-                    syathir_core::SyathirError::Config(
-                        "SCHEDULE_LOCK_DRIVER=redis requires REDIS_URL to be configured".into(),
-                    )
-                })?;
+                let redis_url =
+                    infra_boot::resolve_redis_url(config, "SCHEDULE_LOCK_DRIVER=redis")?;
                 let driver =
-                    syathir_services::schedule::RedisScheduleLockDriver::from_url(redis_url)?;
+                    syathir_services::schedule::RedisScheduleLockDriver::from_url(&redis_url)?;
                 scheduler = scheduler.with_lock_driver(std::sync::Arc::new(driver));
             }
             #[cfg(not(feature = "redis"))]
             {
                 return Err(syathir_core::SyathirError::Config(
-                    "SCHEDULE_LOCK_DRIVER=redis requires the `redis` feature to be enabled"
-                        .into(),
+                    "SCHEDULE_LOCK_DRIVER=redis requires the `redis` feature to be enabled".into(),
                 ));
             }
         }
@@ -227,7 +218,7 @@ pub(super) async fn boot_schedule(app: App, ctx: &BootCtx<'_>) -> syathir_core::
                 println!("No scheduled tasks configured.");
                 return Ok(());
             };
-            let sub = args.first().map(String::as_str).unwrap_or("run");
+            let sub = args.first().map_or("run", String::as_str);
             match sub {
                 "list" => {
                     for (name, trigger) in sched.describe() {
@@ -273,7 +264,7 @@ pub(super) async fn boot_schedule(app: App, ctx: &BootCtx<'_>) -> syathir_core::
 pub(super) async fn boot_search(app: App, ctx: &BootCtx<'_>) -> syathir_core::Result<App> {
     let config = ctx.config;
     #[cfg(feature = "orm")]
-    let search = if config.search.driver.eq_ignore_ascii_case("database") {
+    let search = if config.search.driver.trim().eq_ignore_ascii_case("database") {
         if let Some(ref db) = ctx.maybe_db {
             let engine = syathir_services::search::DatabaseEngine::new(db.conn.clone());
             if ctx.auto_ensure_tables {

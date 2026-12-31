@@ -15,7 +15,7 @@ pub fn compute_etag(bytes: &[u8]) -> String {
     let hash = hasher.finalize();
     let hex = hash[..16]
         .iter()
-        .map(|b| format!("{:02x}", b))
+        .map(|b| format!("{b:02x}"))
         .collect::<String>();
     format!("W/\"{hex}\"")
 }
@@ -88,7 +88,7 @@ pub async fn etag_middleware(req: Request, next: Next) -> Response {
         .headers()
         .get(IF_NONE_MATCH)
         .and_then(|h| h.to_str().ok())
-        .map(|s| s.to_string());
+        .map(std::string::ToString::to_string);
 
     let response = next.run(req).await;
 

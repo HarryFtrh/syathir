@@ -332,7 +332,7 @@ async fn test_local_disk_put_stream_enforces_max_bytes_and_cleans_temp() {
     if bad_dir.exists() {
         let leftovers: Vec<_> = std::fs::read_dir(&bad_dir)
             .unwrap()
-            .filter_map(|e| e.ok())
+            .filter_map(std::result::Result::ok)
             .collect();
         assert!(
             leftovers.is_empty(),

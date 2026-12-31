@@ -12,7 +12,7 @@ mod sql_audit_tests {
         fs::create_dir_all(&mig_dir).unwrap();
         fs::write(
             mig_dir.join("001_users.sql"),
-            r#"
+            r"
 -- migrate:up
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY,
@@ -21,17 +21,17 @@ CREATE TABLE IF NOT EXISTS users (
 );
 -- migrate:down
 DROP TABLE users;
-"#,
+",
         )
         .unwrap();
         fs::write(
             mig_dir.join("002_alter_users.sql"),
-            r#"
+            r"
 -- migrate:up
 ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'member';
 ALTER TABLE users DROP COLUMN age;
 ALTER TABLE users RENAME COLUMN email TO primary_email;
-"#,
+",
         )
         .unwrap();
 
@@ -52,11 +52,11 @@ ALTER TABLE users RENAME COLUMN email TO primary_email;
         fs::create_dir_all(root.join("db/migrations")).unwrap();
         fs::write(
             root.join("db/migrations/001_init.sql"),
-            r#"
+            r"
 -- migrate:up
 CREATE TABLE users (id BIGINT PRIMARY KEY, email TEXT NOT NULL);
 CREATE TABLE orders (id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL);
-"#,
+",
         )
         .unwrap();
 
@@ -264,7 +264,11 @@ pub async fn webhook_ok(
         );
         assert_eq!(
             strip_sql_comments("SELECT 'café 日本語 🚀' -- drop me\n/* and me */ FROM t"),
-            "SELECT 'café 日本語 🚀'  FROM t"
+            "SELECT 'café 日本語 🚀' \n  FROM t"
+        );
+        assert_eq!(
+            strip_sql_comments("SELECT id--note\nFROM/*c*/users"),
+            "SELECT id\nFROM users"
         );
         let kept = strip_cfg_test_blocks("let a = r#\"#[cfg(test)] mod fake { }\"#;");
         assert!(kept.contains("mod fake"));
@@ -274,5 +278,43 @@ pub async fn webhook_ok(
         assert!(stripped.contains("pub fn keep()"));
         assert!(!stripped.contains("fn t2()"));
         assert!(stripped.contains("pub fn after()"));
+    }
+
+    #[test]
+    fn parse_create_table_skips_mysql_inline_index_clauses() {
+        let sql = r"
+CREATE TABLE invoices (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    code VARCHAR(40) NOT NULL,
+    INDEX idx_invoices_tenant_id (tenant_id),
+    KEY idx_invoices_code (code),
+    FULLTEXT idx_invoices_ft (code)
+);
+";
+        let mut catalog = MigrationCatalog::default();
+        parse_create_table(sql, &mut catalog);
+        let cols = catalog.tables.get("invoices").expect("invoices table");
+        assert!(cols.contains("id"));
+        assert!(cols.contains("tenant_id"));
+        assert!(cols.contains("code"));
+        assert!(!cols.contains("index"));
+        assert!(!cols.contains("key"));
+        assert!(!cols.contains("fulltext"));
+    }
+
+    #[test]
+    fn parse_alter_table_handles_short_names_matching_if_exists_or_only() {
+        let mut catalog = MigrationCatalog::default();
+        parse_alter_table(
+            "ALTER TABLE IF EXISTS ex ADD COLUMN status TEXT;",
+            &mut catalog,
+        );
+        let ex_cols = catalog.tables.get("ex").expect("ex table");
+        assert!(ex_cols.contains("status"));
+
+        parse_alter_table("ALTER TABLE ONLY on ADD COLUMN flag BOOLEAN;", &mut catalog);
+        let on_cols = catalog.tables.get("on").expect("on table");
+        assert!(on_cols.contains("flag"));
     }
 }

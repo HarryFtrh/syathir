@@ -97,7 +97,7 @@ fn test_module_boundary_api_variants_comments_grouped_and_super() {
     fs::write(inv.join("mod.rs"), "pub mod api;\n").unwrap();
     fs::write(
         sales.join("mod.rs"),
-        r#"
+        r"
 // use crate::modules::inventory::internal_secret;
 use crate::modules::inventory::api;
 use crate::modules::inventory::api as inv_api;
@@ -105,7 +105,7 @@ use crate::modules::inventory::api::reserve;
 use crate::modules::inventory::{api};
 use super::inventory::api as rel_api;
 use super::local_helper::foo;
-"#,
+",
     )
     .unwrap();
 
@@ -389,13 +389,13 @@ fn test_ast_catches_module_aliases_and_inline_paths() {
     // 1. Alias to crate::modules via `{self as m}`
     fs::write(
         orders.join("mod.rs"),
-        r#"
+        r"
 pub mod api;
 use crate::modules::{self as m};
 fn f() {
     m::other::models::Secret::get();
 }
-"#,
+",
     )
     .unwrap();
     let mut alias_root_report = DiagnosticReport::default();
@@ -412,13 +412,13 @@ fn f() {
     // 2. Alias to sibling module `use crate::modules::other as o;`
     fs::write(
         orders.join("mod.rs"),
-        r#"
+        r"
 pub mod api;
 use crate::modules::other as o;
 fn ok() {
     o::api::allowed();
 }
-"#,
+",
     )
     .unwrap();
     let mut alias_ok_report = DiagnosticReport::default();
@@ -431,13 +431,13 @@ fn ok() {
 
     fs::write(
         orders.join("mod.rs"),
-        r#"
+        r"
 pub mod api;
 use crate::modules::other as o;
 fn bad(_s: o::models::Secret) {
     o::models::Secret::get();
 }
-"#,
+",
     )
     .unwrap();
     let mut alias_bad_report = DiagnosticReport::default();
@@ -451,12 +451,12 @@ fn bad(_s: o::models::Secret) {
     // 3. Direct inline ExprPath and TypePath without `use`
     fs::write(
         orders.join("mod.rs"),
-        r#"
+        r"
 pub mod api;
 fn inline_bypass(_x: crate::modules::other::models::Foo) {
     crate::modules::other::models::Foo::leak();
 }
-"#,
+",
     )
     .unwrap();
     let mut inline_report = DiagnosticReport::default();
@@ -537,14 +537,14 @@ fn test_ast_mod_rs_visibility_and_reexport_leaks() {
 
     fs::write(
         orders.join("mod.rs"),
-        r#"
+        r"
 pub mod api;
 pub(crate) mod models;
 pub(super) mod services;
 pub use models::*;
 pub use self::repository::*;
 pub(crate) use models::Order;
-"#,
+",
     )
     .unwrap();
 
@@ -590,13 +590,13 @@ fn test_ast_enforces_boundaries_for_custom_modules_dir() {
     fs::write(billing.join("mod.rs"), "pub mod api;\n").unwrap();
     fs::write(
         orders.join("mod.rs"),
-        r#"
+        r"
 pub mod api;
 use crate::domains::{self as d};
 fn bad() {
     d::billing::models::Invoice::secret();
 }
-"#,
+",
     )
     .unwrap();
 

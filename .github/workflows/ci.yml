@@ -36,8 +36,11 @@ jobs:
       - name: Verify Formatting (rustfmt)
         run: cargo fmt --all -- --check
 
-      - name: Verify Code Compilation (Minimal Feature Profile)
-        run: cargo check -p syathir --no-default-features --features minimal
+      - name: Verify Code Compilation (Lean Microservice Profile)
+        run: cargo check -p syathir --no-default-features --features postgres
+
+      - name: Verify Code Compilation (Opt-In GraphQL & gRPC Transports)
+        run: cargo check -p syathir --features "graphql,grpc"
 
       - name: Verify Code Compilation (Default Features)
         run: cargo check --workspace --all-targets
@@ -45,8 +48,8 @@ jobs:
       - name: Verify Code Compilation (All Features & Cloud Drivers)
         run: cargo check --workspace --all-targets --all-features
 
-      - name: Run Clippy Lints (Zero Warnings)
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Run Clippy Lints (Zero Warnings + Async/Future Safety)
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::large_futures -W clippy::await_holding_lock -W clippy::await_holding_refcell_ref
 
       - name: Verify Rustdoc Builds Cleanly
         env:
@@ -105,6 +108,13 @@ jobs:
           TEST_POSTGRES_URL: postgres://syathir:syathir_ci_password@127.0.0.1:5432/syathir_test
           TEST_REDIS_URL: redis://127.0.0.1:6379/0
         run: cargo test -p syathir --test postgres_redis_integration --features full -- --nocapture
+
+      - name: Run Production Soak, Slowloris & 100k-Row EXPLAIN Suite
+        env:
+          TEST_POSTGRES_URL: postgres://syathir:syathir_ci_password@127.0.0.1:5432/syathir_test
+          TEST_REDIS_URL: redis://127.0.0.1:6379/0
+          SOAK_DURATION_SECS: "15"
+        run: cargo test --release -p syathir --test prod_soak_sustain --features "full,testing" -- --test-threads=1 --nocapture
 
   integration-clickhouse-elasticsearch:
     name: Live ClickHouse 24 & Elasticsearch 8 Integration Tests

@@ -12,6 +12,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::telemetry::otlp::{OtlpConfig, OtlpLayer};
 
+/// Enumeration of `LogFormat` variants for subscriber.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogFormat {
     Pretty,
@@ -21,6 +22,7 @@ pub enum LogFormat {
     Compact,
 }
 
+/// Configuration options for `TelemetryConfig` in subscriber.
 #[derive(Debug, Clone)]
 pub struct TelemetryConfig {
     pub format: LogFormat,
@@ -111,7 +113,7 @@ impl TelemetryConfig {
     pub fn from_app_config(cfg: &syathir_core::AppConfig) -> Self {
         let format_str = syathir_core::env_or(
             "LOG_FORMAT",
-            if cfg.server.env.is_production() {
+            if cfg.server.env.is_production_like() {
                 "json"
             } else {
                 "pretty"

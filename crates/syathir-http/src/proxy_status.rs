@@ -5,6 +5,7 @@ use axum::response::Response;
 
 pub const HEADER_PROXY_STATUS: &str = "proxy-status";
 
+/// Error variants for proxy status error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProxyStatusError {
     DnsTimeout,
@@ -50,6 +51,7 @@ impl fmt::Display for ProxyStatusError {
     }
 }
 
+/// `ProxyStatus` type for proxy status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyStatus {
     pub proxy_name: String,
@@ -100,16 +102,19 @@ impl fmt::Display for ProxyStatus {
             write!(f, "; error={err}")?;
         }
         if let Some(ref hop) = self.next_hop {
-            write!(f, "; next-hop=\"{hop}\"")?;
+            let escaped = hop.replace('\\', "\\\\").replace('"', "\\\"");
+            write!(f, "; next-hop=\"{escaped}\"")?;
         }
         if let Some(ref det) = self.details {
-            write!(f, "; details=\"{det}\"")?;
+            let escaped = det.replace('\\', "\\\\").replace('"', "\\\"");
+            write!(f, "; details=\"{escaped}\"")?;
         }
 
         Ok(())
     }
 }
 
+/// Trait defining `WithProxyStatus` behavior for proxy status.
 pub trait WithProxyStatus {
     fn with_proxy_status(self, ps: ProxyStatus) -> Self;
 }
@@ -139,6 +144,17 @@ mod tests {
         assert_eq!(
             s,
             "syathir; error=connection_refused; next-hop=\"db-primary.internal:5432\"; details=\"postgres pool connection timed out\""
+        );
+    }
+
+    #[test]
+    fn test_proxy_status_escapes_quoted_strings() {
+        let ps = ProxyStatus::new("syathir")
+            .next_hop("edge\"1\\a")
+            .details("timeout \"hard\" \\ retry");
+        assert_eq!(
+            ps.to_string(),
+            "syathir; next-hop=\"edge\\\"1\\\\a\"; details=\"timeout \\\"hard\\\" \\\\ retry\""
         );
     }
 }

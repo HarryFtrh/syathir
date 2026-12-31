@@ -3,6 +3,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use syathir_core::SyathirError;
 
+/// Enumeration of `BackoffStrategy` variants for retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackoffStrategy {
@@ -12,6 +13,7 @@ pub enum BackoffStrategy {
     Exponential,
 }
 
+/// Enumeration of `RetryCondition` variants for retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RetryCondition {
@@ -40,6 +42,7 @@ impl RetryCondition {
     }
 }
 
+/// `RetryPolicy` type for retry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetryPolicy {
     pub max_attempts: u32,

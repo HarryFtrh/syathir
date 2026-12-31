@@ -145,11 +145,11 @@ To prevent `AppFramework` from becoming a monolithic "god trait", Syathir splits
 - `AppDatabaseExt`: Database connection pool registration (`app.with_database(db)`). Feature: `orm`.
 - `AppAuthExt`: Authentication engine and service container integration. Feature: `auth`.
 - `AppInertiaExt`: Inertia.js configuration and SSR assets. Feature: `inertia`.
-- `AppViewExt`: Template rendering and view engine. Feature: `view`.
-- `AppMailExt`: Mail driver and queue dispatching. Feature: `mail`.
-- `AppStorageExt`: Object storage disks (Local, S3). Feature: `storage`.
-- `AppQueueExt`: Job processing and worker pools. Feature: `queue`.
-- `AppNotifyExt`: Multi-channel notification delivery. Feature: `notify`.
+- `AppViewExt`: Template rendering and view engine. Feature: `inertia`.
+- `AppMailExt`: Mail driver and queue dispatching. Feature: `services`.
+- `AppStorageExt`: Object storage disks (Local, S3). Feature: `services`.
+- `AppQueueExt`: Job processing and worker pools. Feature: `services`.
+- `AppNotifyExt`: Multi-channel notification delivery. Feature: `services`.
 
 Developers can import specific traits or use `syathir::prelude::*` for seamless extension access.
 
@@ -312,11 +312,11 @@ Untuk mencegah `AppFramework` menjadi "god trait" monolitik, Syathir memecah kem
 - `AppDatabaseExt`: Registrasi pool koneksi database (`app.with_database(db)`). Feature: `orm`.
 - `AppAuthExt`: Integrasi engine autentikasi dan service auth. Feature: `auth`.
 - `AppInertiaExt`: Konfigurasi Inertia.js dan rendering SSR. Feature: `inertia`.
-- `AppViewExt`: Template engine dan rendering view HTML. Feature: `view`.
-- `AppMailExt`: Driver pengiriman email dan antrean email. Feature: `mail`.
-- `AppStorageExt`: Disk penyimpanan objek (Local, S3). Feature: `storage`.
-- `AppQueueExt`: Pemrosesan antrean job latar belakang. Feature: `queue`.
-- `AppNotifyExt`: Pengiriman notifikasi multi-kanal. Feature: `notify`.
+- `AppViewExt`: Template engine dan rendering view HTML. Feature: `inertia`.
+- `AppMailExt`: Driver pengiriman email dan antrean email. Feature: `services`.
+- `AppStorageExt`: Disk penyimpanan objek (Local, S3). Feature: `services`.
+- `AppQueueExt`: Pemrosesan antrean job latar belakang. Feature: `services`.
+- `AppNotifyExt`: Pengiriman notifikasi multi-kanal. Feature: `services`.
 
 Developer dapat mengimpor trait spesifik yang dibutuhkan atau mengimpor `syathir::prelude::*` untuk akses instan ke seluruh ekstensi aktif.
 

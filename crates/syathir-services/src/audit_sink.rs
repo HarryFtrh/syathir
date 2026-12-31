@@ -77,7 +77,7 @@ impl AuditFileSink {
                 .await
             {
                 Ok(f) => {
-                    let len = f.metadata().await.map(|m| m.len()).unwrap_or(0);
+                    let len = f.metadata().await.map_or(0, |m| m.len());
                     Some((f, len))
                 }
                 Err(e) => {
@@ -104,7 +104,7 @@ impl AuditFileSink {
                             }
                             match open_append(path.clone()).await {
                                 Ok(f) => {
-                                    let len = f.metadata().await.map(|m| m.len()).unwrap_or(0);
+                                    let len = f.metadata().await.map_or(0, |m| m.len());
                                     file_state = Some((f, len));
                                 }
                                 Err(e) => {
@@ -135,7 +135,7 @@ impl AuditFileSink {
                             pending_rotation = false;
                             match open_append(path.clone()).await {
                                 Ok(f) => {
-                                    let len = f.metadata().await.map(|m| m.len()).unwrap_or(0);
+                                    let len = f.metadata().await.map_or(0, |m| m.len());
                                     file_state = Some((f, len));
                                 }
                                 Err(e) => {

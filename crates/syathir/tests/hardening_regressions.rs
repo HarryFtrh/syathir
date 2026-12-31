@@ -1083,7 +1083,10 @@ async fn auto_crud_enforces_updated_at_bump_mass_assignment_and_tenant_isolation
         .unwrap()
         .unwrap();
     assert_eq!(row.name, "Renamed");
-    assert_eq!(row.tenant_id, 10, "tenant_id mass-assignment must be stripped");
+    assert_eq!(
+        row.tenant_id, 10,
+        "tenant_id mass-assignment must be stripped"
+    );
     assert_eq!(
         row.created_at, "2020-01-01T00:00:00Z",
         "created_at mass-assignment must be stripped"
@@ -1114,4 +1117,91 @@ async fn auto_crud_enforces_updated_at_bump_mass_assignment_and_tenant_isolation
     del_req.extensions_mut().insert(t10);
     let del_resp = router.oneshot(del_req).await.unwrap();
     assert_eq!(del_resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[test]
+fn v320_record_derive_exposes_compile_time_columns_const() {
+    assert_eq!(ScopedDoc::COLUMNS, &["id", "tenant_id", "title"]);
+    assert_eq!(ScopedDoc::COL_ID, "id");
+    assert_eq!(ScopedDoc::COL_TENANT_ID, "tenant_id");
+    assert_eq!(ScopedDoc::COL_TITLE, "title");
+    assert_eq!(PlainDoc::COLUMNS, &["id", "title"]);
+}
+
+#[tokio::test]
+async fn v320_background_tasks_cancel_and_drain_gracefully_and_respect_timeout() {
+    let tasks = syathir::core::BackgroundTasks::new();
+    let drained = Arc::new(AtomicUsize::new(0));
+    let d1 = drained.clone();
+    let token = tasks.token();
+
+    tasks.spawn(async move {
+        token.cancelled().await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        d1.fetch_add(1, Ordering::SeqCst);
+    });
+
+    assert!(!tasks.token().is_cancelled());
+    let clean = tasks.cancel_and_drain(Duration::from_secs(2)).await;
+    assert!(clean, "cooperative task must drain cleanly");
+    assert!(tasks.token().is_cancelled());
+    assert_eq!(drained.load(Ordering::SeqCst), 1);
+
+    // A non-cooperative task must hit the drain timeout and return false.
+    let stuck_tasks = syathir::core::BackgroundTasks::new();
+    stuck_tasks.spawn(async {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    });
+    let timed_out = stuck_tasks
+        .cancel_and_drain(Duration::from_millis(40))
+        .await;
+    assert!(!timed_out, "stuck task should time out cancel_and_drain");
+}
+
+#[tokio::test]
+async fn v320_app_state_exposes_background_tasks_handle() {
+    let app = App::new();
+    let tasks = app.state().tasks.clone();
+    let ran = Arc::new(AtomicUsize::new(0));
+    let r1 = ran.clone();
+    tasks.spawn(async move {
+        r1.fetch_add(1, Ordering::SeqCst);
+    });
+    assert!(tasks.cancel_and_drain(Duration::from_secs(1)).await);
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn v320_record_verify_schema_and_typed_query_builder_columns() {
+    let db = Db::memory().await.unwrap();
+    // Missing table must fail verify_schema.
+    assert!(PlainDoc::verify_schema(&db).await.is_err());
+
+    // Table with missing column `title` must fail verify_schema.
+    db.exec("CREATE TABLE plain_docs (id INTEGER PRIMARY KEY)", ())
+        .await
+        .unwrap();
+    assert!(PlainDoc::verify_schema(&db).await.is_err());
+
+    // Complete schema passes verify_schema.
+    db.exec("ALTER TABLE plain_docs ADD COLUMN title TEXT NOT NULL", ())
+        .await
+        .unwrap();
+    PlainDoc::verify_schema(&db).await.unwrap();
+
+    db.exec(
+        "INSERT INTO plain_docs (id, title) VALUES (1, 'alpha'), (2, 'beta')",
+        (),
+    )
+    .await
+    .unwrap();
+
+    let rows = db
+        .table(PlainDoc::TABLE)
+        .where_col_eq(PlainDoc::C_TITLE, "beta")
+        .order_col_desc(PlainDoc::C_ID)
+        .rows()
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
 }

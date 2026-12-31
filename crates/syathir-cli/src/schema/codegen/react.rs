@@ -1,7 +1,8 @@
 use super::super::ir::{Enum, Model, ResolvedType};
 use super::sql::to_snake_plural;
 use super::{
-    field_to_ts_type, is_editable_field, is_sensitive_secret_field, resolve_pk_name, to_title,
+    field_to_ts_type, is_editable_field_for_model, is_model_scope_field, is_sensitive_secret_field,
+    resolve_pk_name, to_title,
 };
 
 fn resolve_react_pk_name(model: &Model) -> String {
@@ -30,7 +31,7 @@ pub fn generate_react_index(model: &Model) -> String {
             field_to_ts_type(f, false)
         ));
 
-        if f.name == "deleted_at" || f.scope.is_some() {
+        if f.name == "deleted_at" || is_model_scope_field(model, f) {
             continue;
         }
         let col_title = to_title(&f.name);
@@ -160,7 +161,7 @@ pub fn generate_react_show(model: &Model) -> String {
             field_to_ts_type(f, false)
         ));
 
-        if f.name == "deleted_at" || f.scope.is_some() {
+        if f.name == "deleted_at" || is_model_scope_field(model, f) {
             continue;
         }
         let label = to_title(&f.name);
@@ -230,7 +231,7 @@ pub fn generate_react_form(model: &Model, enums: &[Enum]) -> String {
             field_to_ts_type(f, false)
         ));
 
-        if !is_editable_field(f) {
+        if !is_editable_field_for_model(model, f) {
             continue;
         }
 
@@ -249,8 +250,7 @@ pub fn generate_react_form(model: &Model, enums: &[Enum]) -> String {
                 .find(|e| &e.name == enum_name)
                 .and_then(|e| e.variants.first())
                 .or_else(|| resolved_variants.first())
-                .map(|v| format!("'{v}'"))
-                .unwrap_or_else(|| "''".to_string()),
+                .map_or_else(|| "''".to_string(), |v| format!("'{v}'")),
             _ => "''".to_string(),
         };
         form_inits.push(format!("    {0}: item?.{0} ?? {default_val},", f.name));
@@ -264,8 +264,7 @@ pub fn generate_react_form(model: &Model, enums: &[Enum]) -> String {
             let variant_list = enums
                 .iter()
                 .find(|e| &e.name == enum_name)
-                .map(|e| e.variants.as_slice())
-                .unwrap_or(resolved_variants.as_slice());
+                .map_or(resolved_variants.as_slice(), |e| e.variants.as_slice());
             let options = variant_list
                 .iter()
                 .map(|v| format!(r#"            <option value="{v}">{v}</option>"#))
@@ -474,7 +473,7 @@ mod tests {
 
     #[test]
     fn test_react_excludes_sensitive_fields_and_encodes_route_ids() {
-        let src = r#"
+        let src = r"
             model Account {
                 id Id @primary
                 email String(255)
@@ -483,7 +482,7 @@ mod tests {
                 role String(32)
                 is_admin Boolean @default(false)
             }
-        "#;
+        ";
         let ast = parser::parse_str(src).unwrap();
         let ir = validate::validate_schema(&ast).unwrap();
         let model = &ir.models[0];

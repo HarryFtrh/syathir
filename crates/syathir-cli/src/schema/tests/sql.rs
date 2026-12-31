@@ -36,13 +36,13 @@ fn test_sql_sqlite_generation() {
 
 #[test]
 fn test_sql_postgres_generation() {
-    let source = r#"
+    let source = r"
         model Order {
             id id @primary @autoincrement
             total decimal(18, 2) @default(0.0)
             placed_at datetime @default(now)
         }
-    "#;
+    ";
 
     let ast = parse_str(source).unwrap();
     let ir = validate_schema(&ast).unwrap();
@@ -58,13 +58,13 @@ fn test_sql_postgres_generation() {
 
 #[test]
 fn test_sql_generation_determinism() {
-    let source = r#"
+    let source = r"
         model Item {
             id id @primary @autoincrement
             code string(20) @unique
             stock int @default(100)
         }
-    "#;
+    ";
     let ast = parse_str(source).unwrap();
     let ir = validate_schema(&ast).unwrap();
     let model = &ir.models[0];
@@ -76,14 +76,14 @@ fn test_sql_generation_determinism() {
 
 #[test]
 fn test_sql_postgres_tenant_rls_generation() {
-    let source = r#"
+    let source = r"
         model BranchOrder {
             id
             @tenant
             order_number string(50)
             @timestamps
         }
-    "#;
+    ";
 
     let ast = parse_str(source).unwrap();
     let ir = validate_schema(&ast).unwrap();
@@ -104,7 +104,7 @@ fn test_sql_postgres_tenant_rls_generation() {
 
 #[test]
 fn test_sql_postgres_custom_scope_rls_generation() {
-    let source = r#"
+    let source = r"
         scope organization
         scope branch parent organization
 
@@ -114,7 +114,7 @@ fn test_sql_postgres_custom_scope_rls_generation() {
             branch_id id @scope(branch)
             title string
         }
-    "#;
+    ";
 
     let ast = parse_str(source).unwrap();
     let ir = validate_schema(&ast).unwrap();
@@ -178,7 +178,7 @@ fn test_sql_composite_primary_and_m2m_generation() {
 
 #[test]
 fn test_sql_pivot_singular_fk_and_down_drop() {
-    let source = r#"
+    let source = r"
         model Category {
             id id @primary
             name string
@@ -188,7 +188,7 @@ fn test_sql_pivot_singular_fk_and_down_drop() {
             id id @primary
             title string
         }
-    "#;
+    ";
     let ast = parse_str(source).unwrap();
     let ir = validate_schema(&ast).unwrap();
     let sql = generate_migration_sql(&ir.models[0], &PostgresDialect);
@@ -200,7 +200,7 @@ fn test_sql_pivot_singular_fk_and_down_drop() {
 
 #[test]
 fn test_sql_mysql_inline_indexes_avoid_create_index_if_not_exists() {
-    let source = r#"
+    let source = r"
         model Invoice {
             id id @primary @autoincrement
             tenant_id bigint @index
@@ -208,7 +208,7 @@ fn test_sql_mysql_inline_indexes_avoid_create_index_if_not_exists() {
             status string(20)
             @index(tenant_id, status)
         }
-    "#;
+    ";
     let ast = parse_str(source).unwrap();
     let ir = validate_schema(&ast).unwrap();
     let sql = generate_migration_sql(&ir.models[0], &MySqlDialect);
@@ -219,17 +219,59 @@ fn test_sql_mysql_inline_indexes_avoid_create_index_if_not_exists() {
 }
 
 #[test]
+fn test_sql_mysql_emits_named_fk_and_check_constraints() {
+    let source = r#"
+        model User {
+            id id @primary @autoincrement
+        }
+        model Order {
+            id id @primary @autoincrement
+            user_id id @references(User.id, on_delete="cascade")
+            amount int @check("amount > 0")
+        }
+    "#;
+    let ast = parse_str(source).unwrap();
+    let ir = validate_schema(&ast).unwrap();
+    let sql = generate_migration_sql(&ir.models[1], &MySqlDialect);
+    assert!(sql.contains(
+        "CONSTRAINT fk_orders_user_id FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE"
+    ));
+    assert!(sql.contains("CONSTRAINT chk_orders_amount CHECK (amount > 0)"));
+    assert!(!sql.contains("amount INT NOT NULL CHECK"));
+}
+
+#[test]
+fn test_sql_mysql_enum_check_follows_not_null_and_default() {
+    let source = r#"
+        enum OrderStatus {
+            pending
+            paid
+        }
+        model Order {
+            id id @primary @autoincrement
+            status OrderStatus @default("pending")
+        }
+    "#;
+    let ast = parse_str(source).unwrap();
+    let ir = validate_schema(&ast).unwrap();
+    let sql = generate_migration_sql(&ir.models[0], &MySqlDialect);
+    assert!(sql.contains(
+        "status VARCHAR(50) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid'))"
+    ));
+}
+
+#[test]
 fn test_sql_non_id_primary_keys_emit_not_null_and_primary_key() {
     let pg = PostgresDialect;
     let sqlite = SqliteDialect;
-    let source = r#"
+    let source = r"
         model ApiToken {
             id uuid @primary
         }
         model Country {
             code string(2) @primary
         }
-    "#;
+    ";
     let ast = parse_str(source).unwrap();
     let ir = validate_schema(&ast).unwrap();
     let token_pg = generate_migration_sql(&ir.models[0], &pg);
@@ -243,7 +285,7 @@ fn test_sql_non_id_primary_keys_emit_not_null_and_primary_key() {
 
 #[test]
 fn test_sql_postgres_tenant_m2m_pivot_rls_generation() {
-    let source = r#"
+    let source = r"
         model Project {
             id id @primary
             @tenant
@@ -254,7 +296,7 @@ fn test_sql_postgres_tenant_m2m_pivot_rls_generation() {
             id id @primary
             label string
         }
-    "#;
+    ";
     let ast = parse_str(source).unwrap();
     let ir = validate_schema(&ast).unwrap();
     let sql = super::super::codegen::sql::generate_migration_sql_with_models(
@@ -272,12 +314,12 @@ fn test_sql_postgres_tenant_m2m_pivot_rls_generation() {
 
 #[test]
 fn test_sql_id_column_uses_strip_prefix_when_name_matches_type_substring() {
-    let source = r#"
+    let source = r"
         model RefCheck {
             id id @primary
             INT id
         }
-    "#;
+    ";
     let ast = parse_str(source).unwrap();
     let ir = validate_schema(&ast).unwrap();
     let sqlite_sql = generate_migration_sql(&ir.models[0], &SqliteDialect);

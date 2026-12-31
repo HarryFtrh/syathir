@@ -38,6 +38,7 @@ fn boot_logging_for_state(state: &AppState) {
     }
 }
 
+/// `App` type for app.
 pub struct App {
     state: Arc<AppState>,
     router: Router,
@@ -451,6 +452,21 @@ impl App {
         self
     }
 
+    /// Apply a middleware layer only to matched routes (runs after route matching, so
+    /// [`axum::extract::MatchedPath`] is available inside the middleware).
+    pub fn route_layer<L>(mut self, layer: L) -> Self
+    where
+        L: Layer<Route> + Clone + Send + Sync + 'static,
+        L::Service: Service<Request> + Clone + Send + Sync + 'static,
+        <L::Service as Service<Request>>::Response: IntoResponse + 'static,
+        <L::Service as Service<Request>>::Error: Into<Infallible> + 'static,
+        <L::Service as Service<Request>>::Future: Send + 'static,
+    {
+        self.middleware_stack
+            .push(Box::new(move |r| r.route_layer(layer)));
+        self
+    }
+
     pub fn with_request_log(self) -> Self {
         self.layer(from_fn(log_request))
     }
@@ -460,7 +476,12 @@ impl App {
     }
 
     pub fn with_compression(self) -> Self {
-        self.layer(tower_http::compression::CompressionLayer::new())
+        use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove};
+        let predicate = SizeAbove::new(512)
+            .and(NotForContentType::GRPC)
+            .and(NotForContentType::IMAGES)
+            .and(NotForContentType::const_new("text/event-stream"));
+        self.layer(tower_http::compression::CompressionLayer::new().compress_when(predicate))
     }
 
     pub fn with_w3c_trace(self) -> Self {
@@ -484,14 +505,20 @@ impl App {
     pub fn with_rate_limit_from_env(self) -> Self {
         let max = self.state.app_config.limiter.max.max(1);
         let window_secs = self.state.app_config.limiter.window_secs.max(1);
-        let mut limiter = crate::limiter::Limiter::from_env_limits(
+        let key_by = self.state.app_config.limiter.key_by.trim();
+        let strategy = if key_by.is_empty() {
+            std::env::var("LIMITER_KEY")
+                .or_else(|_| std::env::var("RATE_LIMIT_KEY"))
+                .unwrap_or_else(|_| syathir_core::config::DEFAULT_RATE_LIMIT_KEY_BY.to_string())
+        } else {
+            key_by.to_string()
+        };
+        let limiter = crate::limiter::Limiter::from_env_limits_for_strategy(
             max as u64,
             std::time::Duration::from_secs(window_secs),
+            &strategy,
+            self.state.app_config.server.trusted_proxies.clone(),
         );
-        let key_by = self.state.app_config.limiter.key_by.trim();
-        if !key_by.is_empty() && !key_by.eq_ignore_ascii_case("ip") {
-            limiter = limiter.with_key_strategy(key_by);
-        }
         self.with_rate_limiter(limiter)
     }
 

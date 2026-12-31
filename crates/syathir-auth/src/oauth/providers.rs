@@ -92,7 +92,9 @@ impl OAuth {
             read_oauth_json_bounded(profile_raw, "Failed to parse userinfo JSON").await?;
 
         let id = extract_profile_id(&profile)?;
-        let name = profile["name"].as_str().map(|s| s.to_string());
+        let name = profile["name"]
+            .as_str()
+            .map(std::string::ToString::to_string);
 
         let email_verified = profile["email_verified"].as_bool() == Some(true)
             || profile["verified"].as_bool() == Some(true);
@@ -100,14 +102,14 @@ impl OAuth {
             profile["email"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
+                .map(std::string::ToString::to_string)
         } else {
             None
         };
         let avatar_url = profile["picture"]
             .as_str()
             .or_else(|| profile["avatar_url"].as_str())
-            .map(|s| s.to_string());
+            .map(std::string::ToString::to_string);
 
         Ok(SocialUser {
             id,
@@ -167,16 +169,22 @@ impl OAuth {
             read_oauth_json_bounded(profile_raw, "Failed to parse Google profile JSON").await?;
 
         let id = extract_profile_id(&profile)?;
-        let name = profile["name"].as_str().map(|s| s.to_string());
+        let name = profile["name"]
+            .as_str()
+            .map(std::string::ToString::to_string);
 
         let email_verified = profile["email_verified"].as_bool() == Some(true)
             || profile["verified"].as_bool() == Some(true);
         let email = if email_verified {
-            profile["email"].as_str().map(|s| s.to_string())
+            profile["email"]
+                .as_str()
+                .map(std::string::ToString::to_string)
         } else {
             None
         };
-        let avatar_url = profile["picture"].as_str().map(|s| s.to_string());
+        let avatar_url = profile["picture"]
+            .as_str()
+            .map(std::string::ToString::to_string);
 
         Ok(SocialUser {
             id,
@@ -237,7 +245,9 @@ impl OAuth {
             read_oauth_json_bounded(profile_raw, "Failed to parse GitHub profile JSON").await?;
 
         let id = extract_profile_id(&profile)?;
-        let name = profile["name"].as_str().map(|s| s.to_string());
+        let name = profile["name"]
+            .as_str()
+            .map(std::string::ToString::to_string);
 
         let mut email = None;
         if let Ok(resp) = http
@@ -265,11 +275,13 @@ impl OAuth {
                     })
                     .and_then(|e| e["email"].as_str())
                     .filter(|s| !s.is_empty())
-                    .map(|s| s.to_string());
+                    .map(std::string::ToString::to_string);
             }
         }
 
-        let avatar_url = profile["avatar_url"].as_str().map(|s| s.to_string());
+        let avatar_url = profile["avatar_url"]
+            .as_str()
+            .map(std::string::ToString::to_string);
 
         Ok(SocialUser {
             id,

@@ -1,3 +1,4 @@
+/// Enumeration of `QueryIntent` variants for router.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryIntent {
     Read,

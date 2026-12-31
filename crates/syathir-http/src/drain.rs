@@ -7,6 +7,7 @@ use axum::http::{HeaderValue, Version};
 use axum::middleware::Next;
 use axum::response::Response;
 
+/// `ConnectionDrainState` type for drain.
 #[derive(Debug, Clone, Default)]
 pub struct ConnectionDrainState {
     draining: Arc<AtomicBool>,

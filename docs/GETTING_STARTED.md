@@ -129,7 +129,7 @@ Add only the external drivers or optional heavy subsystems your app actually nee
 
 | Category | Features |
 |---|---|
-| **Default** | `default` (`postgres`, `auth`, `services`, `documents`, `http-client`) |
+| **Default** | `default` (`postgres`, `auth`, `services`, `documents`, `http-client`, `validation`, `telemetry`, `macros`) |
 | **Database Drivers** | `postgres` (default), `sqlite`, `mysql`, `clickhouse` |
 | **External Drivers** | `redis`, `s3`, `smtp`, `meilisearch`, `opensearch`, `elasticsearch` |
 | **Frontend & Observability** | `inertia` (includes `view`), `ssr`, `otlp` |
@@ -259,7 +259,7 @@ Tambahkan hanya driver eksternal atau subsistem berat yang benar-benar dipakai:
 
 | Kategori | Feature |
 |---|---|
-| **Default** | `default` (`postgres`, `auth`, `services`, `documents`, `http-client`) |
+| **Default** | `default` (`postgres`, `auth`, `services`, `documents`, `http-client`, `validation`, `telemetry`, `macros`) |
 | **Database** | `postgres` (default), `sqlite`, `mysql`, `clickhouse` |
 | **Driver Eksternal** | `redis`, `s3`, `smtp`, `meilisearch`, `opensearch`, `elasticsearch` |
 | **Frontend & OTLP** | `inertia` (termasuk `view`), `ssr`, `otlp` |

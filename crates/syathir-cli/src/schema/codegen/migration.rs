@@ -13,6 +13,44 @@ fn drop_index_sql(dialect: &dyn SqlDialect, table_name: &str, idx_name: &str) ->
     }
 }
 
+fn drop_unique_index_sql(dialect: &dyn SqlDialect, table_name: &str, column_name: &str) -> String {
+    let idx_name = format!("idx_{table_name}_{column_name}");
+    if dialect.name() == "postgres" {
+        format!(
+            "ALTER TABLE {table_name} DROP CONSTRAINT IF EXISTS {table_name}_{column_name}_key;\nDROP INDEX IF EXISTS {idx_name};"
+        )
+    } else {
+        drop_index_sql(dialect, table_name, &idx_name)
+    }
+}
+
+fn format_fk_on_delete(on_delete: Option<&str>) -> String {
+    on_delete
+        .and_then(|a| {
+            let norm = a.trim().replace('_', " ").to_ascii_uppercase();
+            match norm.as_str() {
+                "CASCADE" | "RESTRICT" | "SET NULL" | "SET DEFAULT" | "NO ACTION" => {
+                    Some(format!(" ON DELETE {norm}"))
+                }
+                _ => None,
+            }
+        })
+        .unwrap_or_default()
+}
+
+pub fn has_executable_ddl(sql: &str) -> bool {
+    let after_up = sql
+        .split_once("-- migrate:up")
+        .map_or(sql, |(_, rest)| rest);
+    let up_section = after_up
+        .split_once("-- migrate:down")
+        .map_or(after_up, |(up, _)| up);
+    up_section.lines().any(|line| {
+        let trimmed = line.trim();
+        !trimmed.is_empty() && !trimmed.starts_with("--")
+    })
+}
+
 fn mysql_modify_column_def(field: &Field, dialect: &dyn SqlDialect) -> String {
     let sql_ty = dialect.sql_type(&field.field_type);
     let nullability = if field.optional { "NULL" } else { "NOT NULL" };
@@ -111,7 +149,14 @@ pub fn generate_diff_migration_sql(
 
         let sqlite_will_rebuild = dialect.name() != "postgres"
             && dialect.name() != "mysql"
-            && !model_diff.altered_fields.is_empty();
+            && (!model_diff.altered_fields.is_empty()
+                || model_diff
+                    .added_fields
+                    .iter()
+                    .any(|f| f.foreign_key.is_some())
+                || model_diff.dropped_indexes.iter().any(|i| i.is_unique)
+                || model_diff.composite_uniques_changed
+                || model_diff.primary_keys_changed);
 
         if !sqlite_will_rebuild {
             for field in &model_diff.added_fields {
@@ -125,6 +170,47 @@ pub fn generate_diff_migration_sql(
                     0,
                     format!("ALTER TABLE {table_name} DROP COLUMN {};", field.name),
                 );
+
+                if dialect.name() == "mysql" {
+                    if let Some(expr) = &field.check_expr {
+                        let chk_name = format!("chk_{table_name}_{}", field.name);
+                        up_lines.push(format!(
+                            "ALTER TABLE {table_name} ADD CONSTRAINT {chk_name} CHECK ({expr});"
+                        ));
+                        model_down_lines.insert(
+                            0,
+                            format!("ALTER TABLE {table_name} DROP CHECK {chk_name};"),
+                        );
+                    }
+                }
+
+                if let Some(fk) = &field.foreign_key {
+                    let target_table = to_snake_plural(&fk.target_model_name);
+                    let on_del = format_fk_on_delete(fk.on_delete.as_deref());
+                    if dialect.name() == "postgres" {
+                        let fk_name = format!("{table_name}_{}_fkey", field.name);
+                        up_lines.push(format!(
+                            "ALTER TABLE {table_name} ADD CONSTRAINT {fk_name} FOREIGN KEY ({}) REFERENCES {target_table}({}){on_del};",
+                            field.name, fk.target_field_name
+                        ));
+                        model_down_lines.insert(
+                            0,
+                            format!(
+                                "ALTER TABLE {table_name} DROP CONSTRAINT IF EXISTS {fk_name};"
+                            ),
+                        );
+                    } else if dialect.name() == "mysql" {
+                        let fk_name = format!("fk_{table_name}_{}", field.name);
+                        up_lines.push(format!(
+                            "ALTER TABLE {table_name} ADD CONSTRAINT {fk_name} FOREIGN KEY ({}) REFERENCES {target_table}({}){on_del};",
+                            field.name, fk.target_field_name
+                        ));
+                        model_down_lines.insert(
+                            0,
+                            format!("ALTER TABLE {table_name} DROP FOREIGN KEY {fk_name};"),
+                        );
+                    }
+                }
 
                 if (field.is_unique || field.is_indexed) && !field.is_primary {
                     let idx_name = format!("idx_{table_name}_{}", field.name);
@@ -245,18 +331,181 @@ pub fn generate_diff_migration_sql(
                         }
                     }
                 }
+
+                let fk_changed = alter.old_field.foreign_key.as_ref().map(|fk| {
+                    (
+                        fk.target_model_name.as_str(),
+                        fk.target_field_name.as_str(),
+                        fk.on_delete.as_deref(),
+                    )
+                }) != alter.new_field.foreign_key.as_ref().map(|fk| {
+                    (
+                        fk.target_model_name.as_str(),
+                        fk.target_field_name.as_str(),
+                        fk.on_delete.as_deref(),
+                    )
+                });
+                if fk_changed {
+                    let col = &alter.new_field.name;
+                    let fk_name = format!("{table_name}_{col}_fkey");
+                    if alter.old_field.foreign_key.is_some() {
+                        up_lines.push(format!(
+                            "ALTER TABLE {table_name} DROP CONSTRAINT IF EXISTS {fk_name};"
+                        ));
+                    }
+                    if let Some(fk) = &alter.new_field.foreign_key {
+                        let target_table = to_snake_plural(&fk.target_model_name);
+                        let on_del = format_fk_on_delete(fk.on_delete.as_deref());
+                        up_lines.push(format!(
+                            "ALTER TABLE {table_name} ADD CONSTRAINT {fk_name} FOREIGN KEY ({col}) REFERENCES {target_table}({}){on_del};",
+                            fk.target_field_name
+                        ));
+                    }
+                    if let Some(old_fk) = &alter.old_field.foreign_key {
+                        let target_table = to_snake_plural(&old_fk.target_model_name);
+                        let on_del = format_fk_on_delete(old_fk.on_delete.as_deref());
+                        model_down_lines.insert(
+                            0,
+                            format!(
+                                "ALTER TABLE {table_name} ADD CONSTRAINT {fk_name} FOREIGN KEY ({col}) REFERENCES {target_table}({}){on_del};",
+                                old_fk.target_field_name
+                            ),
+                        );
+                    }
+                    if alter.new_field.foreign_key.is_some() {
+                        model_down_lines.insert(
+                            0,
+                            format!(
+                                "ALTER TABLE {table_name} DROP CONSTRAINT IF EXISTS {fk_name};"
+                            ),
+                        );
+                    }
+                }
+
+                if alter.new_field.check_expr != alter.old_field.check_expr {
+                    let col = &alter.new_field.name;
+                    let chk_name = format!("{table_name}_{col}_check");
+                    if alter.old_field.check_expr.is_some() {
+                        up_lines.push(format!(
+                            "ALTER TABLE {table_name} DROP CONSTRAINT IF EXISTS {chk_name};"
+                        ));
+                    }
+                    if let Some(expr) = &alter.new_field.check_expr {
+                        up_lines.push(format!(
+                            "ALTER TABLE {table_name} ADD CONSTRAINT {chk_name} CHECK ({expr});"
+                        ));
+                    }
+                    if let Some(old_expr) = &alter.old_field.check_expr {
+                        model_down_lines.insert(
+                            0,
+                            format!(
+                                "ALTER TABLE {table_name} ADD CONSTRAINT {chk_name} CHECK ({old_expr});"
+                            ),
+                        );
+                    }
+                    if alter.new_field.check_expr.is_some() {
+                        model_down_lines.insert(
+                            0,
+                            format!(
+                                "ALTER TABLE {table_name} DROP CONSTRAINT IF EXISTS {chk_name};"
+                            ),
+                        );
+                    }
+                }
             }
         } else if dialect.name() == "mysql" {
             for alter in &model_diff.altered_fields {
-                let new_def = mysql_modify_column_def(&alter.new_field, dialect);
-                let old_def = mysql_modify_column_def(&alter.old_field, dialect);
-                up_lines.push(format!("ALTER TABLE {table_name} MODIFY COLUMN {new_def};"));
-                model_down_lines.insert(
-                    0,
-                    format!("ALTER TABLE {table_name} MODIFY COLUMN {old_def};"),
-                );
+                if alter.new_field.field_type != alter.old_field.field_type
+                    || alter.new_field.optional != alter.old_field.optional
+                    || alter.new_field.default_value != alter.old_field.default_value
+                {
+                    let new_def = mysql_modify_column_def(&alter.new_field, dialect);
+                    let old_def = mysql_modify_column_def(&alter.old_field, dialect);
+                    up_lines.push(format!("ALTER TABLE {table_name} MODIFY COLUMN {new_def};"));
+                    model_down_lines.insert(
+                        0,
+                        format!("ALTER TABLE {table_name} MODIFY COLUMN {old_def};"),
+                    );
+                }
+
+                let fk_changed = alter.old_field.foreign_key.as_ref().map(|fk| {
+                    (
+                        fk.target_model_name.as_str(),
+                        fk.target_field_name.as_str(),
+                        fk.on_delete.as_deref(),
+                    )
+                }) != alter.new_field.foreign_key.as_ref().map(|fk| {
+                    (
+                        fk.target_model_name.as_str(),
+                        fk.target_field_name.as_str(),
+                        fk.on_delete.as_deref(),
+                    )
+                });
+                if fk_changed {
+                    let col = &alter.new_field.name;
+                    let fk_name = format!("fk_{table_name}_{col}");
+                    if alter.old_field.foreign_key.is_some() {
+                        up_lines.push(format!(
+                            "-- Note: tables created prior to named FK support may use auto-generated {table_name}_ibfk_N names.\nALTER TABLE {table_name} DROP FOREIGN KEY {fk_name};"
+                        ));
+                    }
+                    if let Some(fk) = &alter.new_field.foreign_key {
+                        let target_table = to_snake_plural(&fk.target_model_name);
+                        let on_del = format_fk_on_delete(fk.on_delete.as_deref());
+                        up_lines.push(format!(
+                            "ALTER TABLE {table_name} ADD CONSTRAINT {fk_name} FOREIGN KEY ({col}) REFERENCES {target_table}({}){on_del};",
+                            fk.target_field_name
+                        ));
+                    }
+                    if let Some(old_fk) = &alter.old_field.foreign_key {
+                        let target_table = to_snake_plural(&old_fk.target_model_name);
+                        let on_del = format_fk_on_delete(old_fk.on_delete.as_deref());
+                        model_down_lines.insert(
+                            0,
+                            format!(
+                                "ALTER TABLE {table_name} ADD CONSTRAINT {fk_name} FOREIGN KEY ({col}) REFERENCES {target_table}({}){on_del};",
+                                old_fk.target_field_name
+                            ),
+                        );
+                    }
+                    if alter.new_field.foreign_key.is_some() {
+                        model_down_lines.insert(
+                            0,
+                            format!("ALTER TABLE {table_name} DROP FOREIGN KEY {fk_name};"),
+                        );
+                    }
+                }
+
+                if alter.new_field.check_expr != alter.old_field.check_expr {
+                    let col = &alter.new_field.name;
+                    let chk_name = format!("chk_{table_name}_{col}");
+                    if alter.old_field.check_expr.is_some() {
+                        up_lines.push(format!(
+                            "-- Note: tables created prior to named CHECK support may use auto-generated {table_name}_chk_N names.\nALTER TABLE {table_name} DROP CHECK {chk_name};"
+                        ));
+                    }
+                    if let Some(expr) = &alter.new_field.check_expr {
+                        up_lines.push(format!(
+                            "ALTER TABLE {table_name} ADD CONSTRAINT {chk_name} CHECK ({expr});"
+                        ));
+                    }
+                    if let Some(old_expr) = &alter.old_field.check_expr {
+                        model_down_lines.insert(
+                            0,
+                            format!(
+                                "ALTER TABLE {table_name} ADD CONSTRAINT {chk_name} CHECK ({old_expr});"
+                            ),
+                        );
+                    }
+                    if alter.new_field.check_expr.is_some() {
+                        model_down_lines.insert(
+                            0,
+                            format!("ALTER TABLE {table_name} DROP CHECK {chk_name};"),
+                        );
+                    }
+                }
             }
-        } else if !model_diff.altered_fields.is_empty() {
+        } else if sqlite_will_rebuild {
             let temp_table = format!("{table_name}_dg_tmp");
             let common_cols: Vec<&str> = model_diff
                 .new_model
@@ -363,7 +612,15 @@ PRAGMA foreign_keys=on;"
             for idx in &model_diff.dropped_indexes {
                 let idx_name = format!("idx_{table_name}_{}", idx.column_name);
                 let unique = if idx.is_unique { "UNIQUE " } else { "" };
-                up_lines.push(drop_index_sql(dialect, &table_name, &idx_name));
+                if idx.is_unique {
+                    up_lines.push(drop_unique_index_sql(
+                        dialect,
+                        &table_name,
+                        &idx.column_name,
+                    ));
+                } else {
+                    up_lines.push(drop_index_sql(dialect, &table_name, &idx_name));
+                }
                 model_down_lines.insert(
                     0,
                     format!(
@@ -381,6 +638,89 @@ PRAGMA foreign_keys=on;"
                     idx.column_name
                 ));
                 model_down_lines.insert(0, drop_index_sql(dialect, &table_name, &idx_name));
+            }
+
+            if model_diff.composite_uniques_changed {
+                for u_cols in &model_diff.old_model.composite_uniques {
+                    if !model_diff.new_model.composite_uniques.contains(u_cols) {
+                        let cols_joined = u_cols.join("_");
+                        let cols_comma = u_cols.join(", ");
+                        let uq_name = format!("uq_{table_name}_{cols_joined}");
+                        if dialect.name() == "postgres" {
+                            up_lines.push(format!(
+                                "ALTER TABLE {table_name} DROP CONSTRAINT IF EXISTS {table_name}_{cols_joined}_key;\nDROP INDEX IF EXISTS {uq_name};"
+                            ));
+                        } else {
+                            up_lines.push(drop_index_sql(dialect, &table_name, &uq_name));
+                        }
+                        model_down_lines.insert(
+                            0,
+                            format!(
+                                "CREATE UNIQUE INDEX {uq_name} ON {table_name} ({cols_comma});"
+                            ),
+                        );
+                    }
+                }
+                for u_cols in &model_diff.new_model.composite_uniques {
+                    if !model_diff.old_model.composite_uniques.contains(u_cols) {
+                        let cols_joined = u_cols.join("_");
+                        let cols_comma = u_cols.join(", ");
+                        let uq_name = format!("uq_{table_name}_{cols_joined}");
+                        up_lines.push(format!(
+                            "CREATE UNIQUE INDEX {uq_name} ON {table_name} ({cols_comma});"
+                        ));
+                        model_down_lines.insert(0, drop_index_sql(dialect, &table_name, &uq_name));
+                    }
+                }
+            }
+
+            if model_diff.composite_indexes_changed {
+                for idx_cols in &model_diff.old_model.composite_indexes {
+                    if !model_diff.new_model.composite_indexes.contains(idx_cols) {
+                        let idx_name = format!("idx_{table_name}_{}", idx_cols.join("_"));
+                        up_lines.push(drop_index_sql(dialect, &table_name, &idx_name));
+                        model_down_lines.insert(
+                            0,
+                            format!(
+                                "CREATE INDEX {idx_name} ON {table_name} ({});",
+                                idx_cols.join(", ")
+                            ),
+                        );
+                    }
+                }
+                for idx_cols in &model_diff.new_model.composite_indexes {
+                    if !model_diff.old_model.composite_indexes.contains(idx_cols) {
+                        let idx_name = format!("idx_{table_name}_{}", idx_cols.join("_"));
+                        up_lines.push(format!(
+                            "CREATE INDEX {idx_name} ON {table_name} ({});",
+                            idx_cols.join(", ")
+                        ));
+                        model_down_lines.insert(0, drop_index_sql(dialect, &table_name, &idx_name));
+                    }
+                }
+            }
+        }
+
+        if model_diff.many_to_many_changed {
+            let pivot_models = if diff.all_models.is_empty() {
+                &diff.created_models
+            } else {
+                &diff.all_models
+            };
+            let old_pivots = build_m2m_pivot_ddls(&model_diff.old_model, pivot_models, dialect);
+            let new_pivots = build_m2m_pivot_ddls(&model_diff.new_model, pivot_models, dialect);
+
+            for (pivot_name, pivot_ddl) in &new_pivots {
+                if !old_pivots.iter().any(|(n, _)| n == pivot_name) {
+                    up_lines.push(pivot_ddl.clone());
+                    model_down_lines.insert(0, format!("DROP TABLE IF EXISTS {pivot_name};"));
+                }
+            }
+            for (pivot_name, pivot_ddl) in &old_pivots {
+                if !new_pivots.iter().any(|(n, _)| n == pivot_name) {
+                    up_lines.push(format!("DROP TABLE IF EXISTS {pivot_name};"));
+                    model_down_lines.insert(0, pivot_ddl.clone());
+                }
             }
         }
 
@@ -425,8 +765,21 @@ PRAGMA foreign_keys=on;"
         down_lines.join("\n\n")
     };
 
+    let safe_name: String = migration_name
+        .chars()
+        .filter(|&c| !c.is_ascii_control())
+        .collect();
+    let needs_no_tx = up_str.contains("PRAGMA foreign_keys=off")
+        || down_str.contains("PRAGMA foreign_keys=off")
+        || up_str.contains("BEGIN TRANSACTION")
+        || down_str.contains("BEGIN TRANSACTION");
+    let no_tx_header = if needs_no_tx {
+        "-- migrate:no-transaction\n"
+    } else {
+        ""
+    };
     format!(
-        "-- migration: {migration_name}\n-- dialect: {}\n-- migrate:up\n{up_str}\n\n-- migrate:down\n{down_str}\n",
+        "-- migration: {safe_name}\n-- dialect: {}\n{no_tx_header}-- migrate:up\n{up_str}\n\n-- migrate:down\n{down_str}\n",
         dialect.name()
     )
 }

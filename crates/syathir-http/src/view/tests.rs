@@ -160,18 +160,18 @@ mod view_tests {
         let engine = ViewEngine::new();
         engine.register(
             "layouts.master",
-            r#"<!DOCTYPE html><html><head><title>@yield('title', 'Default Title')</title></head><body><header>Global Nav</header><main>@yield('content')</main><footer>@yield('footer', 'Default Footer')</footer></body></html>"#,
+            r"<!DOCTYPE html><html><head><title>@yield('title', 'Default Title')</title></head><body><header>Global Nav</header><main>@yield('content')</main><footer>@yield('footer', 'Default Footer')</footer></body></html>",
         );
 
         engine.register(
             "pages.home",
-            r#"@extends('layouts.master')
+            r"@extends('layouts.master')
 @section('title', 'Home Page')
 @section('content')
 <h1>Welcome, {{ user.name }}!</h1>
 <p>Your role is {{ user.role }}.</p>
 @endsection
-"#,
+",
         );
 
         let data = json!({

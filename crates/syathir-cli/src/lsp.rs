@@ -79,7 +79,16 @@ fn read_lsp_message<R: BufRead>(reader: &mut R) -> Result<ReadMessage> {
 }
 
 fn insert_open_doc(open_docs: &mut HashMap<String, String>, uri: &str, text: &str) -> bool {
+    const MAX_LSP_TOTAL_OPEN_BYTES: usize = 64 * 1024 * 1024;
     if !open_docs.contains_key(uri) && open_docs.len() >= MAX_LSP_OPEN_DOCS {
+        return false;
+    }
+    let existing_len = open_docs.get(uri).map_or(0, String::len);
+    let current_total: usize = open_docs.values().map(String::len).sum();
+    let new_total = current_total
+        .saturating_sub(existing_len)
+        .saturating_add(text.len());
+    if new_total > MAX_LSP_TOTAL_OPEN_BYTES {
         return false;
     }
     open_docs.insert(uri.to_string(), text.to_string());
@@ -181,10 +190,14 @@ pub fn run_lsp_server() -> Result<()> {
                                 .and_then(|u| u.as_str()),
                             params.get("position"),
                         ) {
-                            let line =
-                                pos.get("line").and_then(|l| l.as_u64()).unwrap_or(0) as usize;
-                            let col =
-                                pos.get("character").and_then(|c| c.as_u64()).unwrap_or(0) as usize;
+                            let line = pos
+                                .get("line")
+                                .and_then(serde_json::Value::as_u64)
+                                .unwrap_or(0) as usize;
+                            let col = pos
+                                .get("character")
+                                .and_then(serde_json::Value::as_u64)
+                                .unwrap_or(0) as usize;
 
                             if let Some(doc_text) = open_docs.get(uri) {
                                 hover_contents = compute_hover_info(doc_text, line, col);
@@ -287,19 +300,19 @@ fn diag_to_lsp(text: &str, diag: &super::schema::error::Diagnostic) -> Value {
         .primary_span
         .unwrap_or_else(super::schema::ast::Span::dummy);
     let start_line = span.start.line.saturating_sub(1);
-    let start_col = lines
-        .get(start_line)
-        .map(|l| char_col_to_utf16(l, span.start.column))
-        .unwrap_or_else(|| span.start.column.saturating_sub(1));
+    let start_col = lines.get(start_line).map_or_else(
+        || span.start.column.saturating_sub(1),
+        |l| char_col_to_utf16(l, span.start.column),
+    );
     let end_line = if span.end.line > 0 {
         span.end.line - 1
     } else {
         start_line
     };
-    let end_col_raw = lines
-        .get(end_line)
-        .map(|l| char_col_to_utf16(l, span.end.column))
-        .unwrap_or_else(|| span.end.column.saturating_sub(1));
+    let end_col_raw = lines.get(end_line).map_or_else(
+        || span.end.column.saturating_sub(1),
+        |l| char_col_to_utf16(l, span.end.column),
+    );
     let end_col = if end_line == start_line && end_col_raw <= start_col {
         start_col + 1
     } else {
@@ -411,10 +424,10 @@ fn is_ident_char(c: char) -> bool {
 pub fn compute_document_symbols(text: &str) -> Vec<Value> {
     let lines: Vec<&str> = text.lines().collect();
     let col_utf16 = |line_idx: usize, col_1based: usize| -> usize {
-        lines
-            .get(line_idx)
-            .map(|l| char_col_to_utf16(l, col_1based))
-            .unwrap_or_else(|| col_1based.saturating_sub(1))
+        lines.get(line_idx).map_or_else(
+            || col_1based.saturating_sub(1),
+            |l| char_col_to_utf16(l, col_1based),
+        )
     };
     let mut symbols = Vec::new();
     if let Ok(ast) = parser::parse_str(text) {
@@ -469,28 +482,27 @@ mod tests {
 
     #[test]
     fn test_lsp_diagnostics_computation_valid_schema() {
-        let src = r#"
+        let src = r"
             model User {
                 id Id @primary
                 email String(255) @unique
             }
-        "#;
+        ";
         let diags = compute_diagnostics_for_text(src);
         assert!(
             diags.is_empty(),
-            "valid schema should have 0 diagnostics: {:?}",
-            diags
+            "valid schema should have 0 diagnostics: {diags:?}"
         );
     }
 
     #[test]
     fn test_lsp_diagnostics_computation_invalid_syntax() {
-        let src = r#"
+        let src = r"
             model User {
                 id Id @primary
                 email String(invalid
             }
-        "#;
+        ";
         let diags = compute_diagnostics_for_text(src);
         assert_eq!(diags.len(), 1);
         let msg = diags[0].get("message").unwrap().as_str().unwrap();
@@ -509,12 +521,12 @@ mod tests {
 
     #[test]
     fn test_lsp_document_symbols() {
-        let src = r#"
+        let src = r"
             model Order {
                 id Id @primary
                 total Double
             }
-        "#;
+        ";
         let symbols = compute_document_symbols(src);
         assert_eq!(symbols.len(), 1);
         assert_eq!(symbols[0].get("name").unwrap().as_str().unwrap(), "Order");

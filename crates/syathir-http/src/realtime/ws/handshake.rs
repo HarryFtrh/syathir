@@ -42,11 +42,33 @@ fn request_is_https(headers: &HeaderMap) -> bool {
 }
 
 /// Validate WebSocket `Origin` header against an optional allowlist (or default CSWSH same-host guard).
+///
+/// Does not trust `X-Forwarded-Proto` / `Forwarded` headers because peer trust is not established here;
+/// use [`validate_origin_with_allowlist_and_trust`] when the caller has verified the peer against trusted proxies.
 pub fn validate_origin_with_allowlist(
     headers: &HeaderMap,
     allowed_origins: &[String],
 ) -> Result<(), StatusCode> {
-    if !allowed_origins.is_empty() && !allowed_origins.iter().any(|allowed| allowed == "*") {
+    validate_origin_with_allowlist_and_trust(headers, allowed_origins, false)
+}
+
+/// Validate WebSocket `Origin` header against an optional allowlist (or default CSWSH same-host guard),
+/// honoring proxy proto headers (`X-Forwarded-Proto`, `Forwarded`) only when `peer_is_trusted` is `true`.
+pub fn validate_origin_with_allowlist_and_trust(
+    headers: &HeaderMap,
+    allowed_origins: &[String],
+    peer_is_trusted: bool,
+) -> Result<(), StatusCode> {
+    // Never allow bare `"*"` to silently disable origin validation; ignore wildcard `"*"` entries
+    // and enforce either explicit allowlist matching or the default CSWSH same-host guard.
+    let explicit_origins: Vec<&str> = allowed_origins
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "*")
+        .collect();
+
+    if !explicit_origins.is_empty() {
         let origin = headers
             .get("origin")
             .and_then(|v| v.to_str().ok())
@@ -54,14 +76,16 @@ pub fn validate_origin_with_allowlist(
                 tracing::warn!("Rejected WebSocket handshake: missing Origin header");
                 StatusCode::FORBIDDEN
             })?;
-        let matched = allowed_origins
-            .iter()
-            .any(|allowed| allowed.eq_ignore_ascii_case(origin.trim()));
+        let trimmed_origin = origin.trim();
+        let matched = explicit_origins.iter().any(|allowed| {
+            allowed.eq_ignore_ascii_case(trimmed_origin)
+                || crate::app::origin_matches_pattern(trimmed_origin, allowed)
+        });
         if !matched {
             tracing::warn!(origin = %origin, "Rejected WebSocket handshake: origin not in allowed list");
             return Err(StatusCode::FORBIDDEN);
         }
-    } else if allowed_origins.is_empty() {
+    } else {
         // Default CSWSH guard: if a browser sends an `Origin` header, enforce same-host match
         // against the `Host` header when no explicit allowlist was configured.
         if let Some(raw_origin) = headers.get("origin") {
@@ -77,7 +101,9 @@ pub fn validate_origin_with_allowlist(
             let after_scheme = if origin_lower.starts_with("https://") {
                 &origin[8..]
             } else if origin_lower.starts_with("http://") {
-                if request_is_https(headers) || syathir_core::is_production_like() {
+                if (peer_is_trusted && request_is_https(headers))
+                    || syathir_core::is_production_like()
+                {
                     tracing::warn!(origin = %origin, "Rejected WebSocket handshake: HTTP Origin on HTTPS/production request (scheme downgrade)");
                     return Err(StatusCode::FORBIDDEN);
                 }
@@ -90,8 +116,7 @@ pub fn validate_origin_with_allowlist(
             let host_matches = headers
                 .get("host")
                 .and_then(|v| v.to_str().ok())
-                .map(|h| h.trim().eq_ignore_ascii_case(origin_host))
-                .unwrap_or(false);
+                .is_some_and(|h| h.trim().eq_ignore_ascii_case(origin_host));
             if !host_matches {
                 tracing::warn!(origin = %origin, "Rejected cross-origin WebSocket handshake (CSWSH guard)");
                 return Err(StatusCode::FORBIDDEN);
@@ -110,7 +135,7 @@ pub fn validate_handshake_with_origins(
     let connection = headers
         .get("connection")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_ascii_lowercase())
+        .map(str::to_ascii_lowercase)
         .ok_or(StatusCode::BAD_REQUEST)?;
 
     if !connection.contains("upgrade") {
@@ -120,7 +145,7 @@ pub fn validate_handshake_with_origins(
     let upgrade = headers
         .get("upgrade")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_ascii_lowercase())
+        .map(str::to_ascii_lowercase)
         .ok_or(StatusCode::BAD_REQUEST)?;
 
     if upgrade != "websocket" {

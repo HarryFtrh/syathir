@@ -74,7 +74,7 @@ pub(super) fn render_http_main_rs(
 ) -> String {
     let (http_rpc_handlers, http_rpc_routes) = render_http_rpc_stubs(slug, contract);
     format!(
-        r#"//! `{slug}` as a standalone HTTP microservice (extracted from the modular monolith).
+        r"//! `{slug}` as a standalone HTTP microservice (extracted from the modular monolith).
 
 mod module;
 
@@ -111,7 +111,7 @@ async fn main() -> Result<()> {{
         .serve()
         .await
 }}
-"#
+"
     )
 }
 

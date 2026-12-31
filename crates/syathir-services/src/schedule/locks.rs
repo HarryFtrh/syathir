@@ -17,6 +17,7 @@ fn next_fencing_token(owner_id: &str) -> String {
     format!("{prefix}:{nonce}")
 }
 
+/// Trait defining `ScheduleLockDriver` behavior for locks.
 #[async_trait]
 pub trait ScheduleLockDriver: Send + Sync {
     async fn acquire(&self, key: &str, ttl: Duration) -> Result<bool>;
@@ -55,6 +56,7 @@ pub trait ScheduleLockDriver: Send + Sync {
     }
 }
 
+/// Storage or driver implementation `InMemoryScheduleLockDriver` for locks.
 #[derive(Clone)]
 pub struct InMemoryScheduleLockDriver {
     owner_id: String,
@@ -155,6 +157,7 @@ impl ScheduleLockDriver for InMemoryScheduleLockDriver {
     }
 }
 
+/// Storage or driver implementation `RedisScheduleLockDriver` for locks.
 #[cfg(feature = "redis-schedule")]
 #[derive(Clone)]
 pub struct RedisScheduleLockDriver {
@@ -322,6 +325,7 @@ impl ScheduleLockDriver for RedisScheduleLockDriver {
 #[cfg(feature = "database-schedule")]
 pub const DEFAULT_SCHEDULE_LOCKS_TABLE: &str = "schedule_locks";
 
+/// Storage or driver implementation `DatabaseScheduleLockDriver` for locks.
 #[cfg(feature = "database-schedule")]
 #[derive(Clone)]
 pub struct DatabaseScheduleLockDriver {
@@ -371,16 +375,17 @@ impl DatabaseScheduleLockDriver {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
         let now_ms = syathir_core::current_timestamp_ms();
-        let expires_at_ms =
-            now_ms.saturating_add(i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX));
+        let ttl_ms = i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX).max(1);
+        let expires_at_ms = now_ms.saturating_add(ttl_ms);
 
         let res = match backend {
             syathir_orm::DatabaseBackend::Postgres => {
-                // Single-statement atomic acquire-or-reclaim when expired.
+                // Single-statement atomic acquire-or-reclaim using authoritative PostgreSQL server clock.
                 let sql = format!(
-                    "INSERT INTO {table} (lock_key, owner, expires_at_ms) VALUES ($1, $2, $3) \
+                    "INSERT INTO {table} (lock_key, owner, expires_at_ms) \
+                     VALUES ($1, $2, (FLOOR(EXTRACT(EPOCH FROM NOW()) * 1000))::BIGINT + $3) \
                      ON CONFLICT (lock_key) DO UPDATE SET owner = EXCLUDED.owner, expires_at_ms = EXCLUDED.expires_at_ms \
-                     WHERE {table}.expires_at_ms <= $4"
+                     WHERE {table}.expires_at_ms <= (FLOOR(EXTRACT(EPOCH FROM NOW()) * 1000))::BIGINT"
                 );
                 self.db
                     .execute(Statement::from_sql_and_values(
@@ -389,8 +394,7 @@ impl DatabaseScheduleLockDriver {
                         [
                             key.to_string().into(),
                             owner.to_string().into(),
-                            expires_at_ms.into(),
-                            now_ms.into(),
+                            ttl_ms.into(),
                         ],
                     ))
                     .await
@@ -435,13 +439,14 @@ impl DatabaseScheduleLockDriver {
                     })?
             }
             syathir_orm::DatabaseBackend::MySql => {
-                let del_sql =
-                    format!("DELETE FROM {table} WHERE lock_key = ? AND expires_at_ms <= ?");
+                let del_sql = format!(
+                    "DELETE FROM {table} WHERE lock_key = ? AND expires_at_ms <= FLOOR(UNIX_TIMESTAMP(NOW(3)) * 1000)"
+                );
                 self.db
                     .execute(Statement::from_sql_and_values(
                         backend,
                         &del_sql,
-                        [key.to_string().into(), now_ms.into()],
+                        [key.to_string().into()],
                     ))
                     .await
                     .map_err(|e| {
@@ -456,7 +461,8 @@ impl DatabaseScheduleLockDriver {
                     })?;
 
                 let ins_sql = format!(
-                    "INSERT IGNORE INTO {table} (lock_key, owner, expires_at_ms) VALUES (?, ?, ?)"
+                    "INSERT IGNORE INTO {table} (lock_key, owner, expires_at_ms) \
+                     VALUES (?, ?, FLOOR(UNIX_TIMESTAMP(NOW(3)) * 1000) + ?)"
                 );
                 self.db
                     .execute(Statement::from_sql_and_values(
@@ -465,7 +471,7 @@ impl DatabaseScheduleLockDriver {
                         [
                             key.to_string().into(),
                             owner.to_string().into(),
-                            expires_at_ms.into(),
+                            ttl_ms.into(),
                         ],
                     ))
                     .await
@@ -482,29 +488,74 @@ impl DatabaseScheduleLockDriver {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let now_ms = syathir_core::current_timestamp_ms();
-        let new_expires_ms =
-            now_ms.saturating_add(i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX));
+        let ttl_ms = i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX).max(1);
 
-        let raw_sql = format!(
-            "UPDATE {table} SET expires_at_ms = ? WHERE lock_key = ? AND owner = ? AND expires_at_ms > ?"
-        );
-        let upd_sql = syathir_orm::rewrite_placeholders(backend, &raw_sql);
-
-        let res = self
-            .db
-            .execute(Statement::from_sql_and_values(
-                backend,
-                upd_sql.as_ref(),
-                [
-                    new_expires_ms.into(),
-                    key.to_string().into(),
-                    owner.to_string().into(),
-                    now_ms.into(),
-                ],
-            ))
-            .await
-            .map_err(|e| SyathirError::Database(format!("Failed to extend schedule lock: {e}")))?;
+        let res = match backend {
+            syathir_orm::DatabaseBackend::Postgres => {
+                let upd_sql = format!(
+                    "UPDATE {table} SET expires_at_ms = (FLOOR(EXTRACT(EPOCH FROM NOW()) * 1000))::BIGINT + $1 \
+                     WHERE lock_key = $2 AND owner = $3 \
+                     AND expires_at_ms > (FLOOR(EXTRACT(EPOCH FROM NOW()) * 1000))::BIGINT"
+                );
+                self.db
+                    .execute(Statement::from_sql_and_values(
+                        backend,
+                        &upd_sql,
+                        [
+                            ttl_ms.into(),
+                            key.to_string().into(),
+                            owner.to_string().into(),
+                        ],
+                    ))
+                    .await
+                    .map_err(|e| {
+                        SyathirError::Database(format!("Failed to extend schedule lock: {e}"))
+                    })?
+            }
+            syathir_orm::DatabaseBackend::MySql => {
+                let upd_sql = format!(
+                    "UPDATE {table} SET expires_at_ms = FLOOR(UNIX_TIMESTAMP(NOW(3)) * 1000) + ? \
+                     WHERE lock_key = ? AND owner = ? \
+                     AND expires_at_ms > FLOOR(UNIX_TIMESTAMP(NOW(3)) * 1000)"
+                );
+                self.db
+                    .execute(Statement::from_sql_and_values(
+                        backend,
+                        &upd_sql,
+                        [
+                            ttl_ms.into(),
+                            key.to_string().into(),
+                            owner.to_string().into(),
+                        ],
+                    ))
+                    .await
+                    .map_err(|e| {
+                        SyathirError::Database(format!("Failed to extend schedule lock: {e}"))
+                    })?
+            }
+            syathir_orm::DatabaseBackend::Sqlite => {
+                let now_ms = syathir_core::current_timestamp_ms();
+                let new_expires_ms = now_ms.saturating_add(ttl_ms);
+                let upd_sql = format!(
+                    "UPDATE {table} SET expires_at_ms = ? WHERE lock_key = ? AND owner = ? AND expires_at_ms > ?"
+                );
+                self.db
+                    .execute(Statement::from_sql_and_values(
+                        backend,
+                        &upd_sql,
+                        [
+                            new_expires_ms.into(),
+                            key.to_string().into(),
+                            owner.to_string().into(),
+                            now_ms.into(),
+                        ],
+                    ))
+                    .await
+                    .map_err(|e| {
+                        SyathirError::Database(format!("Failed to extend schedule lock: {e}"))
+                    })?
+            }
+        };
 
         Ok(res.rows_affected() > 0)
     }
@@ -560,5 +611,108 @@ impl ScheduleLockDriver for DatabaseScheduleLockDriver {
 
     async fn release_with_token(&self, key: &str, token: &str) -> Result<()> {
         self.release_with_owner(key, token).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn in_memory_schedule_lock_enforces_fencing_tokens_and_expiry() {
+        let drv = InMemoryScheduleLockDriver::new();
+        let tok1 = drv
+            .acquire_with_token("job:daily", Duration::from_millis(60))
+            .await
+            .unwrap()
+            .expect("first acquire must succeed");
+
+        assert!(drv
+            .acquire_with_token("job:daily", Duration::from_secs(5))
+            .await
+            .unwrap()
+            .is_none());
+
+        // Wrong token cannot extend or release.
+        assert!(!drv
+            .extend_with_token("job:daily", "wrong-token", Duration::from_secs(5))
+            .await
+            .unwrap());
+        drv.release_with_token("job:daily", "wrong-token")
+            .await
+            .unwrap();
+        assert!(drv
+            .acquire_with_token("job:daily", Duration::from_secs(5))
+            .await
+            .unwrap()
+            .is_none());
+
+        // Wait for expiry, then second holder acquires with a new fencing token.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let tok2 = drv
+            .acquire_with_token("job:daily", Duration::from_secs(5))
+            .await
+            .unwrap()
+            .expect("acquire after expiry must succeed");
+        assert_ne!(tok1, tok2);
+
+        // Stale tok1 cannot release tok2's lock.
+        drv.release_with_token("job:daily", &tok1).await.unwrap();
+        assert!(drv
+            .acquire_with_token("job:daily", Duration::from_secs(5))
+            .await
+            .unwrap()
+            .is_none());
+
+        // Valid tok2 releases cleanly.
+        drv.release_with_token("job:daily", &tok2).await.unwrap();
+        assert!(drv
+            .acquire_with_token("job:daily", Duration::from_secs(5))
+            .await
+            .unwrap()
+            .is_some());
+    }
+
+    #[cfg(feature = "database-schedule")]
+    #[tokio::test]
+    async fn database_schedule_lock_enforces_fencing_tokens() {
+        let db = syathir_orm::Db::connect("sqlite::memory:").await.unwrap();
+        let drv = DatabaseScheduleLockDriver::new(db.conn.clone());
+        drv.ensure_table().await.unwrap();
+
+        let tok = drv
+            .acquire_with_token("task:billing", Duration::from_secs(30))
+            .await
+            .unwrap()
+            .expect("initial DB lock acquire must succeed");
+        assert!(drv
+            .acquire_with_token("task:billing", Duration::from_secs(30))
+            .await
+            .unwrap()
+            .is_none());
+        assert!(!drv
+            .extend_with_token("task:billing", "stale-owner", Duration::from_secs(30))
+            .await
+            .unwrap());
+        assert!(drv
+            .extend_with_token("task:billing", &tok, Duration::from_secs(60))
+            .await
+            .unwrap());
+
+        drv.release_with_token("task:billing", "stale-owner")
+            .await
+            .unwrap();
+        assert!(drv
+            .acquire_with_token("task:billing", Duration::from_secs(30))
+            .await
+            .unwrap()
+            .is_none());
+
+        drv.release_with_token("task:billing", &tok).await.unwrap();
+        assert!(drv
+            .acquire_with_token("task:billing", Duration::from_secs(30))
+            .await
+            .unwrap()
+            .is_some());
     }
 }

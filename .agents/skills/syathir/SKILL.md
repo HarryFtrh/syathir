@@ -1,0 +1,90 @@
+---
+name: syathir
+description: >-
+  Complete reference and engineering runbook for the Syathir v3.2.0 modular-monolith
+  Rust web framework (Axum + Tokio + SQLx + Redis + Inertia). Activate whenever
+  building, debugging, refactoring, auditing, or generating code in a Syathir project
+  or inside the Syathir framework workspace itself.
+---
+
+# Syathir Framework v3.2.0 — Complete Agent Skill
+
+Use this skill whenever working with **Syathir** (either in an application built on Syathir or inside the Syathir framework workspace).
+
+## How to Inspect the Entire Framework On-Demand
+
+Do **not** guess Syathir APIs, traits, macros, env vars, or SQL schemas. Always inspect the exact source or documentation:
+
+1. **Start with the Complete Crate & API Map + Full Symbol Inventory**:
+   - Read [references/framework-map.md](./references/framework-map.md) for the high-level index of all **9 workspace crates**, **10 embedded docs**, **Cargo feature flags**, **CLI commands**, **v3.2.0 APIs**, and core **environment variables**.
+   - Read [references/complete-inventory.md](./references/complete-inventory.md) for the **100% exhaustive auto-generated index** of all **446 `.rs` files** across all 9 crates, their public structs/traits/functions, all **proc/declarative macros**, and all **316 environment variables** (nothing is missed or guessed).
+2. **Read Official Framework Docs** (all 10 guides in `docs/`, or run `syathir docs` in any app):
+   - `GETTING_STARTED.md` — Bootstrapping, `App::boot()`, layered config, dev loop
+   - `ARCHITECTURE.md` — Modular Monolith boundaries, `Module` trait, `Contract<T>`, `syathir check`
+   - `CONVENTIONS.md` — Folder layout, naming, `#![forbid(unsafe_code)]`, error & clippy rules
+   - `HTTP_AND_INERTIA.md` — Routing, `App::route_layer`, Inertia (Vue 3/Svelte 5/React), Views, SSE/WS, OpenAPI, PDF/XLSX/Barcode, Hyper Slowloris config, `ops_dashboard_router`, opt-in `graphql` (`async-graphql`) & `grpc` (`tonic`)
+   - `DATABASE.md` — `Db`, `QueryBuilder` (typed `where_col_*`/`order_col_*`), `#[derive(Record)]` (`COL_*`, `C_*`, `COLUMNS`, `verify_schema`), `Pivot`, `EagerSchema`, `ScopedDb`, PostgreSQL RLS, `Migrator`, `SqlSeeder`, `FixtureLoader`, `ClickHouse`
+   - `AUTH_AND_RBAC.md` — `Auth`, `User`, `TokenStore`, `RefreshTokenStore`, `SessionRegistry` (Redis Cluster `{tag}`-safe), RBAC/ABAC (`DatabaseRbacStore`, `RbacSeeder`, `Gate`), Passkey/WebAuthn, TOTP, OAuth/OIDC, CSRF
+   - `SERVICES.md` — `Cache` (`TaggedCache`, `SingleFlight`, `Lock`), `Limiter`, `Queue` + `WorkerSupervisor`, `DatabaseOutbox`, `EventBus`, `Schedule`, `Workflow`/Saga, `ServiceCircuitBreaker`, `DistributedLock`, `StateMachine` & `ApprovalChain`, `RetentionRunner`, `EntitlementManager` & `PaymentWebhookVerifier`, `Storage` (`LocalDisk`, `S3Driver`, `EncryptedDisk`), `Mail`, `Notifier`, `Search`, `FeatureFlags`, `AuditFileSink`, `MetricsRegistry`, `OtlpExporter`
+   - `CLI_AND_CODEGEN.md` — `syathir` CLI subcommands, generators, `syathir doctor`, `syathir check`, `syathir backup`, `syathir split`
+   - `SCHEMA_SPEC.md` — `schema.syathir` DSL specification & codegen
+   - `TESTING.md` — `TestClient`, `refresh_database`, adversarial/fuzz/chaos & live E2E patterns
+3. **Read Exact Rust Source**:
+   All 9 crates live under `crates/` in the framework workspace:
+   - `syathir` (facade, `boot/`, `prelude.rs`, `benches/hot_paths.rs`)
+   - `syathir-core` (`AppConfig`, `AppState`, `BackgroundTasks`, `IsolationScopes`, `SyathirError`, `proxy`, `upload`, `env`)
+   - `syathir-redis` (`SharedRedisConn`, retry/reconnect)
+   - `syathir-http` (`App`, `server.rs` Hyper Slowloris, `routing`, `module`, `limiter`, `idempotency`, `ops_ui`, opt-in `graphql` & `grpc`, `realtime/{ws,sse,broadcast,presence}`, `telemetry`, `inertia`, `view`, `export/pdf`, `import/{csv,xlsx}`, `barcode`, `sign/webhook`, `http_signatures`, `client`)
+   - `syathir-orm` (`Db`, `ReplicatedDb`, `QueryBuilder`, `Record` + `verify_schema`, `Pivot`, `eager`, `cursor`, `migrate`, `seeder`, `profiler`, `audit`, `clickhouse`)
+   - `syathir-auth` (`Auth`, `hasher`, `token`, `rbac`, `gate`, `enterprise`, `oauth`, `passkey`, `totp`, `throttle`, `routes`)
+   - `syathir-services` (`cache`, `queue`, `event`, `schedule`, `workflow`, `circuit_breaker`, `lock`, `state_machine`, `retention`, `entitlement`, `storage`, `mail`, `notify`, `search`, `feature`, `alerts`, `audit_sink`)
+   - `syathir-macros` (`#[derive(Record)]`, `#[derive(FromRow)]`, `#[derive(ApiResource)]`, OpenAPI macros)
+   - `syathir-cli` (`syathir` binary, `check`, `schema`, `scaffold`, `backup`, `doctor`, `docs_server`)
+
+## Mandatory Engineering Invariants
+
+1. **Modular Monolith Boundaries**: Place domain code under `src/modules/<domain>/`. Never import another module's internal `models`/`repositories`/`services` directly — communicate via `api.rs`, `Contract<T>`, or `EventBus`/`DatabaseOutbox`. Verify with `syathir check`.
+2. **Zero Unsafe & Strict Lints**: Preserve `#![forbid(unsafe_code)]`, `cargo fmt --all -- --check`, and zero warnings under `cargo clippy --workspace --all-features -- -D warnings`.
+3. **Async Safety**: Never call blocking `hash_password`/`verify_password`, `parse_xlsx`, or `PdfDocument::render` on Tokio request workers — use `hash_password_async`, `verify_password_async`, `parse_xlsx_async`, `PdfDocument::render_async` / `into_response_async`, and `UploadedFile::validate_max_size_async`.
+4. **Multi-Tenant Safety**: Propagate `IsolationScopes` and use `ScopedDb` / `#[scope(tenant)]` + PostgreSQL RLS. Use `Record::COL_*` / `Record::C_*` / `Record::COLUMNS` instead of raw column string literals where possible, and `escape_like_prefix()` for prefix `LIKE` queries.
+5. **Graceful Shutdown & Observability**: Mount `metrics_middleware` via `App::route_layer` (so `MatchedPath` is populated), mount `AuditFileSink` via `AppAuditExt::with_audit_sink`, and spawn background work via `state.spawn_background(...)` so `App::serve()` drains everything cleanly on `SIGTERM`.
+6. **Security Defaults**: CSRF uses RFC 6648 header `csrf-token` and cookie `_syathir_csrf`. Keep `DB_AUTO_ENSURE_TABLES=false` in production (`syathir db init-system && syathir db migrate`). Never disable DNS-pinning SSRF checks on outbound HTTP/webhooks/OIDC.
+
+## 14-Point Production Audit Checklist (Mandatory for Agents & Contributors)
+
+Whenever auditing, reviewing, or building features on Syathir, verify **all 14 classes**:
+
+1. **Race Condition & Deadlock**: Use fencing tokens (`DistributedLock`, `ScheduleLockDriver`, `DatabaseQueue::ack_fenced`), `FOR UPDATE SKIP LOCKED`, atomic Lua scripts, and consistent lock ordering.
+2. **Big-O & Lock Contention**: Avoid per-request `O(N)` `retain()` storms or `O(N²)` scans; shard hot maps, keep `RwLock`/`Mutex` critical sections short, and never hold locks across `.await`.
+3. **OOM & Unbounded Memory / FD / Task Leaks**: Bound every in-memory map/queue (`max_entries`, `max_bytes`), compact tombstones, cap body/stream sizes, and spawn background work via `state.spawn_background(...)`.
+4. **Panic & Integer/Slice Overflow**: Zero `.unwrap()`/`.expect()` on untrusted input; use `checked_*`/`saturating_*`/`clamp` on arithmetic, TTLs, and slice indices.
+5. **Security (Auth, Tenant/RLS, SQLi, SSRF, Crypto, Upload)**: Enforce `IsolationScopes` + `ScopedDb`/RLS, parameterized SQL + `validate_sql_ident` + `escape_like_prefix`, DNS-pinning SSRF checks, constant-time SHA-256 secret comparison, and magic-byte upload validation.
+6. **N+1 SQL / Redis / HTTP**: Batch SQL (`IN (...)`, multi-row `INSERT`, `EagerSchema`), pipeline Redis (`redis::pipe()` with `{tag}` for Cluster), and parallelize independent fan-outs (`JoinSet` / `join_all`).
+7. **Tokio Async-Blocking & Pool Starvation**: Offload CPU/blocking IO (`hash_password_async`, `parse_xlsx_async`, `PdfDocument::render_async`, `EncryptedDisk >= 64 KiB`), and set `lock_timeout` + bounded DB pools.
+8. **Silent Logic Bugs & Cross-Engine SQL Mismatch**: Account for Postgres (`$1`, `TIMESTAMPTZ`, `ON CONFLICT`), MySQL (`?`, `ON DUPLICATE KEY`, `ESCAPE '\\'`), and SQLite differences; call `Record::verify_schema(&db)` in startup/tests.
+9. **Cancel-Safety & Drop-Safety in Async Rust**: Ensure dropping a `Future` mid-`.await` (timeout, client disconnect, `tokio::select!`) never leaves half-open circuit probes, dangling locks, or uncommitted partial state.
+10. **Idempotency, Retry Storm & Thundering Herd**: Guard mutations with `IdempotencyStore` / `DatabaseOutbox`, wrap external APIs in `ServiceCircuitBreaker` + jittered retry, and use `SingleFlight` for hot cache misses.
+11. **Graceful Shutdown, Zero-Downtime Rolling Deploy & Schema Compatibility**: Use expand-contract migrations, set `HTTP_PRE_DRAIN_DELAY_MS` in K8s so `/ready` flips `503` before closing the listener, and drain HTTP + `BackgroundTasks` + `OtlpExporter` + `AuditFileSink`.
+12. **Clock Skew, Timezone & Monotonic Time**: Use monotonic `Instant` for local TTLs/limiters and authoritative DB/Redis server clocks (`TIME`/`NOW()`) for distributed leases; store timestamps in UTC.
+13. **Observability Hygiene & High-Cardinality Explosion**: Redact secrets/PII in `Debug`/logs, mount `metrics_middleware` via `App::route_layer` (`MatchedPath`), and never put unbounded values (`user_id`, raw URL, IP) in Prometheus metric labels.
+14. **Supply-Chain, Reproducible Builds & Feature-Matrix Compilation**: Keep `Cargo.lock` pinned (`--locked`), run `cargo audit` / `cargo deny` (`deny.toml`), and verify minimal, default, and `--all-features` builds compile with 0 warnings.
+
+## Known Framework Boundaries (What Is NOT Built-In — Plan Explicitly)
+
+Do not pretend Syathir ships everything out-of-the-box. When an application requires any of the following, plan and integrate external infrastructure or app-level adapters explicitly:
+- **Native TLS & HTTP/2 on `App::serve()`**: `App::serve()` runs hardened Hyper HTTP/1.1 (+ WebSocket upgrades). Terminate TLS & HTTP/2/3 at a reverse proxy (Caddy, Nginx, Cloudflare, ALB) in front of Syathir, or use `--features grpc` (`tonic`) for HTTP/2 gRPC.
+- **High-Throughput Event Streaming Brokers**: Built-in queues/events target Postgres/MySQL/SQLite and Redis. For multi-million msg/sec streaming, add an app-level Kafka / NATS JetStream / Pulsar client.
+- **Live DB Compile-Time SQL Macro**: `#[derive(Record)]` provides compile-time `COL_*`/`C_*`/`COLUMNS` + typed `QueryBuilder::where_col_*` + runtime `Record::verify_schema(&db)`, not offline `sqlx::query!` live-DB macro checking.
+- **Vendor-Specific Payment & Local Integrations**: Syathir provides `PaymentWebhookVerifier` + `PaymentEvent` traits, not bundled Midtrans/Xendit/Stripe SDKs — implement thin provider adapters in your billing module.
+- **Multi-Region / Ultra-Scale Data Architecture**: Horizontal scaling beyond a single DB node still requires standard infrastructure (PgBouncer, DB sharding, Redis Cluster, CDN, K8s autoscaling).
+
+## Verification Checklist
+
+When modifying a Syathir app or the framework itself:
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-features -- -D warnings
+cargo test --workspace --lib
+# Inside framework repo, also verify benchmarks & release soak when touching core infra:
+cargo bench -p syathir --features "full,testing" --bench hot_paths
+```

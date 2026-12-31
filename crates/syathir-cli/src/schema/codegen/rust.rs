@@ -73,12 +73,12 @@ pub fn generate_enum_rs(enum_def: &Enum) -> String {
     let body = render_enum_block(enum_def);
 
     format!(
-        r#"//! `{name}` enum generated from `schema.syathir`.
+        r"//! `{name}` enum generated from `schema.syathir`.
 
 use serde::{{Deserialize, Serialize}};
 
 {body}
-"#
+"
     )
 }
 
@@ -183,10 +183,10 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager, modular: bool) ->
 
             if is_cross_module {
                 relations.push(format!(
-                    r#"    /// Belongs-to relation to [`{target}`] via `{fk_field}` foreign key.
+                    r"    /// Belongs-to relation to [`{target}`] via `{fk_field}` foreign key.
     pub fn {rel_fn}_id(&self) -> {fk_type} {{
         {fk_expr}
-    }}"#
+    }}"
                 ));
             } else {
                 let target_type = if modular {
@@ -202,14 +202,14 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager, modular: bool) ->
                     format!("        store.find(&self.{fk_field}).await")
                 };
                 relations.push(format!(
-                    r#"    /// Belongs-to relation to [`{target}`] via `{fk_field}` foreign key.
+                    r"    /// Belongs-to relation to [`{target}`] via `{fk_field}` foreign key.
     pub fn {rel_fn}_id(&self) -> {fk_type} {{
         {fk_expr}
     }}
 
     pub async fn {rel_fn}(&self, store: &syathir::orm::MemoryStore<{target_type}>) -> syathir::core::Result<Option<{target_type}>> {{
 {lookup_expr}
-    }}"#
+    }}"
                 ));
             }
         }
@@ -544,7 +544,7 @@ pub fn generate_module_rs(model: &Model, manager: &StubManager) -> String {
     vars.insert("ModuleSlug", plural);
     vars.insert(
         "ModuleRouterCall",
-        format!("controllers::{}Controller::router()", name),
+        format!("controllers::{name}Controller::router()"),
     );
 
     StubManager::render(&stub, &vars)
@@ -681,9 +681,8 @@ fn field_to_rust_type(f: &Field, modular: bool) -> String {
 
 fn field_base_rust_type(f: &Field, modular: bool) -> String {
     match &f.field_type {
-        ResolvedType::Id => "i64".to_string(),
+        ResolvedType::Id | ResolvedType::Int | ResolvedType::BigInt => "i64".to_string(),
         ResolvedType::String(_) | ResolvedType::Text => "String".to_string(),
-        ResolvedType::Int | ResolvedType::BigInt => "i64".to_string(),
         ResolvedType::Decimal(_) | ResolvedType::Double => "f64".to_string(),
         ResolvedType::Boolean => "bool".to_string(),
         ResolvedType::DateTime => "chrono::DateTime<chrono::Utc>".to_string(),

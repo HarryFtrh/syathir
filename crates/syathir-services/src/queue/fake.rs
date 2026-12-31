@@ -4,6 +4,7 @@ use syathir_core::Result;
 
 use crate::queue::traits::{Job, Queue, QueueStats};
 
+/// `DispatchedJob` type for fake.
 #[derive(Clone, Debug)]
 pub struct DispatchedJob {
     pub name: String,
@@ -11,6 +12,7 @@ pub struct DispatchedJob {
     pub payload: String,
 }
 
+/// `QueueFake` type for fake.
 #[derive(Clone, Default)]
 pub struct QueueFake {
     dispatched: Arc<Mutex<Vec<DispatchedJob>>>,
@@ -26,19 +28,22 @@ impl QueueFake {
     pub fn dispatched_jobs(&self) -> Vec<DispatchedJob> {
         self.dispatched
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
     pub fn count(&self) -> usize {
         self.dispatched
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len()
     }
 
     pub fn assert_pushed_name(&self, job_name: &str) {
-        let jobs = self.dispatched.lock().unwrap_or_else(|e| e.into_inner());
+        let jobs = self
+            .dispatched
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert!(
             jobs.iter().any(|j| j.name == job_name),
             "Expected job `{}` to have been pushed, but it was not. Dispatched: {:?}",
@@ -48,26 +53,33 @@ impl QueueFake {
     }
 
     pub fn assert_pushed_times_name(&self, job_name: &str, times: usize) {
-        let jobs = self.dispatched.lock().unwrap_or_else(|e| e.into_inner());
+        let jobs = self
+            .dispatched
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let actual = jobs.iter().filter(|j| j.name == job_name).count();
         assert_eq!(
             actual, times,
-            "Expected job `{}` to have been pushed {} times, but was pushed {} times.",
-            job_name, times, actual
+            "Expected job `{job_name}` to have been pushed {times} times, but was pushed {actual} times."
         );
     }
 
     pub fn assert_not_pushed_name(&self, job_name: &str) {
-        let jobs = self.dispatched.lock().unwrap_or_else(|e| e.into_inner());
+        let jobs = self
+            .dispatched
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert!(
             !jobs.iter().any(|j| j.name == job_name),
-            "Expected job `{}` NOT to have been pushed, but it was pushed.",
-            job_name
+            "Expected job `{job_name}` NOT to have been pushed, but it was pushed."
         );
     }
 
     pub fn assert_nothing_pushed(&self) {
-        let jobs = self.dispatched.lock().unwrap_or_else(|e| e.into_inner());
+        let jobs = self
+            .dispatched
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert!(
             jobs.is_empty(),
             "Expected no jobs to have been pushed, but found {} jobs: {:?}",
@@ -87,7 +99,7 @@ impl Queue for QueueFake {
         };
         self.dispatched
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(rec);
         Ok(())
     }
@@ -99,7 +111,7 @@ impl Queue for QueueFake {
     async fn len(&self) -> usize {
         self.dispatched
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len()
     }
 

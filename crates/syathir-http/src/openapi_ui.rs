@@ -13,6 +13,7 @@ pub trait OpenApiSchema {
     fn json_schema() -> Value;
 }
 
+/// Enumeration of `OpenApiParamIn` variants for openapi ui.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenApiParamIn {
     Path,
@@ -30,6 +31,7 @@ impl OpenApiParamIn {
     }
 }
 
+/// `OpenApiParam` type for openapi ui.
 #[derive(Debug, Clone)]
 pub struct OpenApiParam {
     pub name: String,
@@ -53,6 +55,7 @@ impl OpenApiParam {
     }
 }
 
+/// Response or result type `OpenApiResponse` for openapi ui.
 #[derive(Debug, Clone)]
 pub struct OpenApiResponse {
     pub status: u16,
@@ -60,6 +63,7 @@ pub struct OpenApiResponse {
     pub json_schema: Option<Value>,
 }
 
+/// `OpenApiOperation` type for openapi ui.
 #[derive(Debug, Clone, Default)]
 pub struct OpenApiOperation {
     pub summary: String,
@@ -238,6 +242,7 @@ impl OpenApiOperation {
     }
 }
 
+/// Builder for constructing `OpenApiBuilder` in openapi ui.
 #[derive(Debug, Clone)]
 pub struct OpenApiBuilder {
     title: String,
@@ -368,6 +373,9 @@ impl OpenApiBuilder {
     }
 
     pub fn merge_route_group(mut self, group: &crate::routing::RouteGroup) -> Self {
+        for (name, schema) in group.openapi_schemas() {
+            self = self.schema(name, schema.clone());
+        }
         for entry in group.openapi_entries() {
             let summary = entry
                 .summary
@@ -387,6 +395,18 @@ impl OpenApiBuilder {
                     .or_else(|| seg.strip_prefix(':'))
                 {
                     op = op.path_param(param, "string", format!("Path parameter {param}"));
+                }
+            }
+            if let Some((_, _, req_s, resp_s)) = group
+                .openapi_route_schemas()
+                .iter()
+                .find(|(m, p, _, _)| m.eq_ignore_ascii_case(&entry.method) && p == &entry.path)
+            {
+                if let Some(ref rs) = req_s {
+                    op = op.json_body_ref(rs);
+                }
+                if let Some(ref resps) = resp_s {
+                    op = op.response_ref(200, "Successful response", resps);
                 }
             }
             self = self.route(&entry.method, &entry.path, op);
@@ -634,7 +654,7 @@ pub fn render_scalar_html_with_asset_and_integrity(
 ) -> String {
     let data_attr = if serde_json::from_str::<Value>(spec_url_or_json).is_ok() {
         format!(
-            r#"data-spec='{}'"#,
+            r"data-spec='{}'",
             crate::security::escape_html(spec_url_or_json)
         )
     } else {
@@ -717,7 +737,7 @@ pub fn render_swagger_html_with_assets_and_integrity(
             .replace('\n', "\\n")
             .replace('\r', "\\r")
             .replace("</", "<\\/");
-        format!("url: '{}',", escaped_url)
+        format!("url: '{escaped_url}',")
     };
 
     let escaped_title = crate::security::escape_html(title);

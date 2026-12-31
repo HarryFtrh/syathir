@@ -47,7 +47,7 @@ mod opensearch_tests {
     fn test_opensearch_hybrid_and_suggest_dsl_builders() {
         let hybrid_bool = OpenSearchEngine::build_hybrid_dsl(
             &["title", "description"],
-            "lakban bening",
+            "packing tape",
             "embedding",
             &[0.5, 0.5, 0.0],
             10,
@@ -66,7 +66,7 @@ mod opensearch_tests {
 
         let hybrid_pipe = OpenSearchEngine::build_hybrid_dsl(
             &["title"],
-            "lakban",
+            "tape",
             "embedding",
             &[0.5, 0.5, 0.0],
             5,
@@ -83,29 +83,29 @@ mod opensearch_tests {
         );
 
         let suggest =
-            OpenSearchEngine::build_suggest_dsl("title", "Lakb", 5, None).expect("suggest dsl");
+            OpenSearchEngine::build_suggest_dsl("title", "Pack", 5, None).expect("suggest dsl");
         assert_eq!(suggest["size"], 5);
         assert_eq!(
             suggest["query"]["bool"]["must"][0]["match_phrase_prefix"]["title"]["query"],
-            "Lakb"
+            "Pack"
         );
     }
 
     #[test]
     fn test_aws_sigv4_signing_produces_valid_authorization_header() {
         // 2024-01-15T12:00:00Z = 1705320000
-        let headers = sign_aws_sigv4(
-            "POST",
-            "search-demo.ap-southeast-1.es.amazonaws.com",
-            "/products/_search?size=10",
-            b"{\"query\":{\"match_all\":{}}}",
-            "AKIAIOSFODNN7EXAMPLE",
-            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-            Some("FwoGZXIvYXdzEXAMPLE"),
-            "ap-southeast-1",
-            "es",
-            1_705_320_000,
-        )
+        let headers = sign_aws_sigv4(SigV4SignInput {
+            method: "POST",
+            host_header: "search-demo.ap-southeast-1.es.amazonaws.com",
+            path_and_query: "/products/_search?size=10",
+            payload: b"{\"query\":{\"match_all\":{}}}",
+            access_key: "AKIAIOSFODNN7EXAMPLE",
+            secret_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            session_token: Some("FwoGZXIvYXdzEXAMPLE"),
+            region: "ap-southeast-1",
+            service: "es",
+            unix_secs: 1_705_320_000,
+        })
         .expect("sigv4 headers");
 
         let map: std::collections::HashMap<String, String> = headers.into_iter().collect();

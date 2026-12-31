@@ -186,8 +186,8 @@ fn parse_route_calls_with_prefix(
                 continue;
             }
             let full = join_paths(prefix, &path);
-            let second_code = second_start.map(|s| &args_code[s..]).unwrap_or("");
-            let second_src = second_start.map(|s| &args_src[s..]).unwrap_or("");
+            let second_code = second_start.map_or("", |s| &args_code[s..]);
+            let second_src = second_start.map_or("", |s| &args_src[s..]);
 
             if let Some(method) = direct_method {
                 let handler = second_src.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -286,7 +286,7 @@ fn mask_non_code(src: &str) -> String {
                     }
                 }
             }
-            b'r' if matches!(b.get(i + 1), Some(b'"') | Some(b'#'))
+            b'r' if matches!(b.get(i + 1), Some(b'"' | b'#'))
                 && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')) =>
             {
                 let mut j = i + 1;
@@ -612,14 +612,14 @@ mod tests {
 
     #[test]
     fn test_parse_controller_routes() {
-        let content = r#"
+        let content = r"
             use syathir::http::ScopeContext;
             pub async fn index() {}
             pub async fn store() {}
             pub async fn show() {}
             pub async fn update() {}
             pub async fn destroy() {}
-        "#;
+        ";
         let mut routes = Vec::new();
         parse_controller_routes(content, "orders", &mut routes);
 

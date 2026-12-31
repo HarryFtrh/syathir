@@ -35,6 +35,7 @@ fn has_early_data_header(headers: &axum::http::HeaderMap) -> bool {
     })
 }
 
+/// `EarlyData` type for early data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EarlyData(pub bool);
 

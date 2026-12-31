@@ -2,6 +2,7 @@ use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, SyathirError>;
 
+/// Error variants for syathir error.
 #[derive(Debug, Error)]
 pub enum SyathirError {
     #[error("configuration error: {0}")]

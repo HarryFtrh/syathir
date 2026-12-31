@@ -457,6 +457,7 @@ pub(super) fn sanitize_search_query(raw: &str) -> Option<String> {
     }
 }
 
+/// `Page` type for types.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Page<T> {
     pub items: Vec<T>,
@@ -495,6 +496,7 @@ impl<T> Page<T> {
     }
 }
 
+/// `SimplePage` type for types.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SimplePage<T> {
     pub items: Vec<T>,
@@ -503,6 +505,7 @@ pub struct SimplePage<T> {
     pub has_more: bool,
 }
 
+/// `KeysetPage` type for types.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeysetPage<T, K = i64> {
     pub items: Vec<T>,
@@ -577,7 +580,7 @@ pub(super) enum WhereClause {
     },
     Group {
         or: bool,
-        clauses: Vec<WhereClause>,
+        clauses: Vec<Self>,
     },
     LikeEscaped {
         or: bool,

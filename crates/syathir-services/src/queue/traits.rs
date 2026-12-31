@@ -5,6 +5,7 @@ use syathir_core::Result;
 use crate::queue::job::JobMetadata;
 use crate::retry::RetryPolicy;
 
+/// Trait defining `Job` behavior for traits.
 #[async_trait]
 pub trait Job: Send + Sync {
     async fn handle(&self) -> Result<()>;
@@ -66,6 +67,7 @@ pub trait Job: Send + Sync {
     }
 }
 
+/// `QueueStats` type for traits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct QueueStats {
     pub pending: u64,
@@ -75,6 +77,7 @@ pub struct QueueStats {
     pub failed: u64,
 }
 
+/// Trait defining `Queue` behavior for traits.
 #[async_trait]
 pub trait Queue: Send + Sync {
     async fn push(&self, job: Box<dyn Job>) -> Result<()>;
@@ -103,16 +106,43 @@ pub trait Queue: Send + Sync {
         Ok(())
     }
 
+    async fn ack_fenced(&self, job_id: &str, _attempts: Option<u32>) -> Result<()> {
+        self.ack(job_id).await
+    }
+
     async fn fail(&self, _job_id: &str, _error: &str, _retry_delay_ms: Option<u64>) -> Result<()> {
         Ok(())
+    }
+
+    async fn fail_fenced(
+        &self,
+        job_id: &str,
+        _attempts: Option<u32>,
+        error: &str,
+        retry_delay_ms: Option<u64>,
+    ) -> Result<()> {
+        self.fail(job_id, error, retry_delay_ms).await
     }
 
     async fn dead_letter(&self, job_id: &str, error: &str) -> Result<()> {
         self.fail(job_id, error, None).await
     }
 
+    async fn dead_letter_fenced(
+        &self,
+        job_id: &str,
+        _attempts: Option<u32>,
+        error: &str,
+    ) -> Result<()> {
+        self.dead_letter(job_id, error).await
+    }
+
     async fn extend_lease(&self, _job_id: &str) -> Result<()> {
         Ok(())
+    }
+
+    async fn extend_lease_fenced(&self, job_id: &str, _attempts: Option<u32>) -> Result<()> {
+        self.extend_lease(job_id).await
     }
 
     async fn list_failed(&self) -> Result<Vec<FailedJob>> {
@@ -128,6 +158,7 @@ pub trait Queue: Send + Sync {
     }
 }
 
+/// `FailedJob` type for traits.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FailedJob {
     pub job_name: String,

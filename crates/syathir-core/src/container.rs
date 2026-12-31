@@ -2,6 +2,7 @@ use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
+/// `ServiceContainer` type for container.
 #[derive(Clone, Default)]
 pub struct ServiceContainer {
     map: Arc<RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>>,
@@ -18,7 +19,7 @@ impl ServiceContainer {
     {
         self.map
             .write()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(TypeId::of::<T>(), Arc::new(value));
     }
 
@@ -28,7 +29,7 @@ impl ServiceContainer {
     {
         self.map
             .write()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(TypeId::of::<T>(), value);
     }
 
@@ -38,7 +39,7 @@ impl ServiceContainer {
     {
         self.map
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&TypeId::of::<T>())
             .and_then(|arc| arc.clone().downcast::<T>().ok())
     }
@@ -49,14 +50,14 @@ impl ServiceContainer {
     {
         self.map
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(&TypeId::of::<T>())
     }
 
     pub fn get_by_type_id(&self, type_id: &TypeId) -> Option<Arc<dyn Any + Send + Sync>> {
         self.map
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(type_id)
             .cloned()
     }

@@ -3,6 +3,7 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 
+/// `RobotsGroup` type for robots.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RobotsGroup {
     pub user_agent: String,
@@ -41,6 +42,7 @@ impl RobotsGroup {
     }
 }
 
+/// Configuration options for `RobotsConfig` in robots.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RobotsConfig {
     pub groups: Vec<RobotsGroup>,
@@ -82,23 +84,23 @@ impl RobotsConfig {
         for group in &self.groups {
             out.push_str(&format!("User-agent: {}\n", group.user_agent));
             for d in &group.disallow {
-                out.push_str(&format!("Disallow: {}\n", d));
+                out.push_str(&format!("Disallow: {d}\n"));
             }
             for a in &group.allow {
-                out.push_str(&format!("Allow: {}\n", a));
+                out.push_str(&format!("Allow: {a}\n"));
             }
             if let Some(delay) = group.crawl_delay {
-                out.push_str(&format!("Crawl-delay: {}\n", delay));
+                out.push_str(&format!("Crawl-delay: {delay}\n"));
             }
             out.push('\n');
         }
 
         for s in &self.sitemaps {
-            out.push_str(&format!("Sitemap: {}\n", s));
+            out.push_str(&format!("Sitemap: {s}\n"));
         }
 
         if let Some(ref h) = self.host {
-            out.push_str(&format!("Host: {}\n", h));
+            out.push_str(&format!("Host: {h}\n"));
         }
 
         out
@@ -122,6 +124,7 @@ pub fn robots_txt_router(config: RobotsConfig) -> Router {
     )
 }
 
+/// `SitemapUrl` type for robots.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SitemapUrl {
     pub loc: String,

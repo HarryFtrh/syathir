@@ -10,6 +10,7 @@ fn default_true() -> bool {
     true
 }
 
+/// `User` type for user.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct User {
     pub id: i64,
@@ -61,7 +62,7 @@ impl User {
 
     pub fn with_role(mut self, role: impl Into<String>) -> Self {
         let r = role.into();
-        self.role = r.clone();
+        self.role.clone_from(&r);
         if !self.roles.contains(&r) {
             self.roles.push(r);
         }
@@ -109,6 +110,7 @@ impl User {
     }
 }
 
+/// Trait defining `Authorizable` behavior for user.
 pub trait Authorizable {
     fn can(&self, gate: &Gate, ability: &str) -> bool;
     fn cannot(&self, gate: &Gate, ability: &str) -> bool {

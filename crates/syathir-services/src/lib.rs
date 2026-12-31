@@ -1,5 +1,12 @@
 #![forbid(unsafe_code)]
 
+pub mod circuit_breaker;
+pub mod entitlement;
+pub mod lock;
+#[cfg(feature = "database-queue")]
+pub mod retention;
+pub mod state_machine;
+
 #[cfg(any(feature = "schedule", feature = "queue"))]
 pub mod alerts;
 #[cfg(any(feature = "schedule", feature = "queue"))]

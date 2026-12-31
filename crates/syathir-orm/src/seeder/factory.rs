@@ -6,6 +6,7 @@ use syathir_core::Result;
 use crate::query_builder::DbExec;
 use crate::record::Record;
 
+/// Trait defining `Factory` behavior for factory.
 pub trait Factory<M>: Send + Sync + 'static
 where
     M: Record,
@@ -39,6 +40,7 @@ where
 
 type StateModifier<M> = Box<dyn Fn(&mut M) + Send + Sync>;
 
+/// Builder for constructing `FactoryBuilder` in factory.
 pub struct FactoryBuilder<'a, F, M> {
     factory: &'a F,
     count: usize,
@@ -112,6 +114,7 @@ where
     }
 }
 
+/// Trait defining `FactoryInsert` behavior for factory.
 #[async_trait]
 pub trait FactoryInsert<M>: Factory<M>
 where

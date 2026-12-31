@@ -18,18 +18,16 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Locale {
         parts: &mut axum::http::request::Parts,
         _state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
-        Ok(parts
-            .extensions
-            .get::<Locale>()
-            .cloned()
-            .unwrap_or_else(|| {
-                let default_loc = parts
-                    .extensions
-                    .get::<std::sync::Arc<syathir_core::AppState>>()
-                    .map(|state| state.app_config.i18n.default_locale.clone())
-                    .unwrap_or_else(|| syathir_core::I18nConfig::default().default_locale);
-                Locale::new(default_loc)
-            }))
+        Ok(parts.extensions.get::<Self>().cloned().unwrap_or_else(|| {
+            let default_loc = parts
+                .extensions
+                .get::<std::sync::Arc<syathir_core::AppState>>()
+                .map_or_else(
+                    || syathir_core::I18nConfig::default().default_locale,
+                    |state| state.app_config.i18n.default_locale.clone(),
+                );
+            Self::new(default_loc)
+        }))
     }
 }
 
@@ -40,7 +38,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Translator {
         parts: &mut axum::http::request::Parts,
         _state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
-        parts.extensions.get::<Translator>().cloned().ok_or((
+        parts.extensions.get::<Self>().cloned().ok_or((
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             "Translator extension missing — call app.with_i18n(translator)",
         ))
@@ -66,8 +64,10 @@ pub async fn locale_middleware(mut req: Request, next: Next) -> Response {
     let default_locale = req
         .extensions()
         .get::<std::sync::Arc<syathir_core::AppState>>()
-        .map(|s| s.app_config.i18n.default_locale.clone())
-        .unwrap_or_else(|| syathir_core::env_or("APP_LOCALE", translator::DEFAULT_LOCALE));
+        .map_or_else(
+            || syathir_core::env_or("APP_LOCALE", translator::DEFAULT_LOCALE),
+            |s| s.app_config.i18n.default_locale.clone(),
+        );
 
     let detected = if let Some(lang) = query_lang {
         lang
@@ -98,7 +98,7 @@ pub async fn locale_middleware(mut req: Request, next: Next) -> Response {
         axum::http::header::Entry::Occupied(mut entry) => {
             if let Ok(existing) = entry.get().to_str() {
                 if !existing.to_lowercase().contains("accept-language") {
-                    let combined = format!("{}, Accept-Language", existing);
+                    let combined = format!("{existing}, Accept-Language");
                     if let Ok(new_val) = HeaderValue::from_str(&combined) {
                         entry.insert(new_val);
                     }

@@ -12,6 +12,7 @@ pub const HEADER_RANGE: &str = "range";
 
 pub const ACCEPT_RANGES_BYTES: &str = "bytes";
 
+/// Variants representing `DispositionType` in range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispositionType {
     Inline,
@@ -19,6 +20,7 @@ pub enum DispositionType {
     Attachment,
 }
 
+/// `ContentDisposition` type for range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentDisposition {
     pub disposition: DispositionType,
@@ -70,7 +72,7 @@ impl ContentDisposition {
                     }
                     _ => {
                         use std::fmt::Write;
-                        let _ = write!(encoded, "%{:02X}", b);
+                        let _ = write!(encoded, "%{b:02X}");
                     }
                 }
             }
@@ -82,6 +84,7 @@ impl ContentDisposition {
     }
 }
 
+/// Enumeration of `ByteRange` variants for range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ByteRange {
     FromTo(u64, u64),
@@ -103,18 +106,18 @@ impl ByteRange {
             if n == 0 {
                 return None;
             }
-            Some(ByteRange::Suffix(n))
+            Some(Self::Suffix(n))
         } else if let Some((start_s, end_s)) = first_range.split_once('-') {
             let start = start_s.trim().parse::<u64>().ok()?;
             let end_s = end_s.trim();
             if end_s.is_empty() {
-                Some(ByteRange::From(start))
+                Some(Self::From(start))
             } else {
                 let end = end_s.parse::<u64>().ok()?;
                 if end < start {
                     return None;
                 }
-                Some(ByteRange::FromTo(start, end))
+                Some(Self::FromTo(start, end))
             }
         } else {
             None
@@ -126,21 +129,21 @@ impl ByteRange {
             return None;
         }
         match *self {
-            ByteRange::FromTo(start, end) => {
+            Self::FromTo(start, end) => {
                 if start >= total_len || start > end {
                     None
                 } else {
                     Some((start, std::cmp::min(end, total_len - 1)))
                 }
             }
-            ByteRange::From(start) => {
+            Self::From(start) => {
                 if start >= total_len {
                     None
                 } else {
                     Some((start, total_len - 1))
                 }
             }
-            ByteRange::Suffix(len) => {
+            Self::Suffix(len) => {
                 if len == 0 {
                     None
                 } else if len >= total_len {
@@ -153,6 +156,7 @@ impl ByteRange {
     }
 }
 
+/// Response or result type `FileResponse` for range.
 #[derive(Debug, Clone)]
 pub struct FileResponse {
     data: Vec<u8>,
@@ -255,25 +259,24 @@ impl FileResponse {
 
                     self.attach_common_headers(&mut res);
                     return res;
-                } else {
-                    let mut res = Response::builder()
-                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
-                        .header(
-                            CONTENT_RANGE,
-                            HeaderValue::from_str(&format!("bytes */{total_len}"))
-                                .unwrap_or_else(|_| HeaderValue::from_static("bytes */0")),
-                        )
-                        .header(ACCEPT_RANGES, HeaderValue::from_static(ACCEPT_RANGES_BYTES))
-                        .header(
-                            axum::http::header::X_CONTENT_TYPE_OPTIONS,
-                            HeaderValue::from_static("nosniff"),
-                        )
-                        .body(Body::empty())
-                        .unwrap_or_default();
-
-                    self.attach_common_headers(&mut res);
-                    return res;
                 }
+                let mut res = Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(
+                        CONTENT_RANGE,
+                        HeaderValue::from_str(&format!("bytes */{total_len}"))
+                            .unwrap_or_else(|_| HeaderValue::from_static("bytes */0")),
+                    )
+                    .header(ACCEPT_RANGES, HeaderValue::from_static(ACCEPT_RANGES_BYTES))
+                    .header(
+                        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+                        HeaderValue::from_static("nosniff"),
+                    )
+                    .body(Body::empty())
+                    .unwrap_or_default();
+
+                self.attach_common_headers(&mut res);
+                return res;
             }
         }
 

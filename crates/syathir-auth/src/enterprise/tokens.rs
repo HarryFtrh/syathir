@@ -1,5 +1,6 @@
 use super::*;
 
+/// `SessionRegistry` type for tokens.
 #[derive(Clone)]
 pub struct SessionRegistry {
     mem_fallback: Arc<MemorySessionRegistryStore>,
@@ -185,6 +186,7 @@ impl SessionRegistry {
     }
 }
 
+/// `ImpersonationContext` type for tokens.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ImpersonationContext {
     pub actor_user_id: i64,
@@ -193,6 +195,7 @@ pub struct ImpersonationContext {
     pub started_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// Event or record entry `ImpersonationAuditEvent` for tokens.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ImpersonationAuditEvent {
     pub action: String,
@@ -335,19 +338,22 @@ fn verify_and_consume_purpose_token(purpose: &str, token: &str, secret: &str) ->
     let now = chrono::Utc::now().timestamp();
     let mut guard = consumed_purpose_jtis()
         .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    guard.retain(|_, &mut stored_exp| stored_exp >= now);
-    if guard.contains_key(&scoped_key) {
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard
+        .get(&scoped_key)
+        .is_some_and(|&stored_exp| stored_exp >= now)
+    {
         return Err(SyathirError::Unauthorized);
     }
     if guard.len() >= MAX_CONSUMED_PURPOSE_JTIS {
-        if let Some(oldest) = guard
-            .iter()
-            .min_by_key(|(_, &stored_exp)| stored_exp)
-            .map(|(k, _)| k.clone())
-        {
-            guard.remove(&oldest);
-        }
+        guard.retain(|_, &mut stored_exp| stored_exp >= now);
+    }
+    if guard.len() >= MAX_CONSUMED_PURPOSE_JTIS {
+        // Fail closed rather than evicting unexpired consumed JTIs (which would allow replay).
+        return Err(SyathirError::Internal(
+            "Purpose token replay cache at capacity; configure DatabasePurposeTokenStore or RedisPurposeTokenStore"
+                .into(),
+        ));
     }
     guard.insert(scoped_key, exp);
     Ok(subject)
@@ -381,6 +387,7 @@ pub fn verify_and_consume_email_verification_token(token: &str, secret: &str) ->
     verify_and_consume_purpose_token("email_verify", token, secret)
 }
 
+/// Trait defining `PurposeTokenStore` behavior for tokens.
 #[async_trait]
 pub trait PurposeTokenStore: Send + Sync {
     /// Atomically mark `jti` as consumed until `expires_at_secs` (Unix timestamp).
@@ -388,6 +395,7 @@ pub trait PurposeTokenStore: Send + Sync {
     async fn consume_jti(&self, jti: &str, expires_at_secs: i64) -> Result<bool>;
 }
 
+/// Storage or driver implementation `MemoryPurposeTokenStore` for tokens.
 #[derive(Clone)]
 pub struct MemoryPurposeTokenStore {
     consumed: Arc<std::sync::Mutex<HashMap<String, i64>>>,
@@ -418,19 +426,21 @@ impl MemoryPurposeTokenStore {
 impl PurposeTokenStore for MemoryPurposeTokenStore {
     async fn consume_jti(&self, jti: &str, expires_at_secs: i64) -> Result<bool> {
         let now = chrono::Utc::now().timestamp();
-        let mut guard = self.consumed.lock().unwrap_or_else(|e| e.into_inner());
-        guard.retain(|_, &mut stored_exp| stored_exp >= now);
-        if guard.contains_key(jti) {
+        let mut guard = self
+            .consumed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.get(jti).is_some_and(|&stored_exp| stored_exp >= now) {
             return Ok(false);
         }
         if guard.len() >= self.max_entries {
-            if let Some(oldest) = guard
-                .iter()
-                .min_by_key(|(_, &stored_exp)| stored_exp)
-                .map(|(k, _)| k.clone())
-            {
-                guard.remove(&oldest);
-            }
+            guard.retain(|_, &mut stored_exp| stored_exp >= now);
+        }
+        if guard.len() >= self.max_entries {
+            // Fail closed rather than evicting unexpired consumed JTIs (which would allow replay).
+            return Err(SyathirError::Internal(
+                "MemoryPurposeTokenStore replay cache at capacity".into(),
+            ));
         }
         guard.insert(jti.to_string(), expires_at_secs);
         Ok(true)
@@ -440,6 +450,7 @@ impl PurposeTokenStore for MemoryPurposeTokenStore {
 #[cfg(feature = "database")]
 pub const DEFAULT_PURPOSE_TOKENS_TABLE: &str = "auth_purpose_tokens";
 
+/// Storage or driver implementation `DatabasePurposeTokenStore` for tokens.
 #[cfg(feature = "database")]
 #[derive(Clone)]
 pub struct DatabasePurposeTokenStore {
@@ -473,12 +484,22 @@ impl DatabasePurposeTokenStore {
     pub async fn ensure_table(&self) -> Result<()> {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.backend();
-        let sql = format!(
-            "CREATE TABLE IF NOT EXISTS {table} (\
-                jti VARCHAR(255) PRIMARY KEY, \
-                expires_at_secs BIGINT NOT NULL\
-            )"
-        );
+        let sql = if backend == syathir_orm::Backend::MySql {
+            format!(
+                "CREATE TABLE IF NOT EXISTS {table} (\
+                    jti VARCHAR(255) PRIMARY KEY, \
+                    expires_at_secs BIGINT NOT NULL, \
+                    INDEX idx_{table}_exp (expires_at_secs)\
+                )"
+            )
+        } else {
+            format!(
+                "CREATE TABLE IF NOT EXISTS {table} (\
+                    jti VARCHAR(255) PRIMARY KEY, \
+                    expires_at_secs BIGINT NOT NULL\
+                )"
+            )
+        };
         self.db
             .exec(&sql, syathir_orm::params![])
             .await
@@ -551,6 +572,7 @@ impl PurposeTokenStore for DatabasePurposeTokenStore {
     }
 }
 
+/// Storage or driver implementation `RedisPurposeTokenStore` for tokens.
 #[cfg(feature = "redis")]
 #[derive(Clone)]
 pub struct RedisPurposeTokenStore {

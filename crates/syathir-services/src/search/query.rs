@@ -3,6 +3,15 @@ use std::collections::HashMap;
 
 use crate::search::document::{SearchDocument, Searchable};
 
+fn deserialize_bounded_per_page<'de, D>(deserializer: D) -> std::result::Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = u64::deserialize(deserializer)?;
+    Ok(raw.clamp(1, 1_000))
+}
+
+/// `SearchQuery` type for query.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SearchQuery {
     pub index: String,
@@ -19,6 +28,7 @@ pub struct SearchQuery {
 
     pub page: u64,
 
+    #[serde(deserialize_with = "deserialize_bounded_per_page")]
     pub per_page: u64,
 }
 
@@ -81,6 +91,7 @@ impl SearchQuery {
     }
 }
 
+/// Response or result type `RawSearchResult` for query.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RawSearchResult {
     pub ids: Vec<String>,
@@ -116,6 +127,7 @@ impl RawSearchResult {
     }
 }
 
+/// `SearchHit` type for query.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SearchHit<T> {
     pub id: String,
@@ -123,6 +135,7 @@ pub struct SearchHit<T> {
     pub score: Option<f64>,
 }
 
+/// Response or result type `SearchResult` for query.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SearchResult<T> {
     pub hits: Vec<SearchHit<T>>,

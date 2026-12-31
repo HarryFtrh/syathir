@@ -4,6 +4,7 @@ use std::any::Any;
 use std::sync::Arc;
 use syathir_core::Result;
 
+/// Trait defining `Listener` behavior for listener.
 #[async_trait]
 pub trait Listener<E: Event>: Send + Sync + 'static {
     async fn handle(&self, event: &E) -> Result<()>;

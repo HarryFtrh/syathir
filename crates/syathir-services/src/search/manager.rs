@@ -14,6 +14,7 @@ use crate::search::engines::{ElasticsearchAuth, ElasticsearchEngine};
 use crate::search::engines::{OpenSearchAuth, OpenSearchEngine};
 use crate::search::query::{RawSearchResult, SearchQuery};
 
+/// `Search` type for manager.
 #[derive(Clone)]
 pub struct Search {
     engine: Arc<dyn SearchEngine>,

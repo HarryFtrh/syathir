@@ -9,6 +9,7 @@ use axum::Router;
 use serde_json::json;
 use std::sync::Arc;
 
+/// `ThroughputPoint` type for ui.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ThroughputPoint {
     pub label: String,
@@ -16,6 +17,7 @@ pub struct ThroughputPoint {
     pub failed: u64,
 }
 
+/// `QueueDashboardState` type for ui.
 #[derive(Clone)]
 pub struct QueueDashboardState {
     pub queue: Arc<dyn Queue>,
@@ -60,12 +62,18 @@ impl QueueDashboardState {
     }
 
     pub fn with_history(self, points: Vec<ThroughputPoint>) -> Self {
-        *self.history.write().unwrap_or_else(|e| e.into_inner()) = points;
+        *self
+            .history
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = points;
         self
     }
 
     pub fn record_throughput(&self, point: ThroughputPoint) {
-        let mut h = self.history.write().unwrap_or_else(|e| e.into_inner());
+        let mut h = self
+            .history
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if h.len() >= 48 {
             h.remove(0);
         }
@@ -265,7 +273,7 @@ async fn dashboard_html_handler(
     let history = state
         .history
         .read()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
     let html = render_queue_dashboard_html_full(&state.app_name, &stats, &failed, &pools, &history);
     Html(html).into_response()
@@ -286,7 +294,7 @@ async fn api_stats_handler(
     let history = state
         .history
         .read()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
     match state.queue.stats().await {
         Ok(stats) => Json(json!({
@@ -508,8 +516,7 @@ pub fn render_queue_dashboard_html_full(
             ));
         }
         format!(
-            "<div class=\"bg-slate-900 border border-slate-800 rounded-xl overflow-hidden mb-8\"><div class=\"px-6 py-4 border-b border-slate-800\"><h2 class=\"text-sm font-semibold text-white\">Worker Pools</h2></div><table class=\"w-full text-left text-xs text-slate-300\"><thead class=\"bg-slate-950/60 text-slate-400 uppercase\"><tr><th class=\"px-6 py-3\">Pool</th><th class=\"px-6 py-3\">Concurrency</th><th class=\"px-6 py-3\">State</th><th class=\"px-6 py-3\">Restarts</th></tr></thead><tbody>{}</tbody></table></div>",
-            rows
+            "<div class=\"bg-slate-900 border border-slate-800 rounded-xl overflow-hidden mb-8\"><div class=\"px-6 py-4 border-b border-slate-800\"><h2 class=\"text-sm font-semibold text-white\">Worker Pools</h2></div><table class=\"w-full text-left text-xs text-slate-300\"><thead class=\"bg-slate-950/60 text-slate-400 uppercase\"><tr><th class=\"px-6 py-3\">Pool</th><th class=\"px-6 py-3\">Concurrency</th><th class=\"px-6 py-3\">State</th><th class=\"px-6 py-3\">Restarts</th></tr></thead><tbody>{rows}</tbody></table></div>"
         )
     };
     let mut table_rows = String::new();
@@ -524,22 +531,20 @@ pub fn render_queue_dashboard_html_full(
     } else {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_millis() as u64);
         for f in failed_jobs {
             let job_id = html_escape(&f.metadata.job_id);
             let job_name = html_escape(&f.job_name);
             let queue = html_escape(&f.metadata.queue);
             let attempts = f.attempts;
             let error = html_escape(&f.error);
-            let failed_at = f
-                .metadata
-                .failed_at_ms
-                .map(|ts| {
+            let failed_at = f.metadata.failed_at_ms.map_or_else(
+                || "N/A".to_string(),
+                |ts| {
                     let secs = now_ms.saturating_sub(ts) / 1000;
                     format!("{secs}s ago")
-                })
-                .unwrap_or_else(|| "N/A".to_string());
+                },
+            );
 
             table_rows.push_str(&format!(
                 r#"<tr id="row-{job_id}" class="border-b border-slate-800 hover:bg-slate-900/40 transition-colors">
@@ -560,7 +565,7 @@ pub fn render_queue_dashboard_html_full(
     }
 
     format!(
-        r##"<!doctype html>
+        r#"<!doctype html>
 <html lang="en" class="h-full bg-slate-950 text-slate-100">
 <head>
   <meta charset="utf-8">
@@ -693,7 +698,7 @@ pub fn render_queue_dashboard_html_full(
     }}
   </script>
 </body>
-</html>"##,
+</html>"#,
         app_name = html_escape(app_name),
         pending = stats.pending,
         in_flight = stats.in_flight,

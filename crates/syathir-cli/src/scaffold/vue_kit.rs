@@ -3,7 +3,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
-const USE_ABILITY_JS: &str = r#"import { computed } from 'vue';
+const USE_ABILITY_JS: &str = r"import { computed } from 'vue';
 import { usePage } from '@inertiajs/vue3';
 
 export function readPermissions(page) {
@@ -70,7 +70,7 @@ export function useAbility() {
   };
   return { permissions, can, cannot, canAccessNav };
 }
-"#;
+";
 
 const CAN_DIRECTIVE_JS: &str = r#"import { canFromPage } from '../composables/useAbility';
 

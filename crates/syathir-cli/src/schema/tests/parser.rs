@@ -44,11 +44,11 @@ fn test_parser_valid_schema() {
 
 #[test]
 fn test_parser_syntax_error() {
-    let source = r#"
+    let source = r"
         model Product {
             id id @primary
             name string
-    "#;
+    ";
 
     let err = parse_str(source).unwrap_err();
     assert!(err.message.contains("Expected"));
@@ -56,7 +56,7 @@ fn test_parser_syntax_error() {
 
 #[test]
 fn test_parser_ergonomic_sugars() {
-    let source = r#"
+    let source = r"
         model Article {
             id
             title string(100)
@@ -64,7 +64,7 @@ fn test_parser_ergonomic_sugars() {
             @timestamps
             @soft_deletes
         }
-    "#;
+    ";
 
     let schema = parse_str(source).expect("parsing ergonomic schema should succeed");
     assert_eq!(schema.models.len(), 1);
@@ -98,7 +98,7 @@ fn test_parser_ergonomic_sugars() {
 
 #[test]
 fn test_parser_scope_hierarchy_and_attributes() {
-    let source = r#"
+    let source = r"
         scope organization
         scope branch parent organization
 
@@ -108,7 +108,7 @@ fn test_parser_scope_hierarchy_and_attributes() {
             branch_id id @scope(branch)
             full_name string
         }
-    "#;
+    ";
 
     let schema = parse_str(source).expect("parsing scoped schema should succeed");
     assert_eq!(schema.scopes.len(), 2);
@@ -176,14 +176,14 @@ fn test_parser_composite_keys_m2m_and_rich_types() {
 
 #[test]
 fn test_parser_polymorphic_morph_directive() {
-    let source = r#"
+    let source = r"
         model Comment {
             id id @primary @autoincrement
             body text
             @morph(commentable)
             @timestamps
         }
-    "#;
+    ";
 
     let schema = parse_str(source).expect("parsing schema with @morph should succeed");
     let model = &schema.models[0];

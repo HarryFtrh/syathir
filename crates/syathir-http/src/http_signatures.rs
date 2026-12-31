@@ -48,7 +48,10 @@ impl SignatureReplayGuard {
         now_unix: u64,
         expires_at_unix: u64,
     ) -> bool {
-        let mut guard = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard.len() >= self.max_entries {
             guard.retain(|_, &mut exp| exp >= now_unix);
         }
@@ -58,19 +61,15 @@ impl SignatureReplayGuard {
             }
         }
         if guard.len() >= self.max_entries {
-            if let Some(oldest_key) = guard
-                .iter()
-                .min_by_key(|(_, &exp)| exp)
-                .map(|(k, _)| k.clone())
-            {
-                guard.remove(&oldest_key);
-            }
+            // Fail closed rather than evicting unexpired replay entries under load.
+            return false;
         }
         guard.insert(signature_key.to_string(), expires_at_unix);
         true
     }
 }
 
+/// `HttpMessageSigner` type for http signatures.
 pub struct HttpMessageSigner;
 
 impl HttpMessageSigner {
@@ -106,6 +105,15 @@ impl HttpMessageSigner {
             ));
         }
 
+        if [method, path, authority]
+            .iter()
+            .any(|v| v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0))
+        {
+            return Err(SyathirError::Validation(
+                "HTTP signature components must not contain CR/LF or NUL bytes".into(),
+            ));
+        }
+
         let created = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -135,17 +143,29 @@ impl HttpMessageSigner {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn verify_hmac_signature(
-    secret: &[u8],
-    label: &str,
-    expected_components: &str,
-    signature_input_hdr: &str,
-    signature_hdr: &str,
+struct HmacVerifyParams<'a> {
+    secret: &'a [u8],
+    label: &'a str,
+    expected_components: &'a str,
+    signature_input_hdr: &'a str,
+    signature_hdr: &'a str,
     tolerance_secs: u64,
-    replay_guard: Option<&SignatureReplayGuard>,
+    replay_guard: Option<&'a SignatureReplayGuard>,
+}
+
+fn verify_hmac_signature(
+    params: HmacVerifyParams<'_>,
     build_base_string: impl FnOnce(&str) -> String,
 ) -> Result<bool> {
+    let HmacVerifyParams {
+        secret,
+        label,
+        expected_components,
+        signature_input_hdr,
+        signature_hdr,
+        tolerance_secs,
+        replay_guard,
+    } = params;
     if secret.is_empty() {
         return Err(SyathirError::Validation(
             "HTTP signature HMAC secret must not be empty".into(),
@@ -246,8 +266,9 @@ fn verify_hmac_signature(
             hasher.update(b"\0");
             hasher.update(trimmed_sig.as_bytes());
             let replay_key = hex::encode(hasher.finalize());
+            let max_replay_until = created.saturating_add(tolerance_secs);
             let replay_until =
-                expires_opt.unwrap_or_else(|| created.saturating_add(tolerance_secs));
+                expires_opt.map_or(max_replay_until, |exp| exp.min(max_replay_until));
             if !guard.check_and_record(&replay_key, now, replay_until) {
                 return Err(SyathirError::Validation(
                     "Replayed HTTP signature rejected".to_string(),
@@ -297,13 +318,15 @@ impl HttpMessageSigner {
         replay_guard: Option<&SignatureReplayGuard>,
     ) -> Result<bool> {
         verify_hmac_signature(
-            secret,
-            label,
-            BASIC_COVERED_COMPONENTS,
-            signature_input_hdr,
-            signature_hdr,
-            tolerance_secs,
-            replay_guard,
+            HmacVerifyParams {
+                secret,
+                label,
+                expected_components: BASIC_COVERED_COMPONENTS,
+                signature_input_hdr,
+                signature_hdr,
+                tolerance_secs,
+                replay_guard,
+            },
             |sig_params| {
                 format!(
                     "\"@method\": {}\n\"@path\": {}\n\"@authority\": {}\n\"@signature-params\": {}",
@@ -349,6 +372,15 @@ impl HttpMessageSigner {
         {
             return Err(SyathirError::Validation(
                 "Invalid RFC 9421 keyid parameter".into(),
+            ));
+        }
+
+        if [method, path, authority]
+            .iter()
+            .any(|v| v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0))
+        {
+            return Err(SyathirError::Validation(
+                "HTTP signature components must not contain CR/LF or NUL bytes".into(),
             ));
         }
 
@@ -449,13 +481,15 @@ impl HttpMessageSigner {
             format!("?{query}")
         };
         verify_hmac_signature(
-            secret,
-            label,
-            FULL_COVERED_COMPONENTS,
-            signature_input_hdr,
-            signature_hdr,
-            tolerance_secs,
-            replay_guard,
+            HmacVerifyParams {
+                secret,
+                label,
+                expected_components: FULL_COVERED_COMPONENTS,
+                signature_input_hdr,
+                signature_hdr,
+                tolerance_secs,
+                replay_guard,
+            },
             |sig_params| {
                 format!(
                     "\"@method\": {}\n\"@path\": {}\n\"@query\": {}\n\"@authority\": {}\n\"content-digest\": {}\n\"@signature-params\": {}",

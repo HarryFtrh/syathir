@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use syathir_core::RequestCorrelation;
 
+/// Event or record entry `QueryRecord` for profiler.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueryRecord {
     pub sql: String,
@@ -22,12 +23,14 @@ pub struct QueryRecord {
     pub tenant_scope: Option<String>,
 }
 
+/// `NPlusOneAlert` type for profiler.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NPlusOneAlert {
     pub normalized_sql: String,
     pub count: usize,
 }
 
+/// Response or result type `ProfilerReport` for profiler.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfilerReport {
     pub total_queries: usize,
@@ -36,6 +39,7 @@ pub struct ProfilerReport {
     pub n_plus_one_alerts: Vec<NPlusOneAlert>,
 }
 
+/// `QueryProfiler` type for profiler.
 #[derive(Clone)]
 pub struct QueryProfiler {
     slow_threshold_ms: f64,
@@ -43,20 +47,24 @@ pub struct QueryProfiler {
     max_entries: usize,
     sample_rate: f64,
     sample_counter: Arc<AtomicU64>,
-    records: Arc<RwLock<Vec<QueryRecord>>>,
+    records: Arc<RwLock<std::collections::VecDeque<QueryRecord>>>,
 }
 
 static GLOBAL_PROFILER: OnceLock<RwLock<Option<QueryProfiler>>> = OnceLock::new();
 
 pub fn global_query_profiler() -> Option<QueryProfiler> {
-    GLOBAL_PROFILER
-        .get()
-        .and_then(|lock| lock.read().unwrap_or_else(|e| e.into_inner()).clone())
+    GLOBAL_PROFILER.get().and_then(|lock| {
+        lock.read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    })
 }
 
 pub fn set_global_query_profiler(profiler: QueryProfiler) {
     let lock = GLOBAL_PROFILER.get_or_init(|| RwLock::new(None));
-    *lock.write().unwrap_or_else(|e| e.into_inner()) = Some(profiler);
+    *lock
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(profiler);
 }
 
 impl Default for QueryProfiler {
@@ -73,7 +81,7 @@ impl QueryProfiler {
             max_entries: 1000,
             sample_rate: 1.0,
             sample_counter: Arc::new(AtomicU64::new(0)),
-            records: Arc::new(RwLock::new(Vec::new())),
+            records: Arc::new(RwLock::new(std::collections::VecDeque::new())),
         }
     }
 
@@ -130,11 +138,14 @@ impl QueryProfiler {
         if !self.should_sample(is_slow) {
             return is_slow;
         }
-        let mut guard = self.records.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .records
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard.len() >= self.max_entries {
-            guard.remove(0);
+            guard.pop_front();
         }
-        guard.push(QueryRecord {
+        guard.push_back(QueryRecord {
             sql: normalized_sql.clone(),
             normalized_sql,
             duration_ms,
@@ -174,7 +185,10 @@ impl QueryProfiler {
     }
 
     pub fn report(&self) -> ProfilerReport {
-        let guard = self.records.read().unwrap_or_else(|e| e.into_inner());
+        let guard = self
+            .records
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let total_queries = guard.len();
         let total_duration_ms: f64 = guard.iter().map(|r| r.duration_ms).sum();
         let slow_queries: Vec<QueryRecord> = guard.iter().filter(|r| r.is_slow).cloned().collect();
@@ -204,7 +218,7 @@ impl QueryProfiler {
     pub fn clear(&self) {
         self.records
             .write()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
     }
 }
@@ -256,7 +270,7 @@ pub fn normalize_sql_shape(sql: &str) -> String {
             out.push('?');
             while let Some(next) = chars.next() {
                 if next == '\\' {
-                    if matches!(chars.peek(), Some('\'') | Some('\\')) {
+                    if matches!(chars.peek(), Some('\'' | '\\')) {
                         let _ = chars.next();
                     }
                 } else if next == '\'' {
@@ -323,19 +337,19 @@ pub fn normalize_sql_shape(sql: &str) -> String {
             out.push('?');
             if c == '0' && matches!(chars.peek(), Some('x' | 'X')) {
                 let _ = chars.next();
-                while chars.peek().is_some_and(|ch| ch.is_ascii_hexdigit()) {
+                while chars.peek().is_some_and(char::is_ascii_hexdigit) {
                     let _ = chars.next();
                 }
             } else {
-                while chars.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                while chars.peek().is_some_and(char::is_ascii_digit) {
                     let _ = chars.next();
                 }
                 if chars.peek() == Some(&'.') {
                     let mut dot_lookahead = chars.clone();
                     let _ = dot_lookahead.next();
-                    if dot_lookahead.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                    if dot_lookahead.peek().is_some_and(char::is_ascii_digit) {
                         let _ = chars.next();
-                        while chars.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                        while chars.peek().is_some_and(char::is_ascii_digit) {
                             let _ = chars.next();
                         }
                     }
@@ -346,9 +360,9 @@ pub fn normalize_sql_shape(sql: &str) -> String {
                     if matches!(exp_lookahead.peek(), Some('+' | '-')) {
                         let _ = exp_lookahead.next();
                     }
-                    if exp_lookahead.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                    if exp_lookahead.peek().is_some_and(char::is_ascii_digit) {
                         chars = exp_lookahead;
-                        while chars.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                        while chars.peek().is_some_and(char::is_ascii_digit) {
                             let _ = chars.next();
                         }
                     }

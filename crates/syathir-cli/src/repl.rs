@@ -93,7 +93,7 @@ pub async fn run_repl(app_root: &Path, execute: Option<String>, allow_write: boo
 
 fn print_banner() {
     println!(
-        r#"
+        r"
    ______              __   __    _
   / __/ /_____ _____ _/ /__/ /_  (_)____
  _\ \/ // / _ `/ __// _  / _ \/ // __/
@@ -101,7 +101,7 @@ fn print_banner() {
     /___/
  Syathir Repl REPL — precision in motion
  Type 'help' for available commands, or 'exit' to quit.
-"#
+"
     );
 }
 
@@ -174,7 +174,7 @@ async fn handle_command(session: &mut Session, input: &str) -> Result<()> {
         Command::Sql("") => println!("Usage: sql <query>"),
         Command::Sql(query) => execute_sql(session, query).await?,
         Command::Unknown(cmd) => {
-            println!("Unknown command: '{cmd}'. Type 'help' for available commands.")
+            println!("Unknown command: '{cmd}'. Type 'help' for available commands.");
         }
     }
     Ok(())
@@ -365,9 +365,7 @@ fn render_cell(row: &syathir_orm::QueryResult, idx: usize) -> String {
     try_type!(chrono::NaiveDateTime);
     try_type!(chrono::DateTime<chrono::Utc>);
     if let Ok(v) = row.try_get_by_index::<Option<Vec<u8>>>(idx) {
-        return v
-            .map(|b| format!("<{} bytes>", b.len()))
-            .unwrap_or_else(|| "NULL".into());
+        return v.map_or_else(|| "NULL".into(), |b| format!("<{} bytes>", b.len()));
     }
     "<unsupported type>".into()
 }
@@ -438,7 +436,7 @@ async fn inspect_audit_logs(session: &mut Session, limit: u64) -> Result<()> {
 
     match results {
         Ok(logs) if logs.is_empty() => {
-            println!("No audit log records found in 'syathir_audit_logs'.")
+            println!("No audit log records found in 'syathir_audit_logs'.");
         }
         Ok(logs) => {
             println!("Recent Audit Logs ({} records):", logs.len());
@@ -469,8 +467,7 @@ fn mask_url(url: &str) -> String {
     let mut masked = if let Some(scheme_end) = url.find("://").map(|i| i + 3) {
         let authority_end = url[scheme_end..]
             .find(['/', '?', '#'])
-            .map(|i| scheme_end + i)
-            .unwrap_or(url.len());
+            .map_or(url.len(), |i| scheme_end + i);
         if let Some(at) = url[scheme_end..authority_end]
             .rfind('@')
             .map(|i| scheme_end + i)

@@ -3,6 +3,7 @@ use super::*;
 #[cfg(feature = "database")]
 pub const DEFAULT_DEVICE_SESSIONS_TABLE: &str = "auth_device_sessions";
 
+/// Storage or driver implementation `DatabaseSessionRegistryStore` for stores.
 #[cfg(feature = "database")]
 #[derive(Clone)]
 pub struct DatabaseSessionRegistryStore {
@@ -41,13 +42,14 @@ impl DatabaseSessionRegistryStore {
                     user_id BIGINT NOT NULL, \
                     ip_address TEXT, \
                     user_agent TEXT, \
-                    scopes_json TEXT NOT NULL DEFAULT '[]', \
+                    scopes_json TEXT NOT NULL, \
                     created_at_ms BIGINT NOT NULL, \
                     last_used_at_ms BIGINT NOT NULL, \
                     expires_at_ms BIGINT, \
                     revoked_at_ms BIGINT, \
                     refresh_family_id VARCHAR(128), \
-                    INDEX idx_{table}_user_exp (user_id, expires_at_ms)\
+                    INDEX idx_{table}_user_exp (user_id, expires_at_ms), \
+                    INDEX idx_{table}_expires (expires_at_ms)\
                 )"
             )
         } else {
@@ -111,6 +113,15 @@ impl DatabaseSessionRegistryStore {
                 .map_err(|e| {
                     SyathirError::Database(format!("Failed to create index on {table}: {e}"))
                 })?;
+            let exp_idx_sql = format!(
+                "CREATE INDEX IF NOT EXISTS idx_{table}_expires ON {table} (expires_at_ms)"
+            );
+            self.db
+                .exec(&exp_idx_sql, syathir_orm::params![])
+                .await
+                .map_err(|e| {
+                    SyathirError::Database(format!("Failed to create index on {table}: {e}"))
+                })?;
         }
         Ok(())
     }
@@ -163,7 +174,7 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
             syathir_orm::Backend::MySql => format!(
                 "INSERT INTO {table} (session_id, user_id, ip_address, user_agent, scopes_json, created_at_ms, last_used_at_ms, expires_at_ms, refresh_family_id, revoked_at_ms) \
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL) \
-                 ON DUPLICATE KEY UPDATE ip_address = VALUES(ip_address), user_agent = VALUES(user_agent), scopes_json = VALUES(scopes_json), last_used_at_ms = VALUES(last_used_at_ms), expires_at_ms = VALUES(expires_at_ms), refresh_family_id = COALESCE(VALUES(refresh_family_id), refresh_family_id)"
+                 ON DUPLICATE KEY UPDATE ip_address = IF(revoked_at_ms IS NULL, VALUES(ip_address), ip_address), user_agent = IF(revoked_at_ms IS NULL, VALUES(user_agent), user_agent), scopes_json = IF(revoked_at_ms IS NULL, VALUES(scopes_json), scopes_json), last_used_at_ms = IF(revoked_at_ms IS NULL, VALUES(last_used_at_ms), last_used_at_ms), expires_at_ms = IF(revoked_at_ms IS NULL, VALUES(expires_at_ms), expires_at_ms), refresh_family_id = IF(revoked_at_ms IS NULL, COALESCE(VALUES(refresh_family_id), refresh_family_id), refresh_family_id)"
             ),
             _ => format!(
                 "INSERT INTO {table} (session_id, user_id, ip_address, user_agent, scopes_json, created_at_ms, last_used_at_ms, expires_at_ms, refresh_family_id, revoked_at_ms) \
@@ -176,15 +187,15 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
             .exec(
                 &sql,
                 syathir_orm::params![
-                    session.session_id.clone(),
+                    session.session_id.as_str(),
                     session.user_id,
-                    session.ip_address.clone().unwrap_or_default(),
-                    session.user_agent.clone().unwrap_or_default(),
+                    session.ip_address.as_deref().unwrap_or_default(),
+                    session.user_agent.as_deref().unwrap_or_default(),
                     scopes_json,
                     created_ms,
                     last_used_ms,
                     expires_ms,
-                    session.refresh_family_id.clone(),
+                    session.refresh_family_id.as_deref(),
                 ],
             )
             .await
@@ -202,10 +213,7 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
         let sql = syathir_orm::rewrite_placeholders(backend, &raw);
         let affected = self
             .db
-            .exec(
-                &sql,
-                syathir_orm::params![now_ms, session_id.to_string(), now_ms],
-            )
+            .exec(&sql, syathir_orm::params![now_ms, session_id, now_ms])
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
         Ok(affected > 0)
@@ -222,7 +230,7 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
         let sql = syathir_orm::rewrite_placeholders(backend, &raw);
         let row = self
             .db
-            .query_one(&sql, syathir_orm::params![session_id.to_string(), now_ms])
+            .query_one(&sql, syathir_orm::params![session_id, now_ms])
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
         Ok(row.as_ref().and_then(Self::row_to_session))
@@ -237,10 +245,7 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
         let sql = syathir_orm::rewrite_placeholders(backend, &raw);
         let affected = self
             .db
-            .exec(
-                &sql,
-                syathir_orm::params![family_id.to_string(), session_id.to_string()],
-            )
+            .exec(&sql, syathir_orm::params![family_id, session_id])
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
         Ok(affected > 0)
@@ -273,7 +278,7 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
         let sql = syathir_orm::rewrite_placeholders(backend, &raw);
         let affected = self
             .db
-            .exec(&sql, syathir_orm::params![now_ms, session_id.to_string()])
+            .exec(&sql, syathir_orm::params![now_ms, session_id])
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
         Ok(affected > 0)
@@ -289,10 +294,7 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
         let sql = syathir_orm::rewrite_placeholders(backend, &raw);
         let affected = self
             .db
-            .exec(
-                &sql,
-                syathir_orm::params![now_ms, user_id, keep_session_id.to_string()],
-            )
+            .exec(&sql, syathir_orm::params![now_ms, user_id, keep_session_id])
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
         Ok(affected as usize)
@@ -323,7 +325,7 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
         );
         let Some(row) = self
             .db
-            .query_one(&sql, syathir_orm::params![session_id.to_string()])
+            .query_one(&sql, syathir_orm::params![session_id])
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?
         else {
@@ -348,6 +350,7 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
     }
 }
 
+/// Storage or driver implementation `RedisSessionRegistryStore` for stores.
 #[cfg(feature = "redis")]
 #[derive(Clone)]
 pub struct RedisSessionRegistryStore {
@@ -392,8 +395,26 @@ impl RedisSessionRegistryStore {
         self
     }
 
+    fn hash_tag(session_id: &str) -> String {
+        let tag: String = session_id
+            .chars()
+            .filter(|&c| c != '{' && c != '}')
+            .collect();
+        if tag.is_empty() {
+            "_".to_string()
+        } else {
+            tag
+        }
+    }
+
     fn sess_key(&self, session_id: &str) -> String {
-        format!("{}:s:{session_id}", self.prefix)
+        let tag = Self::hash_tag(session_id);
+        format!("{}:{{{tag}}}:s:{session_id}", self.prefix)
+    }
+
+    fn rev_key(&self, session_id: &str) -> String {
+        let tag = Self::hash_tag(session_id);
+        format!("{}:{{{tag}}}:rev:{session_id}", self.prefix)
     }
 
     fn user_key(&self, user_id: i64) -> String {
@@ -405,42 +426,75 @@ impl RedisSessionRegistryStore {
 #[async_trait]
 impl SessionRegistryStore for RedisSessionRegistryStore {
     async fn register_session(&self, session: DeviceSession) -> Result<DeviceSession> {
-        let ttl_secs = session
-            .expires_at
-            .map(|exp| (exp.timestamp() - chrono::Utc::now().timestamp()).max(1) as u64)
-            .unwrap_or(self.default_ttl_secs);
+        let ttl_secs = session.expires_at.map_or(self.default_ttl_secs, |exp| {
+            (exp.timestamp() - chrono::Utc::now().timestamp()).max(1) as u64
+        });
         let ttl_i64 = i64::try_from(ttl_secs).unwrap_or(i64::MAX);
         let payload = serde_json::to_string(&session)
             .map_err(|e| SyathirError::Internal(format!("Serialize session error: {e}")))?;
         let sk = self.sess_key(&session.session_id);
         let uk = self.user_key(session.user_id);
-        let session_id = session.session_id.clone();
-        self.with_redis_retry("Redis session register error", |mut conn| {
-            let sk = sk.clone();
-            let uk = uk.clone();
-            let payload = payload.clone();
-            let session_id = session_id.clone();
-            async move {
-                let _: () = redis::pipe()
-                    .set_ex(&sk, payload, ttl_secs)
-                    .sadd(&uk, &session_id)
-                    .query_async(&mut conn)
-                    .await?;
-                let current_ttl: i64 = redis::cmd("TTL")
-                    .arg(&uk)
+        let sk_ref = sk.as_str();
+        let uk_ref = uk.as_str();
+        let payload_ref = payload.as_str();
+        let session_id = session.session_id.as_str();
+        let prefix_ref = self.prefix.as_str();
+        self.with_redis_retry("Redis session register error", |mut conn| async move {
+            let _: () = redis::pipe()
+                .set_ex(sk_ref, payload_ref, ttl_secs)
+                .sadd(uk_ref, session_id)
+                .query_async(&mut conn)
+                .await?;
+            let current_ttl: i64 = redis::cmd("TTL")
+                .arg(uk_ref)
+                .query_async(&mut conn)
+                .await
+                .unwrap_or(-1);
+            if current_ttl < ttl_i64 {
+                let _: () = redis::cmd("EXPIRE")
+                    .arg(uk_ref)
+                    .arg(ttl_i64)
                     .query_async(&mut conn)
                     .await
-                    .unwrap_or(-1);
-                if current_ttl < ttl_i64 {
-                    let _: () = redis::cmd("EXPIRE")
-                        .arg(&uk)
-                        .arg(ttl_i64)
-                        .query_async(&mut conn)
-                        .await
-                        .unwrap_or(());
-                }
-                Ok(())
+                    .unwrap_or(());
             }
+            let card: usize = redis::cmd("SCARD")
+                .arg(uk_ref)
+                .query_async(&mut conn)
+                .await
+                .unwrap_or(0);
+            if card > 32 {
+                if let Ok(members) = redis::cmd("SMEMBERS")
+                    .arg(uk_ref)
+                    .query_async::<Vec<String>>(&mut conn)
+                    .await
+                {
+                    if !members.is_empty() {
+                        let mut pipe = redis::pipe();
+                        for m in &members {
+                            let tag = Self::hash_tag(m);
+                            pipe.cmd("EXISTS")
+                                .arg(format!("{prefix_ref}:{{{tag}}}:s:{m}"));
+                        }
+                        if let Ok(flags) = pipe.query_async::<Vec<i64>>(&mut conn).await {
+                            let stale: Vec<String> = members
+                                .into_iter()
+                                .zip(flags)
+                                .filter_map(|(m, exists)| (exists == 0).then_some(m))
+                                .collect();
+                            if !stale.is_empty() {
+                                let _: () = redis::cmd("SREM")
+                                    .arg(uk_ref)
+                                    .arg(&stale)
+                                    .query_async(&mut conn)
+                                    .await
+                                    .unwrap_or(());
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
         })
         .await?;
         Ok(session)
@@ -448,23 +502,21 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
 
     async fn touch_session(&self, session_id: &str) -> Result<bool> {
         let sk = self.sess_key(session_id);
-        let rev_key = format!("{}:rev:{session_id}", self.prefix);
+        let rev_key = self.rev_key(session_id);
+        let sk_ref = sk.as_str();
+        let rev_key_ref = rev_key.as_str();
         let (is_rev, raw): (i64, Option<String>) = self
-            .with_redis_retry("Redis session get error", |mut conn| {
-                let rev_key = rev_key.clone();
-                let sk = sk.clone();
-                async move {
-                    let is_rev: i64 = redis::cmd("EXISTS")
-                        .arg(&rev_key)
-                        .query_async(&mut conn)
-                        .await?;
-                    if is_rev > 0 {
-                        return Ok((is_rev, None));
-                    }
-                    let raw: Option<String> =
-                        redis::cmd("GET").arg(&sk).query_async(&mut conn).await?;
-                    Ok((0, raw))
+            .with_redis_retry("Redis session get error", |mut conn| async move {
+                let is_rev: i64 = redis::cmd("EXISTS")
+                    .arg(rev_key_ref)
+                    .query_async(&mut conn)
+                    .await?;
+                if is_rev > 0 {
+                    return Ok((is_rev, None));
                 }
+                let raw: Option<String> =
+                    redis::cmd("GET").arg(sk_ref).query_async(&mut conn).await?;
+                Ok((0, raw))
             })
             .await?;
         if is_rev > 0 {
@@ -479,49 +531,65 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
         let now = chrono::Utc::now();
         if sess.expires_at.is_some_and(|exp| exp <= now) {
             let _ = self
-                .with_redis_retry("Redis session del error", |mut conn| {
-                    let sk = sk.clone();
-                    async move {
-                        redis::cmd("DEL")
-                            .arg(&sk)
-                            .query_async::<()>(&mut conn)
-                            .await
-                    }
+                .with_redis_retry("Redis session del error", |mut conn| async move {
+                    redis::cmd("DEL")
+                        .arg(sk_ref)
+                        .query_async::<()>(&mut conn)
+                        .await
                 })
                 .await;
             return Ok(false);
         }
         sess.last_used_at = now;
-        let ttl_secs = sess
-            .expires_at
-            .map(|exp| (exp.timestamp() - now.timestamp()).max(1) as u64)
-            .unwrap_or(self.default_ttl_secs);
+        let ttl_secs = sess.expires_at.map_or(self.default_ttl_secs, |exp| {
+            (exp.timestamp() - now.timestamp()).max(1) as u64
+        });
         let updated = serde_json::to_string(&sess)
             .map_err(|e| SyathirError::Internal(format!("Serialize session error: {e}")))?;
-        self.with_redis_retry("Redis session touch error", |mut conn| {
-            let sk = sk.clone();
-            let updated = updated.clone();
-            async move {
-                redis::cmd("SETEX")
-                    .arg(&sk)
+        let updated_ref = updated.as_str();
+        // Atomic Lua update: never resurrect a session that was concurrently revoked or deleted.
+        const TOUCH_LUA: &str = r"
+            if redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
+            if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+            redis.call('SETEX', KEYS[1], tonumber(ARGV[1]), ARGV[2])
+            return 1
+        ";
+        let written: i64 = self
+            .with_redis_retry("Redis session touch error", |mut conn| async move {
+                redis::Script::new(TOUCH_LUA)
+                    .key(sk_ref)
+                    .key(rev_key_ref)
                     .arg(ttl_secs)
-                    .arg(&updated)
-                    .query_async::<()>(&mut conn)
+                    .arg(updated_ref)
+                    .invoke_async(&mut conn)
                     .await
-            }
-        })
-        .await?;
-        Ok(true)
+            })
+            .await?;
+        Ok(written == 1)
     }
 
     async fn get_session(&self, session_id: &str) -> Result<Option<DeviceSession>> {
         let sk = self.sess_key(session_id);
-        let raw: Option<String> = self
-            .with_redis_retry("Redis session get error", |mut conn| {
-                let sk = sk.clone();
-                async move { redis::cmd("GET").arg(&sk).query_async(&mut conn).await }
+        let rev_key = self.rev_key(session_id);
+        let sk_ref = sk.as_str();
+        let rev_key_ref = rev_key.as_str();
+        let (is_rev, raw): (i64, Option<String>) = self
+            .with_redis_retry("Redis session get error", |mut conn| async move {
+                let is_rev: i64 = redis::cmd("EXISTS")
+                    .arg(rev_key_ref)
+                    .query_async(&mut conn)
+                    .await?;
+                if is_rev > 0 {
+                    return Ok((is_rev, None));
+                }
+                let raw: Option<String> =
+                    redis::cmd("GET").arg(sk_ref).query_async(&mut conn).await?;
+                Ok((0, raw))
             })
             .await?;
+        if is_rev > 0 {
+            return Ok(None);
+        }
         let now = chrono::Utc::now();
         Ok(raw
             .and_then(|s| serde_json::from_str::<DeviceSession>(&s).ok())
@@ -530,12 +598,26 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
 
     async fn attach_refresh_family(&self, session_id: &str, family_id: &str) -> Result<bool> {
         let sk = self.sess_key(session_id);
-        let raw: Option<String> = self
-            .with_redis_retry("Redis session get error", |mut conn| {
-                let sk = sk.clone();
-                async move { redis::cmd("GET").arg(&sk).query_async(&mut conn).await }
+        let rev_key = self.rev_key(session_id);
+        let sk_ref = sk.as_str();
+        let rev_key_ref = rev_key.as_str();
+        let (is_rev, raw): (i64, Option<String>) = self
+            .with_redis_retry("Redis session get error", |mut conn| async move {
+                let is_rev: i64 = redis::cmd("EXISTS")
+                    .arg(rev_key_ref)
+                    .query_async(&mut conn)
+                    .await?;
+                if is_rev > 0 {
+                    return Ok((is_rev, None));
+                }
+                let raw: Option<String> =
+                    redis::cmd("GET").arg(sk_ref).query_async(&mut conn).await?;
+                Ok((0, raw))
             })
             .await?;
+        if is_rev > 0 {
+            return Ok(false);
+        }
         let Some(json_str) = raw else {
             return Ok(false);
         };
@@ -547,44 +629,55 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             return Ok(false);
         }
         sess.refresh_family_id = Some(family_id.to_string());
-        let ttl_secs = sess
-            .expires_at
-            .map(|exp| (exp.timestamp() - now.timestamp()).max(1) as u64)
-            .unwrap_or(self.default_ttl_secs);
+        let ttl_secs = sess.expires_at.map_or(self.default_ttl_secs, |exp| {
+            (exp.timestamp() - now.timestamp()).max(1) as u64
+        });
         let updated = serde_json::to_string(&sess)
             .map_err(|e| SyathirError::Internal(format!("Serialize session error: {e}")))?;
-        self.with_redis_retry("Redis session attach family error", |mut conn| {
-            let sk = sk.clone();
-            let updated = updated.clone();
-            async move {
-                redis::cmd("SETEX")
-                    .arg(&sk)
+        let updated_ref = updated.as_str();
+        const ATTACH_LUA: &str = r"
+            if redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
+            if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+            redis.call('SETEX', KEYS[1], tonumber(ARGV[1]), ARGV[2])
+            return 1
+        ";
+        let written: i64 = self
+            .with_redis_retry("Redis session attach family error", |mut conn| async move {
+                redis::Script::new(ATTACH_LUA)
+                    .key(sk_ref)
+                    .key(rev_key_ref)
                     .arg(ttl_secs)
-                    .arg(&updated)
-                    .query_async::<()>(&mut conn)
+                    .arg(updated_ref)
+                    .invoke_async(&mut conn)
                     .await
-            }
-        })
-        .await?;
-        Ok(true)
+            })
+            .await?;
+        Ok(written == 1)
     }
 
     async fn list_user_sessions(&self, user_id: i64) -> Result<Vec<DeviceSession>> {
         let uk = self.user_key(user_id);
+        let uk_ref = uk.as_str();
         let ids: Vec<String> = self
-            .with_redis_retry("Redis session smembers error", |mut conn| {
-                let uk = uk.clone();
-                async move { redis::cmd("SMEMBERS").arg(&uk).query_async(&mut conn).await }
+            .with_redis_retry("Redis session smembers error", |mut conn| async move {
+                redis::cmd("SMEMBERS")
+                    .arg(uk_ref)
+                    .query_async(&mut conn)
+                    .await
             })
             .await?;
         if ids.is_empty() {
             return Ok(Vec::new());
         }
         let keys: Vec<String> = ids.iter().map(|id| self.sess_key(id)).collect();
+        let keys_ref = &keys;
         let raws: Vec<Option<String>> = self
-            .with_redis_retry("Redis session mget error", |mut conn| {
-                let keys = keys.clone();
-                async move { redis::cmd("MGET").arg(&keys).query_async(&mut conn).await }
+            .with_redis_retry("Redis session mget error", |mut conn| async move {
+                let mut pipe = redis::pipe();
+                for k in keys_ref {
+                    pipe.cmd("GET").arg(k);
+                }
+                pipe.query_async(&mut conn).await
             })
             .await?;
         let now = chrono::Utc::now();
@@ -597,17 +690,14 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             }
         }
         if !stale.is_empty() {
+            let stale_ref = &stale;
             let _ = self
-                .with_redis_retry("Redis session srem error", |mut conn| {
-                    let uk = uk.clone();
-                    let stale = stale.clone();
-                    async move {
-                        redis::cmd("SREM")
-                            .arg(&uk)
-                            .arg(&stale)
-                            .query_async::<()>(&mut conn)
-                            .await
-                    }
+                .with_redis_retry("Redis session srem error", |mut conn| async move {
+                    redis::cmd("SREM")
+                        .arg(uk_ref)
+                        .arg(stale_ref)
+                        .query_async::<()>(&mut conn)
+                        .await
                 })
                 .await;
         }
@@ -617,11 +707,12 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
 
     async fn revoke_session(&self, session_id: &str) -> Result<bool> {
         let sk = self.sess_key(session_id);
-        let rev_key = format!("{}:rev:{session_id}", self.prefix);
+        let rev_key = self.rev_key(session_id);
+        let sk_ref = sk.as_str();
+        let rev_key_ref = rev_key.as_str();
         let raw: Option<String> = self
-            .with_redis_retry("Redis session get error", |mut conn| {
-                let sk = sk.clone();
-                async move { redis::cmd("GET").arg(&sk).query_async(&mut conn).await }
+            .with_redis_retry("Redis session get error", |mut conn| async move {
+                redis::cmd("GET").arg(sk_ref).query_async(&mut conn).await
             })
             .await
             .ok()
@@ -632,38 +723,33 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             Some(exp) => ((exp.timestamp() - now_ts).max(1) as u64).max(self.default_ttl_secs),
             None => self.default_ttl_secs.max(30 * 86_400),
         };
-        self.with_redis_retry("Redis session revocation marker error", |mut conn| {
-            let rev_key = rev_key.clone();
-            async move {
+        self.with_redis_retry(
+            "Redis session revocation marker error",
+            |mut conn| async move {
                 redis::cmd("SETEX")
-                    .arg(&rev_key)
+                    .arg(rev_key_ref)
                     .arg(rev_ttl_secs)
                     .arg("1")
                     .query_async::<()>(&mut conn)
                     .await
-            }
-        })
+            },
+        )
         .await?;
         let del: i64 = self
-            .with_redis_retry("Redis session del error", |mut conn| {
-                let sk = sk.clone();
-                async move { redis::cmd("DEL").arg(&sk).query_async(&mut conn).await }
+            .with_redis_retry("Redis session del error", |mut conn| async move {
+                redis::cmd("DEL").arg(sk_ref).query_async(&mut conn).await
             })
             .await?;
         if let Some(sess) = sess_opt {
             let uk = self.user_key(sess.user_id);
-            let sid = session_id.to_string();
+            let uk_ref = uk.as_str();
             if let Err(e) = self
-                .with_redis_retry("Redis session srem error", |mut conn| {
-                    let uk = uk.clone();
-                    let sid = sid.clone();
-                    async move {
-                        redis::cmd("SREM")
-                            .arg(&uk)
-                            .arg(&sid)
-                            .query_async::<()>(&mut conn)
-                            .await
-                    }
+                .with_redis_retry("Redis session srem error", |mut conn| async move {
+                    redis::cmd("SREM")
+                        .arg(uk_ref)
+                        .arg(session_id)
+                        .query_async::<()>(&mut conn)
+                        .await
                 })
                 .await
             {
@@ -675,10 +761,13 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
 
     async fn revoke_other_sessions(&self, user_id: i64, keep_session_id: &str) -> Result<usize> {
         let uk = self.user_key(user_id);
+        let uk_ref = uk.as_str();
         let ids: Vec<String> = self
-            .with_redis_retry("Redis session smembers error", |mut conn| {
-                let uk = uk.clone();
-                async move { redis::cmd("SMEMBERS").arg(&uk).query_async(&mut conn).await }
+            .with_redis_retry("Redis session smembers error", |mut conn| async move {
+                redis::cmd("SMEMBERS")
+                    .arg(uk_ref)
+                    .query_async(&mut conn)
+                    .await
             })
             .await?;
         let to_del: Vec<String> = ids.into_iter().filter(|id| id != keep_session_id).collect();
@@ -686,10 +775,14 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             return Ok(0);
         }
         let keys: Vec<String> = to_del.iter().map(|id| self.sess_key(id)).collect();
+        let keys_ref = &keys;
         let raws: Vec<Option<String>> = self
-            .with_redis_retry("Redis session mget error", |mut conn| {
-                let keys = keys.clone();
-                async move { redis::cmd("MGET").arg(&keys).query_async(&mut conn).await }
+            .with_redis_retry("Redis session mget error", |mut conn| async move {
+                let mut pipe = redis::pipe();
+                for k in keys_ref {
+                    pipe.cmd("GET").arg(k);
+                }
+                pipe.query_async(&mut conn).await
             })
             .await
             .unwrap_or_default();
@@ -709,21 +802,19 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
                     }
                     None => self.default_ttl_secs.max(30 * 86_400),
                 };
-                (format!("{}:rev:{id}", self.prefix), rev_ttl_secs)
+                (self.rev_key(id), rev_ttl_secs)
             })
             .collect();
+        let markers_ref = &markers;
         if let Err(e) = self
             .with_redis_retry(
                 "Failed to write Redis batch session revocation markers",
-                |mut conn| {
-                    let markers = markers.clone();
-                    async move {
-                        let mut pipe = redis::pipe();
-                        for (key, ttl) in &markers {
-                            pipe.set_ex(key, "1", *ttl);
-                        }
-                        pipe.query_async::<()>(&mut conn).await
+                |mut conn| async move {
+                    let mut pipe = redis::pipe();
+                    for (key, ttl) in markers_ref {
+                        pipe.set_ex(key, "1", *ttl);
                     }
+                    pipe.query_async::<()>(&mut conn).await
                 },
             )
             .await
@@ -731,23 +822,24 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             tracing::error!(user_id, error = %e, "Failed to write Redis batch session revocation markers");
             return Err(e);
         }
-        let removed: i64 = self
-            .with_redis_retry("Redis session revoke_others error", |mut conn| {
-                let keys = keys.clone();
-                async move { redis::cmd("DEL").arg(&keys).query_async(&mut conn).await }
+        let del_counts: Vec<i64> = self
+            .with_redis_retry("Redis session revoke_others error", |mut conn| async move {
+                let mut pipe = redis::pipe();
+                for k in keys_ref {
+                    pipe.cmd("DEL").arg(k);
+                }
+                pipe.query_async(&mut conn).await
             })
             .await?;
+        let removed: i64 = del_counts.into_iter().sum();
+        let to_del_ref = &to_del;
         if let Err(e) = self
-            .with_redis_retry("Redis session srem error", |mut conn| {
-                let uk = uk.clone();
-                let to_del = to_del.clone();
-                async move {
-                    redis::cmd("SREM")
-                        .arg(&uk)
-                        .arg(&to_del)
-                        .query_async::<()>(&mut conn)
-                        .await
-                }
+            .with_redis_retry("Redis session srem error", |mut conn| async move {
+                redis::cmd("SREM")
+                    .arg(uk_ref)
+                    .arg(to_del_ref)
+                    .query_async::<()>(&mut conn)
+                    .await
             })
             .await
         {
@@ -758,20 +850,26 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
 
     async fn revoke_all_user_sessions(&self, user_id: i64) -> Result<usize> {
         let uk = self.user_key(user_id);
+        let uk_ref = uk.as_str();
         let ids: Vec<String> = self
-            .with_redis_retry("Redis session smembers error", |mut conn| {
-                let uk = uk.clone();
-                async move { redis::cmd("SMEMBERS").arg(&uk).query_async(&mut conn).await }
+            .with_redis_retry("Redis session smembers error", |mut conn| async move {
+                redis::cmd("SMEMBERS")
+                    .arg(uk_ref)
+                    .query_async(&mut conn)
+                    .await
             })
             .await?;
         if ids.is_empty() {
             return Ok(0);
         }
         let keys: Vec<String> = ids.iter().map(|id| self.sess_key(id)).collect();
+        let keys_ref = &keys;
         let raws: Vec<Option<String>> = self
-            .with_redis_retry("Redis session mget error", |mut conn| {
-                let keys = keys.clone();
-                async move { redis::cmd("MGET").arg(&keys).query_async(&mut conn).await }
+            .with_redis_retry("Redis session mget error", |mut conn| async move {
+                redis::cmd("MGET")
+                    .arg(keys_ref)
+                    .query_async(&mut conn)
+                    .await
             })
             .await
             .unwrap_or_default();
@@ -791,21 +889,19 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
                     }
                     None => self.default_ttl_secs.max(30 * 86_400),
                 };
-                (format!("{}:rev:{id}", self.prefix), rev_ttl_secs)
+                (self.rev_key(id), rev_ttl_secs)
             })
             .collect();
+        let markers_ref = &markers;
         if let Err(e) = self
             .with_redis_retry(
                 "Failed to write Redis session revocation markers on revoke_all",
-                |mut conn| {
-                    let markers = markers.clone();
-                    async move {
-                        let mut pipe = redis::pipe();
-                        for (key, ttl) in &markers {
-                            pipe.set_ex(key, "1", *ttl);
-                        }
-                        pipe.query_async::<()>(&mut conn).await
+                |mut conn| async move {
+                    let mut pipe = redis::pipe();
+                    for (key, ttl) in markers_ref {
+                        pipe.set_ex(key, "1", *ttl);
                     }
+                    pipe.query_async::<()>(&mut conn).await
                 },
             )
             .await
@@ -814,40 +910,41 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             return Err(e);
         }
         let removed: i64 = self
-            .with_redis_retry("Redis session revoke_all error", |mut conn| {
-                let keys = keys.clone();
-                async move { redis::cmd("DEL").arg(&keys).query_async(&mut conn).await }
+            .with_redis_retry("Redis session revoke_all error", |mut conn| async move {
+                redis::cmd("DEL").arg(keys_ref).query_async(&mut conn).await
             })
             .await?;
+        // Use SREM for only the fetched IDs instead of DEL uk so concurrently registered
+        // sessions are not orphaned from the user's session set.
+        let ids_ref = &ids;
         if let Err(e) = self
-            .with_redis_retry("Redis session del user set error", |mut conn| {
-                let uk = uk.clone();
-                async move {
-                    redis::cmd("DEL")
-                        .arg(&uk)
-                        .query_async::<()>(&mut conn)
-                        .await
-                }
+            .with_redis_retry("Redis session srem user set error", |mut conn| async move {
+                redis::cmd("SREM")
+                    .arg(uk_ref)
+                    .arg(ids_ref)
+                    .query_async::<()>(&mut conn)
+                    .await
             })
             .await
         {
-            tracing::warn!(user_id, error = %e, "Failed to delete Redis user session set on revoke_all");
+            tracing::warn!(user_id, error = %e, "Failed to prune Redis user session set on revoke_all");
         }
         Ok(removed.max(0) as usize)
     }
 
     async fn is_session_revoked(&self, session_id: &str) -> Result<bool> {
-        let rev_key = format!("{}:rev:{session_id}", self.prefix);
+        let rev_key = self.rev_key(session_id);
+        let rev_key_ref = rev_key.as_str();
         let exists: i64 = self
-            .with_redis_retry("Redis session revocation EXISTS error", |mut conn| {
-                let rev_key = rev_key.clone();
-                async move {
+            .with_redis_retry(
+                "Redis session revocation EXISTS error",
+                |mut conn| async move {
                     redis::cmd("EXISTS")
-                        .arg(&rev_key)
+                        .arg(rev_key_ref)
                         .query_async(&mut conn)
                         .await
-                }
-            })
+                },
+            )
             .await?;
         Ok(exists == 1)
     }

@@ -24,7 +24,7 @@ default-members = [
 
 
 [workspace.package]
-version = "3.1.0"
+version = "3.2.0"
 edition = "2021"
 license = "MIT"
 authors = ["Syathir Contributors"]
@@ -37,21 +37,48 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = "warn"
+cloned_instead_of_copied = "warn"
+inefficient_to_string = "warn"
+explicit_iter_loop = "warn"
+manual_let_else = "warn"
+redundant_closure_for_method_calls = "warn"
+use_self = "warn"
+map_unwrap_or = "warn"
+unnested_or_patterns = "warn"
+semicolon_if_nothing_returned = "warn"
+match_same_arms = "warn"
+implicit_clone = "warn"
+trivially_copy_pass_by_ref = "warn"
+uninlined_format_args = "warn"
+or_fun_call = "warn"
+assigning_clones = "warn"
+redundant_else = "warn"
+needless_collect = "warn"
+needless_raw_string_hashes = "warn"
+elidable_lifetime_names = "warn"
+bool_to_int_with_if = "warn"
+equatable_if_let = "warn"
+inconsistent_struct_constructor = "warn"
+flat_map_option = "warn"
+filter_map_next = "warn"
+option_as_ref_cloned = "warn"
 
 [workspace.dependencies]
-syathir-core = { version = "3.1.0", path = "crates/syathir-core" }
-syathir-redis = { version = "3.1.0", path = "crates/syathir-redis" }
-syathir-http = { version = "3.1.0", path = "crates/syathir-http", default-features = false }
-syathir-orm = { version = "3.1.0", path = "crates/syathir-orm", default-features = false }
-syathir-auth = { version = "3.1.0", path = "crates/syathir-auth" }
-syathir-services = { version = "3.1.0", path = "crates/syathir-services", default-features = false }
-syathir-macros = { version = "3.1.0", path = "crates/syathir-macros" }
+syathir-core = { version = "3.2.0", path = "crates/syathir-core" }
+syathir-redis = { version = "3.2.0", path = "crates/syathir-redis" }
+syathir-http = { version = "3.2.0", path = "crates/syathir-http", default-features = false }
+syathir-orm = { version = "3.2.0", path = "crates/syathir-orm", default-features = false }
+syathir-auth = { version = "3.2.0", path = "crates/syathir-auth" }
+syathir-services = { version = "3.2.0", path = "crates/syathir-services", default-features = false }
+syathir-macros = { version = "3.2.0", path = "crates/syathir-macros" }
 
 aes-gcm = "0.11"
 anyhow = "1"
+async-graphql = "7"
+async-graphql-axum = "7"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["multipart", "ws"] }
-base64 = "0.23"
+base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -61,6 +88,8 @@ futures-util = "0.3"
 getrandom = "0.4"
 hex = "0.4"
 hmac = "0.13"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-graceful", "http1"] }
 sha1 = "0.11"
 sha2 = "0.11"
 subtle = "2.6"
@@ -89,11 +118,14 @@ tokio = { version = "1", features = [
 ] }
 tower = "0.5"
 tower-http = { version = "0.7", features = ["trace", "cors", "fs", "compression-gzip", "compression-deflate"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tonic = { version = "0.13", default-features = false, features = ["transport", "server", "router"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 validator = { version = "0.21", features = ["derive"] }
 zeroize = "1"
+zune-jpeg = { version = "0.5", default-features = false }
 tempfile = "3"
 
 [profile.dev]

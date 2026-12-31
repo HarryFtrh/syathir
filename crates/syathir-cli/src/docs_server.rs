@@ -117,7 +117,7 @@ pub fn collect_all_docs(project_root: &Path) -> Vec<DocItem> {
         if let Ok(entries) = std::fs::read_dir(&local_docs_dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
-                if p.is_file() && p.extension().map(|e| e == "md").unwrap_or(false) {
+                if p.is_file() && p.extension().is_some_and(|e| e == "md") {
                     let Ok(meta) = std::fs::metadata(&p) else {
                         continue;
                     };
@@ -132,11 +132,10 @@ pub fn collect_all_docs(project_root: &Path) -> Vec<DocItem> {
 
                     if !docs.iter().any(|d| d.slug == file_stem) {
                         if let Ok(content) = std::fs::read_to_string(&p) {
-                            let title = content
-                                .lines()
-                                .find(|l| l.starts_with("# "))
-                                .map(|l| l.trim_start_matches("# ").trim().to_string())
-                                .unwrap_or_else(|| file_stem.replace(['_', '-'], " "));
+                            let title = content.lines().find(|l| l.starts_with("# ")).map_or_else(
+                                || file_stem.replace(['_', '-'], " "),
+                                |l| l.trim_start_matches("# ").trim().to_string(),
+                            );
                             docs.push(DocItem {
                                 slug: file_stem,
                                 title,
@@ -401,10 +400,7 @@ pub async fn start_docs_server(host: &str, port: u16, project_root: &Path) -> Re
         );
 
     let addr: SocketAddr = format!("{host}:{port}").parse()?;
-    println!(
-        "\x1b[1;32mSyathir Documentation Server listening on http://{}\x1b[0m",
-        addr
-    );
+    println!("\x1b[1;32mSyathir Documentation Server listening on http://{addr}\x1b[0m");
     println!("\x1b[90mPress Ctrl+C to stop the server\x1b[0m\n");
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -457,6 +453,8 @@ mod tests {
         }];
         let html = render_docs_shell(&docs, "xss");
         assert!(!html.contains("</script><img"));
-        assert!(html.contains(r#"\u003c/script\u003e\u003cimg src=x\u003e\u0026\u2028\u2029\u003c!--"#));
+        assert!(
+            html.contains(r"\u003c/script\u003e\u003cimg src=x\u003e\u0026\u2028\u2029\u003c!--")
+        );
     }
 }

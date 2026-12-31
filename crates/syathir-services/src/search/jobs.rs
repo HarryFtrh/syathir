@@ -13,7 +13,9 @@ static SEARCH_INSTANCE: std::sync::RwLock<Option<std::sync::Arc<Search>>> =
 
 #[cfg(feature = "search-queue")]
 pub fn set_queue_search(search: std::sync::Arc<Search>) {
-    *SEARCH_INSTANCE.write().unwrap_or_else(|e| e.into_inner()) = Some(search);
+    *SEARCH_INSTANCE
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(search);
 }
 
 #[cfg(feature = "search-queue")]
@@ -57,6 +59,7 @@ pub fn register_search_jobs(registry: &JobRegistry, search: std::sync::Arc<Searc
     });
 }
 
+/// `IndexDocumentsJob` type for jobs.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct IndexDocumentsJob {
     pub index: String,
@@ -82,7 +85,7 @@ impl Job for IndexDocumentsJob {
     async fn handle(&self) -> Result<()> {
         let search = SEARCH_INSTANCE
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
             .ok_or_else(|| {
                 syathir_core::SyathirError::Internal(
@@ -101,6 +104,7 @@ impl Job for IndexDocumentsJob {
     }
 }
 
+/// `DeleteDocumentsJob` type for jobs.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeleteDocumentsJob {
     pub index: String,
@@ -149,7 +153,7 @@ impl Job for DeleteDocumentsJob {
     async fn handle(&self) -> Result<()> {
         let search = SEARCH_INSTANCE
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
             .ok_or_else(|| {
                 syathir_core::SyathirError::Internal(
@@ -168,6 +172,7 @@ impl Job for DeleteDocumentsJob {
     }
 }
 
+/// `FlushIndexJob` type for jobs.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FlushIndexJob {
     pub index: String,
@@ -191,7 +196,7 @@ impl Job for FlushIndexJob {
     async fn handle(&self) -> Result<()> {
         let search = SEARCH_INSTANCE
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
             .ok_or_else(|| {
                 syathir_core::SyathirError::Internal(

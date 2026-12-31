@@ -1,6 +1,7 @@
 use crate::decimal::Decimal;
 use crate::driver::QueryResult;
 
+/// Trait defining `RowExt` behavior for row ext.
 pub trait RowExt {
     fn str(&self, col: &str) -> Option<String>;
     fn str_or(&self, col: &str, default: &str) -> String;

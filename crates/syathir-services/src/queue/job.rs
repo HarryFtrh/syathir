@@ -21,6 +21,7 @@ pub(crate) fn current_timestamp_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// `JobMetadata` type for job.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobMetadata {
     pub job_id: String,
@@ -54,6 +55,7 @@ pub fn calculate_backoff_ms(attempt: u32, base_ms: u64) -> u64 {
     base.saturating_add(jitter)
 }
 
+/// `Dispatcher` type for job.
 pub struct Dispatcher;
 
 impl Dispatcher {
@@ -72,6 +74,7 @@ pub fn default_base_backoff_ms() -> u64 {
 
 pub const DEFAULT_QUEUE_VISIBILITY_TIMEOUT_SECS: u64 = 60;
 
+/// Request or input payload `JobPayload` for job.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobPayload {
     pub id: String,
@@ -197,6 +200,7 @@ impl<J: Job> Job for DelayedJob<J> {
     }
 }
 
+/// Trait defining `JobDispatchExt` behavior for job.
 #[async_trait]
 pub trait JobDispatchExt: Job + Sized + 'static {
     async fn dispatch_to<Q: Queue + ?Sized>(self, queue: &Q) -> Result<()> {
@@ -221,6 +225,7 @@ impl<J: Job + Sized + 'static> JobDispatchExt for J {}
 pub type BoxFutureResult = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 pub type AsyncJobHandler = Arc<dyn Fn(&str) -> BoxFutureResult + Send + Sync>;
 
+/// `JobRegistry` type for job.
 #[derive(Default, Clone)]
 pub struct JobRegistry {
     handlers: Arc<RwLock<HashMap<String, AsyncJobHandler>>>,
@@ -282,13 +287,14 @@ impl JobRegistry {
 
 impl std::fmt::Debug for JobRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let count = self.handlers.read().map(|h| h.len()).unwrap_or(0);
+        let count = self.handlers.read().map_or(0, |h| h.len());
         f.debug_struct("JobRegistry")
             .field("registered_handlers_count", &count)
             .finish()
     }
 }
 
+/// `DistributedJob` type for job.
 #[derive(Clone, Debug)]
 pub struct DistributedJob {
     pub metadata: JobMetadata,

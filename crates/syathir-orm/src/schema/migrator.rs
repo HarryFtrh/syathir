@@ -1,5 +1,6 @@
 use super::*;
 
+/// Trait defining `Migration` behavior for migrator.
 #[async_trait]
 pub trait Migration: Send + Sync {
     fn name(&self) -> &'static str;
@@ -9,6 +10,7 @@ pub trait Migration: Send + Sync {
     async fn down(&self, db: &Db) -> Result<()>;
 }
 
+/// `RustMigrator` type for migrator.
 pub struct RustMigrator {
     migrations: Vec<Box<dyn Migration>>,
     table_name: String,
@@ -267,6 +269,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn schema_blueprint_create_alter_and_rust_migrator() {
         let db = Db::memory().await.unwrap();

@@ -30,19 +30,25 @@ impl StubManager {
     }
 
     pub fn load_stub(&self, rel_path: &str) -> String {
-        if let Some(custom) = &self.custom_dir {
-            let p = custom.join(rel_path);
-            if p.is_file() {
-                if let Ok(content) = fs::read_to_string(&p) {
-                    return content;
+        let is_safe_rel = !rel_path.is_empty()
+            && Path::new(rel_path)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)));
+        if is_safe_rel {
+            if let Some(custom) = &self.custom_dir {
+                let p = custom.join(rel_path);
+                if p.is_file() {
+                    if let Ok(content) = fs::read_to_string(&p) {
+                        return content;
+                    }
                 }
             }
-        }
 
-        let local_p = self.project_root.join("stubs").join(rel_path);
-        if local_p.is_file() {
-            if let Ok(content) = fs::read_to_string(&local_p) {
-                return content;
+            let local_p = self.project_root.join("stubs").join(rel_path);
+            if local_p.is_file() {
+                if let Ok(content) = fs::read_to_string(&local_p) {
+                    return content;
+                }
             }
         }
 
@@ -64,7 +70,7 @@ impl StubManager {
     pub fn render(template: &str, vars: &HashMap<&str, String>) -> String {
         let mut output = template.to_string();
         for (key, val) in vars {
-            let pattern = format!("{{{{ {} }}}}", key);
+            let pattern = format!("{{{{ {key} }}}}");
             output = output.replace(&pattern, val);
         }
         output

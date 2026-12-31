@@ -61,7 +61,7 @@ pub use record::{
 pub use row_ext::RowExt;
 pub use rules::DbRule;
 pub use schema::{Blueprint, ColumnDef, Migration, RustMigrator, Schema, SchemaStatement};
-pub use scoped::{ScopedDb, ScopedTx};
+pub use scoped::{ScopedDb, ScopedTx, StringScopeColumns};
 pub use seeder::{DatabaseSeeder, Faker, FixtureLoader, FixtureReport, FixtureTable, Seeder};
 pub use soft_delete::{SoftDeletable, SoftDeleteQuery};
 pub use sql::{IntoParam, IntoParams, SqlBuilder, SqlExt, Tx};
@@ -106,6 +106,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use syathir_core::{Result, SyathirError};
 use tokio::sync::RwLock;
 
+/// Trait defining `Model` behavior for src.
 #[async_trait]
 pub trait Model: Serialize + DeserializeOwned + Clone + Send + Sync + Sized {
     type Key: Send + Sync + Clone + Eq + std::hash::Hash;
@@ -113,6 +114,7 @@ pub trait Model: Serialize + DeserializeOwned + Clone + Send + Sync + Sized {
     fn key(&self) -> Self::Key;
 }
 
+/// Trait defining `Factory` behavior for src.
 #[async_trait]
 pub trait Factory: Send + Sync {
     type Model: Model;
@@ -150,6 +152,7 @@ pub trait Factory: Send + Sync {
     }
 }
 
+/// Storage or driver implementation `MemoryStore` for src.
 #[derive(Clone)]
 pub struct MemoryStore<T: Model> {
     rows: Arc<RwLock<HashMap<T::Key, T>>>,

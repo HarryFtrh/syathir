@@ -1,8 +1,6 @@
 use axum::http::header::{self, HeaderName};
 
-pub fn escape_html(input: &str) -> String {
-    syathir_core::escape_html(input)
-}
+pub use syathir_core::escape_html;
 
 pub(crate) fn extract_cookie_value(
     headers: &axum::http::HeaderMap,
@@ -35,6 +33,7 @@ pub(crate) fn xml_escape(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+/// `ValidatedUpload` type for security.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValidatedUpload {
     pub extension: &'static str,
@@ -52,7 +51,7 @@ pub fn validate_upload_bytes(
     let ext = std::path::Path::new(orig_name)
         .extension()
         .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
+        .map(str::to_ascii_lowercase)
         .unwrap_or_default();
 
     let opts = syathir_core::upload::UploadScanOptions::default();
@@ -142,10 +141,10 @@ pub fn safe_upload_headers(ext: &str) -> [(HeaderName, &'static str); 3] {
 mod tests {
     use super::*;
 
-    fn png_chunk(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+    fn png_chunk(kind: [u8; 4], payload: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-        out.extend_from_slice(kind);
+        out.extend_from_slice(&kind);
         out.extend_from_slice(payload);
         let c = syathir_core::crc32_ieee(&out[4..]);
         out.extend_from_slice(&c.to_be_bytes());
@@ -158,9 +157,9 @@ mod tests {
         ihdr.extend_from_slice(&1u32.to_be_bytes());
         ihdr.extend_from_slice(&1u32.to_be_bytes());
         ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
-        out.extend(png_chunk(b"IHDR", &ihdr));
-        out.extend(png_chunk(b"IDAT", b"\x78\x9c\x63\x00\x00\x00\x02\x00\x01"));
-        out.extend(png_chunk(b"IEND", b""));
+        out.extend(png_chunk(*b"IHDR", &ihdr));
+        out.extend(png_chunk(*b"IDAT", b"\x78\x9c\x63\x00\x00\x00\x02\x00\x01"));
+        out.extend(png_chunk(*b"IEND", b""));
         out
     }
 

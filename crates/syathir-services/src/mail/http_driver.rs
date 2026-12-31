@@ -22,6 +22,7 @@ fn validate_mailgun_domain(domain: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
+/// Enumeration of `HttpMailProvider` variants for http driver.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HttpMailProvider {
     Resend,
@@ -33,6 +34,7 @@ pub enum HttpMailProvider {
     Custom { endpoint: String },
 }
 
+/// `HttpMailer` type for http driver.
 #[derive(Clone)]
 pub struct HttpMailer {
     provider: HttpMailProvider,
@@ -117,7 +119,18 @@ impl HttpMailer {
         self
     }
 
+    /// Replaces the underlying `reqwest::Client`.
+    ///
+    /// # Security
+    /// Supplying a custom client bypasses the default SSRF-hardened DNS resolver and
+    /// `redirect::Policy::none()`. Ensure the custom client enforces equivalent protections
+    /// when `allow_private_ips` is `false`.
     pub fn with_client(mut self, client: reqwest::Client) -> Self {
+        if !self.allow_private_ips {
+            tracing::warn!(
+                "HttpMailer::with_client replaces the default SSRF-hardened HTTP client while allow_private_ips is false; ensure your custom client disables redirects and blocks private/metadata IPs"
+            );
+        }
         self.client = client;
         self
     }

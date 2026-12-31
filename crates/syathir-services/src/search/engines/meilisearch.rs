@@ -14,6 +14,7 @@ use crate::search::engine::{
 #[cfg(feature = "meilisearch")]
 use crate::search::query::{RawSearchResult, SearchQuery};
 
+/// Storage or driver implementation `MeilisearchEngine` for meilisearch.
 #[cfg(feature = "meilisearch")]
 #[derive(Clone)]
 pub struct MeilisearchEngine {
@@ -127,7 +128,10 @@ impl MeilisearchEngine {
                 status.as_u16()
             )));
         }
-        Ok(body.get("taskUid").and_then(|v| v.as_u64()).unwrap_or(0))
+        Ok(body
+            .get("taskUid")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0))
     }
 
     /// Convenience helper to configure `filterableAttributes` (automatically including `id`,
@@ -139,7 +143,10 @@ impl MeilisearchEngine {
         filterable: &[&str],
         sortable: &[&str],
     ) -> Result<()> {
-        let mut filter_list: Vec<String> = filterable.iter().map(|s| s.to_string()).collect();
+        let mut filter_list: Vec<String> = filterable
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
         let mut push_unique = |attr: String| {
             if !filter_list.iter().any(|f| f == &attr) {
                 filter_list.push(attr);
@@ -188,7 +195,7 @@ impl MeilisearchEngine {
                     .await?;
             match body.get("status").and_then(|v| v.as_str()) {
                 Some("succeeded") => return Ok(()),
-                Some("failed") | Some("canceled") => {
+                Some("failed" | "canceled") => {
                     return Err(SyathirError::Internal(format!(
                         "Meilisearch task {task_uid} failed: {body}"
                     )));
@@ -271,15 +278,15 @@ impl SearchEngine for MeilisearchEngine {
         for (k, v) in &query.scopes {
             let clean_k = validate_meili_scope_key(k)?;
             let escaped_v = v.replace('\\', "\\\\").replace('\'', "\\'");
-            filter_parts.push(format!("_scopes.{} = '{}'", clean_k, escaped_v));
+            filter_parts.push(format!("_scopes.{clean_k} = '{escaped_v}'"));
         }
         for (k, v) in &query.filters {
             let clean_k = validate_meili_field(k)?;
             if let Some(s) = v.as_str() {
                 let escaped_s = s.replace('\\', "\\\\").replace('\'', "\\'");
-                filter_parts.push(format!("{} = '{}'", clean_k, escaped_s));
+                filter_parts.push(format!("{clean_k} = '{escaped_s}'"));
             } else if v.is_number() || v.is_boolean() {
-                filter_parts.push(format!("{} = {}", clean_k, v));
+                filter_parts.push(format!("{clean_k} = {v}"));
             } else {
                 return Err(SyathirError::Validation(format!(
                     "Unsupported Meilisearch filter value for '{k}': expected string, number, or boolean"
@@ -333,7 +340,7 @@ impl SearchEngine for MeilisearchEngine {
         let mut documents = Vec::new();
         for hit in hits_arr {
             if let Some(obj) = hit.as_object() {
-                let scopes_val = obj.get("_scopes").cloned().unwrap_or(json!({}));
+                let scopes_val = obj.get("_scopes").cloned().unwrap_or_else(|| json!({}));
                 let scopes = serde_json::from_value(scopes_val).unwrap_or_default();
 
                 let mut fields = obj.clone();
@@ -369,6 +376,11 @@ impl SearchEngine for MeilisearchEngine {
 
         let mut payload = Vec::new();
         for doc in docs {
+            let mut clean_scopes = serde_json::Map::with_capacity(doc.scopes.len());
+            for (k, v) in &doc.scopes {
+                let clean_k = validate_meili_scope_key(k)?;
+                clean_scopes.insert(clean_k.to_string(), json!(v));
+            }
             let tenant = extract_tenant_scope(&doc.scopes, &self.scope_fields);
             let storage_id = composite_storage_id(&doc.id, tenant);
             let mut item = doc.fields.clone();
@@ -378,7 +390,10 @@ impl SearchEngine for MeilisearchEngine {
             if storage_id != doc.id {
                 item.insert(INTERNAL_DOC_ID_FIELD.to_string(), json!(doc.id));
             }
-            item.insert("_scopes".to_string(), json!(doc.scopes));
+            item.insert(
+                "_scopes".to_string(),
+                serde_json::Value::Object(clean_scopes),
+            );
             payload.push(item);
         }
 
@@ -492,12 +507,12 @@ impl SearchEngine for MeilisearchEngine {
             target_ids.push(format!("\"{}\"", esc(id)));
         }
         let id_list = target_ids.join(", ");
-        let scope_clauses = self
-            .scope_fields
-            .iter()
-            .map(|f| format!("_scopes.{} = \"{}\"", esc(f), esc(tid)))
-            .collect::<Vec<_>>()
-            .join(" OR ");
+        let mut scope_clauses = Vec::with_capacity(self.scope_fields.len());
+        for f in &self.scope_fields {
+            let clean_f = validate_meili_scope_key(f)?;
+            scope_clauses.push(format!("_scopes.{clean_f} = \"{}\"", esc(tid)));
+        }
+        let scope_clauses = scope_clauses.join(" OR ");
         let filter = format!("({scope_clauses}) AND id IN [{id_list}]");
         let body = json!({ "filter": filter });
 
@@ -617,7 +632,13 @@ mod tests {
         }
 
         assert!(validate_meili_scope_key("tenant_id").is_ok());
-        for bad_scope in ["", "tenant\" OR id=1", "tenant.id", "tenant-id", &"a".repeat(65)] {
+        for bad_scope in [
+            "",
+            "tenant\" OR id=1",
+            "tenant.id",
+            "tenant-id",
+            &"a".repeat(65),
+        ] {
             assert!(
                 validate_meili_scope_key(bad_scope).is_err(),
                 "scope key `{bad_scope}` must be rejected"
@@ -654,5 +675,37 @@ mod tests {
                 "empty tenant `{empty_tenant}` must fail closed with Validation"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn test_meilisearch_rejects_invalid_scope_keys_on_index_and_scoped_delete() {
+        let engine = MeilisearchEngine::new("http://127.0.0.1:7700", None)
+            .with_scope_fields(["tenant\" OR 1=1"]);
+
+        let del_err = engine
+            .delete_documents_scoped("products", &["doc-1".to_string()], Some("t1"))
+            .await
+            .unwrap_err();
+        assert!(matches!(del_err, SyathirError::Validation(_)));
+
+        let mut fields = serde_json::Map::new();
+        fields.insert("name".to_string(), serde_json::json!("Widget"));
+        let mut bad_doc =
+            crate::search::SearchDocument::new("doc-1", fields).with_scope("tenant.id", "t1");
+        let idx_err = engine
+            .index_documents("products", &[bad_doc.clone()])
+            .await
+            .unwrap_err();
+        assert!(matches!(idx_err, SyathirError::Validation(_)));
+
+        bad_doc.scopes.clear();
+        bad_doc
+            .scopes
+            .insert("tenant\" OR 1=1".to_string(), "t1".to_string());
+        let idx_err2 = engine
+            .index_documents("products", &[bad_doc])
+            .await
+            .unwrap_err();
+        assert!(matches!(idx_err2, SyathirError::Validation(_)));
     }
 }

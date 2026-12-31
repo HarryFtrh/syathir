@@ -83,6 +83,7 @@ pub async fn pg_notify(db: &Db, channel: &str, payload: &str) -> Result<()> {
     Ok(())
 }
 
+/// `PgNotification` type for pg ext.
 #[cfg(feature = "postgres")]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PgNotification {
@@ -91,6 +92,7 @@ pub struct PgNotification {
     pub process_id: u32,
 }
 
+/// `PgEventListener` type for pg ext.
 #[cfg(feature = "postgres")]
 pub struct PgEventListener {
     inner: sqlx::postgres::PgListener,

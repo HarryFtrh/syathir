@@ -62,7 +62,7 @@ impl Module for BillingModule {
 let app = syathir::boot().await?.module(&BillingModule);
 ```
 
-### 4. Inertia Fullstack (`inertia`, default; SSR: `ssr`)
+### 4. Inertia Fullstack (`inertia`, opt-in; SSR: `ssr`)
 
 Render Vue 3, Svelte 5, or React 18 pages directly from Rust handlers with typed props:
 
@@ -81,7 +81,7 @@ pub async fn dashboard(inertia: Inertia, user: AuthUser) -> impl IntoResponse {
 - **CSRF**: Syathir uses RFC 6648 header `csrf-token` + cookie `_syathir_csrf`. Generated Vue/Svelte/React scaffolds automatically wire a `router.on('before', ...)` interceptor to attach `csrf-token` on mutating requests.
 - **SSR** (`features = ["ssr"]`): configure `INERTIA_SSR_URL=http://127.0.0.1:13714`.
 
-### 5. Server-Side HTML Templates (`view`, default)
+### 5. Server-Side HTML Templates (included in `inertia`, opt-in)
 
 ```rust
 use syathir::prelude::*;
@@ -154,6 +154,39 @@ Endpoints exposed under `/_ops`:
 - `GET /_ops/routes` — Registered routes summary
 - `GET /_ops/env` — Relevant `APP_*`/`DB_*`/`CACHE_*` env vars with secrets masked as `***REDACTED***`
 
+### 10. Embedded Protected Ops Dashboard (`ops_dashboard_router`)
+
+Lightweight operational dashboard backed by `OpsDashboardProvider` with constant-time SHA-256 Bearer authentication and `Cache-Control: no-store`:
+
+```rust
+use std::sync::Arc;
+use syathir::{ops_dashboard_router, OpsDashboardConfig};
+
+let ui = ops_dashboard_router(
+    OpsDashboardConfig::new(std::env::var("OPS_TOKEN")?).with_title("ERP Ops"),
+    Arc::new(my_provider),
+);
+let app = syathir::boot().await?.nest("/_ops/dashboard", ui);
+// GET /_ops/dashboard | GET /_ops/dashboard/snapshot | POST /_ops/dashboard/dlq/retry
+```
+
+### 11. Opt-In GraphQL (`features = ["graphql"]`) & gRPC (`features = ["grpc"]`)
+
+Opt-in transports (excluded from `default` so REST/Inertia builds stay lean):
+
+```rust
+// GraphQL (fail-closed: max_depth=10, max_complexity=200, introspection=false, playground=false)
+use syathir::{apply_graphql_limits, graphql_router, GraphQlConfig};
+let cfg = GraphQlConfig::new().max_depth(10).max_complexity(200);
+let schema = apply_graphql_limits(Schema::build(QueryRoot, EmptyMutation, EmptySubscription), &cfg).finish();
+let app = syathir::boot().await?.nest("/graphql", graphql_router(schema, cfg));
+
+// gRPC (tonic 0.13 + HTTP/2 keepalive + graceful BackgroundTasks drain)
+use syathir::{extract_grpc_scopes, extract_grpc_traceparent, serve_grpc_with_tasks, GrpcServerConfig};
+let grpc = GrpcServerConfig::new().server_builder().add_service(my_grpc_svc);
+serve_grpc_with_tasks(grpc, "0.0.0.0:50051".parse()?, app_state.tasks.clone(), Duration::from_secs(15)).await?;
+```
+
 ---
 
 ## Bahasa Indonesia
@@ -214,7 +247,7 @@ impl Module for BillingModule {
 let app = syathir::boot().await?.module(&BillingModule);
 ```
 
-### 4. Inertia Fullstack (`inertia`, default; SSR: `ssr`)
+### 4. Inertia Fullstack (`inertia`, opt-in; SSR: `ssr`)
 
 Render halaman Vue 3, Svelte 5, atau React 18 langsung dari handler Rust dengan props bertipe:
 
@@ -233,7 +266,7 @@ pub async fn dashboard(inertia: Inertia, user: AuthUser) -> impl IntoResponse {
 - **CSRF**: Syathir memakai header standar RFC 6648 `csrf-token` + cookie `_syathir_csrf`. Scaffold Vue/Svelte/React sudah otomatis memasang interceptor `router.on('before', ...)` agar token selalu ikut di request POST/PUT/PATCH/DELETE.
 - **SSR** (`features = ["ssr"]`): set `INERTIA_SSR_URL=http://127.0.0.1:13714`.
 
-### 5. Template HTML Server-Side (`view`, default)
+### 5. Template HTML Server-Side (termasuk dalam `inertia`, opt-in)
 
 ```rust
 use syathir::prelude::*;
@@ -297,6 +330,39 @@ let ops = ops_router(
 );
 
 let app = syathir::boot().await?.nest("/_ops", ops);
+```
+
+### 10. Embedded Protected Ops Dashboard (`ops_dashboard_router`)
+
+Endpoint operasional ringan berbasis `OpsDashboardProvider` dengan autentikasi Bearer constant-time SHA-256 dan header `Cache-Control: no-store`:
+
+```rust
+use std::sync::Arc;
+use syathir::{ops_dashboard_router, OpsDashboardConfig};
+
+let ui = ops_dashboard_router(
+    OpsDashboardConfig::new(std::env::var("OPS_TOKEN")?).with_title("ERP Ops"),
+    Arc::new(my_provider),
+);
+let app = syathir::boot().await?.nest("/_ops/dashboard", ui);
+// GET /_ops/dashboard | GET /_ops/dashboard/snapshot | POST /_ops/dashboard/dlq/retry
+```
+
+### 11. Opt-In GraphQL (`features = ["graphql"]`) & gRPC (`features = ["grpc"]`)
+
+Aktifkan hanya jika dibutuhkan (tidak masuk `default` agar build REST/Inertia tetap ramping):
+
+```rust
+// GraphQL (fail-closed: max_depth=10, max_complexity=200, introspection=false, playground=false)
+use syathir::{apply_graphql_limits, graphql_router, GraphQlConfig};
+let cfg = GraphQlConfig::new().max_depth(10).max_complexity(200);
+let schema = apply_graphql_limits(Schema::build(QueryRoot, EmptyMutation, EmptySubscription), &cfg).finish();
+let app = syathir::boot().await?.nest("/graphql", graphql_router(schema, cfg));
+
+// gRPC (tonic 0.13 + HTTP/2 keepalive + graceful BackgroundTasks drain)
+use syathir::{extract_grpc_scopes, extract_grpc_traceparent, serve_grpc_with_tasks, GrpcServerConfig};
+let grpc = GrpcServerConfig::new().server_builder().add_service(my_grpc_svc);
+serve_grpc_with_tasks(grpc, "0.0.0.0:50051".parse()?, app_state.tasks.clone(), Duration::from_secs(15)).await?;
 ```
 
 Endpoint yang tersedia di `/_ops`:

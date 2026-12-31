@@ -1,6 +1,7 @@
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 
+/// Enumeration of `XlsxCell` variants for document.
 #[derive(Debug, Clone)]
 pub enum XlsxCell {
     Text(String),
@@ -29,9 +30,30 @@ impl From<f64> for XlsxCell {
 }
 
 #[derive(Debug, Clone)]
-pub struct XlsxBuilder {
-    sheet_name: String,
+struct XlsxSheetData {
+    name: String,
+    has_header: bool,
+    col_widths: Vec<f64>,
     rows: Vec<Vec<XlsxCell>>,
+}
+
+fn sanitize_sheet_name(raw: &str, fallback_idx: usize) -> String {
+    let clean: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '\\' | '/' | '?' | '*' | '[' | ']' | ':'))
+        .take(31)
+        .collect();
+    if clean.is_empty() {
+        format!("Sheet{fallback_idx}")
+    } else {
+        clean
+    }
+}
+
+/// Builder for constructing `XlsxBuilder` in document.
+#[derive(Debug, Clone)]
+pub struct XlsxBuilder {
+    sheets: Vec<XlsxSheetData>,
 }
 
 impl Default for XlsxBuilder {
@@ -42,29 +64,72 @@ impl Default for XlsxBuilder {
 
 impl XlsxBuilder {
     pub fn new(sheet_name: impl Into<String>) -> Self {
-        let raw = sheet_name.into();
-        let clean: String = raw
-            .chars()
-            .filter(|c| !matches!(c, '\\' | '/' | '?' | '*' | '[' | ']' | ':'))
-            .take(31)
-            .collect();
+        let name = sanitize_sheet_name(&sheet_name.into(), 1);
         Self {
-            sheet_name: if clean.is_empty() {
-                "Sheet1".to_string()
-            } else {
-                clean
-            },
-            rows: Vec::new(),
+            sheets: vec![XlsxSheetData {
+                name,
+                has_header: false,
+                col_widths: Vec::new(),
+                rows: Vec::new(),
+            }],
         }
     }
 
+    /// Append a new worksheet and make it the active sheet for subsequent `.headers()`, `.row()`,
+    /// `.typed_row()`, and `.col_widths()` calls.
+    pub fn add_sheet(&mut self, sheet_name: impl Into<String>) -> &mut Self {
+        let next_idx = self.sheets.len() + 1;
+        let name = sanitize_sheet_name(&sheet_name.into(), next_idx);
+        self.sheets.push(XlsxSheetData {
+            name,
+            has_header: false,
+            col_widths: Vec::new(),
+            rows: Vec::new(),
+        });
+        self
+    }
+
+    /// Set custom column widths (in Excel character units) for the active worksheet.
+    pub fn col_widths(&mut self, widths: &[f64]) -> &mut Self {
+        if let Some(sheet) = self.sheets.last_mut() {
+            sheet.col_widths = widths
+                .iter()
+                .map(|w| {
+                    if w.is_finite() {
+                        w.clamp(4.0, 255.0)
+                    } else {
+                        12.0
+                    }
+                })
+                .collect();
+        }
+        self
+    }
+
+    /// Add a styled (bold + shaded) header row to the active worksheet (builder style).
     pub fn headers<I, S>(mut self, cols: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.rows
-            .push(cols.into_iter().map(|s| XlsxCell::Text(s.into())).collect());
+        self.set_headers(cols);
+        self
+    }
+
+    /// Add a styled (bold + shaded) header row to the active worksheet (`&mut self` style for multi-sheet).
+    pub fn set_headers<I, S>(&mut self, cols: I) -> &mut Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        if let Some(sheet) = self.sheets.last_mut() {
+            if sheet.rows.is_empty() {
+                sheet.has_header = true;
+            }
+            sheet
+                .rows
+                .push(cols.into_iter().map(|s| XlsxCell::Text(s.into())).collect());
+        }
         self
     }
 
@@ -73,8 +138,11 @@ impl XlsxBuilder {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.rows
-            .push(cols.into_iter().map(|s| XlsxCell::Text(s.into())).collect());
+        if let Some(sheet) = self.sheets.last_mut() {
+            sheet
+                .rows
+                .push(cols.into_iter().map(|s| XlsxCell::Text(s.into())).collect());
+        }
         self
     }
 
@@ -83,21 +151,50 @@ impl XlsxBuilder {
         I: IntoIterator<Item = C>,
         C: Into<XlsxCell>,
     {
-        self.rows.push(cols.into_iter().map(Into::into).collect());
+        if let Some(sheet) = self.sheets.last_mut() {
+            sheet.rows.push(cols.into_iter().map(Into::into).collect());
+        }
         self
     }
 
     pub fn finish(&self) -> Vec<u8> {
-        let sheet_xml = self.render_sheet_xml();
-        let sheet_name_escaped = xml_escape(&self.sheet_name);
+        let mut sheet_overrides = String::new();
+        let mut workbook_sheets = String::new();
+        let mut wb_rels_entries = String::new();
+        let mut sheet_xmls: Vec<(String, Vec<u8>)> = Vec::with_capacity(self.sheets.len());
 
-        let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        for (idx, sheet) in self.sheets.iter().enumerate() {
+            let num = idx + 1;
+            let escaped_name = xml_escape(&sheet.name);
+            sheet_overrides.push_str(&format!(
+                "\n  <Override PartName=\"/xl/worksheets/sheet{num}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
+            ));
+            workbook_sheets.push_str(&format!(
+                "\n    <sheet name=\"{escaped_name}\" sheetId=\"{num}\" r:id=\"rId{num}\"/>"
+            ));
+            wb_rels_entries.push_str(&format!(
+                "\n  <Relationship Id=\"rId{num}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet{num}.xml\"/>"
+            ));
+            sheet_xmls.push((
+                format!("xl/worksheets/sheet{num}.xml"),
+                Self::render_sheet_xml(sheet).into_bytes(),
+            ));
+        }
+
+        let style_rid = self.sheets.len() + 1;
+        wb_rels_entries.push_str(&format!(
+            "\n  <Relationship Id=\"rId{style_rid}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>"
+        ));
+
+        let content_types = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-</Types>"#;
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>{sheet_overrides}
+</Types>"#
+        );
 
         let rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
@@ -107,49 +204,89 @@ impl XlsxBuilder {
         let workbook = format!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <sheets>
-    <sheet name="{sheet_name_escaped}" sheetId="1" r:id="rId1"/>
+  <sheets>{workbook_sheets}
   </sheets>
 </workbook>"#
         );
 
-        let wb_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-</Relationships>"#;
+        let wb_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{wb_rels_entries}
+</Relationships>"#
+        );
 
-        build_stored_zip(&[
-            ("[Content_Types].xml", content_types.as_bytes()),
-            ("_rels/.rels", rels.as_bytes()),
-            ("xl/workbook.xml", workbook.as_bytes()),
-            ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
-            ("xl/worksheets/sheet1.xml", sheet_xml.as_bytes()),
-        ])
+        // Minimal OOXML styles.xml: xf 0 = default, xf 1 = bold + light slate fill (header row).
+        let styles = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="2">
+    <font><sz val="11"/><name val="Calibri"/></font>
+    <font><b/><sz val="11"/><name val="Calibri"/></font>
+  </fonts>
+  <fills count="3">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill>
+  </fills>
+  <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="2">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+  </cellXfs>
+</styleSheet>"#;
+
+        let mut entries: Vec<(&str, &[u8])> = Vec::with_capacity(6 + sheet_xmls.len());
+        entries.push(("[Content_Types].xml", content_types.as_bytes()));
+        entries.push(("_rels/.rels", rels.as_bytes()));
+        entries.push(("xl/workbook.xml", workbook.as_bytes()));
+        entries.push(("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()));
+        entries.push(("xl/styles.xml", styles.as_bytes()));
+        for (path, bytes) in &sheet_xmls {
+            entries.push((path.as_str(), bytes.as_slice()));
+        }
+
+        build_stored_zip(&entries)
     }
 
-    fn render_sheet_xml(&self) -> String {
+    fn render_sheet_xml(sheet: &XlsxSheetData) -> String {
         let mut xml = String::from(
-            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>"#,
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
         );
-        for (r_idx, row) in self.rows.iter().enumerate() {
+        if !sheet.col_widths.is_empty() {
+            xml.push_str("<cols>");
+            for (idx, &w) in sheet.col_widths.iter().enumerate() {
+                let col_num = idx + 1;
+                xml.push_str(&format!(
+                    r#"<col min="{col_num}" max="{col_num}" width="{w:.2}" customWidth="1"/>"#
+                ));
+            }
+            xml.push_str("</cols>");
+        }
+        xml.push_str("<sheetData>");
+        for (r_idx, row) in sheet.rows.iter().enumerate() {
             let row_num = r_idx + 1;
+            let style_attr = if r_idx == 0 && sheet.has_header {
+                r#" s="1""#
+            } else {
+                ""
+            };
             xml.push_str(&format!(r#"<row r="{row_num}">"#));
             for (c_idx, cell) in row.iter().enumerate() {
                 let col_ref = format!("{}{row_num}", col_index_to_letters(c_idx));
                 match cell {
                     XlsxCell::Number(n) if n.is_finite() => {
-                        xml.push_str(&format!(r#"<c r="{col_ref}"><v>{n}</v></c>"#));
+                        xml.push_str(&format!(r#"<c r="{col_ref}"{style_attr}><v>{n}</v></c>"#));
                     }
                     XlsxCell::Number(_) => {
                         xml.push_str(&format!(
-                            r#"<c r="{col_ref}" t="inlineStr"><is><t></t></is></c>"#
+                            r#"<c r="{col_ref}"{style_attr} t="inlineStr"><is><t></t></is></c>"#
                         ));
                     }
                     XlsxCell::Text(s) => {
-                        let safe = neutralize_formula(s);
+                        let safe = super::neutralize_spreadsheet_formula(s);
                         let escaped = xml_escape(&safe);
                         xml.push_str(&format!(
-                            r#"<c r="{col_ref}" t="inlineStr"><is><t>{escaped}</t></is></c>"#
+                            r#"<c r="{col_ref}"{style_attr} t="inlineStr"><is><t>{escaped}</t></is></c>"#
                         ));
                     }
                 }
@@ -162,17 +299,7 @@ impl XlsxBuilder {
 }
 
 pub fn xlsx_response(filename: &str, bytes: Vec<u8>) -> Response {
-    let safe_name: String = filename
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-        .collect();
-    let final_name = if safe_name.is_empty() {
-        "export.xlsx".to_string()
-    } else if safe_name.ends_with(".xlsx") {
-        safe_name
-    } else {
-        format!("{safe_name}.xlsx")
-    };
+    let final_name = super::sanitize_attachment_filename(filename, "export", Some(".xlsx"));
 
     let mut res = (StatusCode::OK, bytes).into_response();
     res.headers_mut().insert(
@@ -191,6 +318,7 @@ pub fn xlsx_response(filename: &str, bytes: Vec<u8>) -> Response {
     res
 }
 
+/// Enumeration of `PageSize` variants for document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageSize {
     A4,
@@ -199,6 +327,7 @@ pub enum PageSize {
     Thermal58mm,
 }
 
+/// `PrintDocument` type for document.
 #[derive(Debug, Clone)]
 pub struct PrintDocument {
     title: String,
@@ -333,21 +462,6 @@ impl IntoResponse for PrintDocument {
     }
 }
 
-fn neutralize_formula(s: &str) -> String {
-    let first_raw = s.as_bytes().first();
-    let trimmed = s.trim_start_matches([' ', '\t', '\r', '\n']);
-    let first_trimmed = trimmed.as_bytes().first();
-    if matches!(
-        first_raw,
-        Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r' | b'\n')
-    ) || matches!(first_trimmed, Some(b'=' | b'+' | b'-' | b'@'))
-    {
-        format!("'{s}")
-    } else {
-        s.to_string()
-    }
-}
-
 use crate::security::xml_escape;
 
 fn col_index_to_letters(mut idx: usize) -> String {
@@ -447,6 +561,46 @@ mod tests {
             resp.headers().get(header::CONTENT_DISPOSITION).unwrap(),
             "attachment; filename=\"sales_report.xlsx\""
         );
+    }
+
+    #[test]
+    fn xlsx_builder_supports_multi_sheet_col_widths_and_styled_headers() {
+        let mut wb = XlsxBuilder::new("Summary").headers(["Month", "Revenue"]);
+        wb.col_widths(&[20.0, 16.5])
+            .typed_row([XlsxCell::from("January"), XlsxCell::from(150_000_000_i64)]);
+        wb.add_sheet("Detail Item")
+            .col_widths(&[14.0, 32.0, 10.0])
+            .set_headers(["SKU", "Product Name", "Qty"])
+            .typed_row([
+                XlsxCell::from("ITEM-001"),
+                XlsxCell::from("Widget Pro"),
+                XlsxCell::from(42_i64),
+            ]);
+
+        let bytes = wb.finish();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("xl/styles.xml"));
+        assert!(text.contains("xl/worksheets/sheet1.xml"));
+        assert!(text.contains("xl/worksheets/sheet2.xml"));
+        assert!(
+            text.contains(r#"s="1""#),
+            "header row must reference bold/shaded style 1"
+        );
+        assert!(text.contains(r#"<col min="1" max="1" width="20.00" customWidth="1"/>"#));
+        assert!(text.contains(r#"<col min="2" max="2" width="32.00" customWidth="1"/>"#));
+
+        #[cfg(feature = "import")]
+        {
+            let parsed =
+                crate::import::parse_xlsx(&bytes, &crate::import::XlsxImportOptions::default())
+                    .unwrap();
+            assert_eq!(parsed.sheets.len(), 2);
+            assert_eq!(parsed.sheet("Summary").unwrap().rows[1][0], "January");
+            assert_eq!(
+                parsed.sheet("Detail Item").unwrap().rows[1][1],
+                "Widget Pro"
+            );
+        }
     }
 
     #[test]

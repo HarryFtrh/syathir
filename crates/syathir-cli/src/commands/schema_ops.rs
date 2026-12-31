@@ -76,7 +76,7 @@ pub(crate) fn add_migration_with_opts(
 
     let template = if is_create && sql_dialect == "postgres" {
         format!(
-            r#"-- migration: {slug}
+            r"-- migration: {slug}
 -- dialect: postgres
 -- migrate:up
 CREATE TABLE IF NOT EXISTS {table_name} (
@@ -88,11 +88,11 @@ CREATE TABLE IF NOT EXISTS {table_name} (
 
 -- migrate:down
 DROP TABLE IF EXISTS {table_name};
-"#
+"
         )
     } else if is_create && sql_dialect == "mysql" {
         format!(
-            r#"-- migration: {slug}
+            r"-- migration: {slug}
 -- dialect: mysql
 -- migrate:up
 CREATE TABLE IF NOT EXISTS {table_name} (
@@ -104,11 +104,11 @@ CREATE TABLE IF NOT EXISTS {table_name} (
 
 -- migrate:down
 DROP TABLE IF EXISTS {table_name};
-"#
+"
         )
     } else if is_create {
         format!(
-            r#"-- migration: {slug}
+            r"-- migration: {slug}
 -- dialect: sqlite
 -- migrate:up
 CREATE TABLE IF NOT EXISTS {table_name} (
@@ -118,18 +118,18 @@ CREATE TABLE IF NOT EXISTS {table_name} (
 
 -- migrate:down
 DROP TABLE IF EXISTS {table_name};
-"#
+"
         )
     } else {
         format!(
-            r#"-- migration: {slug}
+            r"-- migration: {slug}
 -- dialect: {sql_dialect}
 -- migrate:up
 -- Write DDL statements here
 
 -- migrate:down
 -- Write rollback DDL statements here
-"#
+"
         )
     };
 
@@ -212,10 +212,7 @@ pub(crate) async fn migration_status_cmd(path: PathBuf) -> Result<()> {
     println!("{:-<45} {:-<10} {:-<8}", "", "", "");
     for s in &statuses {
         let status_str = if s.applied { "APPLIED" } else { "PENDING" };
-        let batch_str = s
-            .batch
-            .map(|b| b.to_string())
-            .unwrap_or_else(|| "-".to_string());
+        let batch_str = s.batch.map_or_else(|| "-".to_string(), |b| b.to_string());
         println!("{:<45} {:<10} {:<8}", s.name, status_str, batch_str);
     }
     Ok(())

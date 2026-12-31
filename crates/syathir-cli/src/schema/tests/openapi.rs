@@ -4,7 +4,7 @@ use super::super::validate::validate_schema;
 
 #[test]
 fn test_openapi_spec_generation() {
-    let input = r#"
+    let input = r"
 enum Priority {
     LOW
     HIGH
@@ -21,7 +21,7 @@ model Task {
     @timestamps
 }
 
-"#;
+";
     let ast = parse_str(input).unwrap();
     let schema = validate_schema(&ast).unwrap();
 
@@ -61,7 +61,7 @@ model Task {
 
 #[test]
 fn test_openapi_excludes_sensitive_fields_from_update_schema() {
-    let input = r#"
+    let input = r"
 model Account {
     id
     email string @email
@@ -72,7 +72,7 @@ model Account {
     is_admin bool @default(false)
     permissions text?
 }
-"#;
+";
     let ast = parse_str(input).unwrap();
     let schema = validate_schema(&ast).unwrap();
     let spec = generate_openapi_spec(&schema, "Auth API", "1.0.0");

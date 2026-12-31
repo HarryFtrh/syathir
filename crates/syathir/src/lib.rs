@@ -62,8 +62,10 @@ pub use syathir_http::validation::{
     Validate, Validated, ValidatedForm, ValidatedJson, ValidatedPath, ValidatedQuery,
     ValidationBag, ValidationError, ValidationErrors, ValidationRejection,
 };
-#[cfg(feature = "inertia")]
+#[cfg(feature = "view")]
 pub use syathir_http::view;
+#[cfg(all(feature = "documents", feature = "http-client"))]
+pub use syathir_http::GotenbergPdfRenderer;
 pub use syathir_http::{
     csv_response, csv_stream, xlsx_response, CsvBuilder, CsvStream, OpenApiBuilder,
     OpenApiOperation, OpenApiParam, OpenApiParamIn, OpenApiResponse, OpenApiSchema, PageSize,
@@ -75,8 +77,6 @@ pub use syathir_http::{
     BarcodeKind, CsvImportOptions, CsvSheet, EcLevel, PdfDocument, PdfPageSize, QrCode,
     XlsxImportOptions, XlsxSheet, XlsxWorkbook,
 };
-#[cfg(all(feature = "documents", feature = "http-client"))]
-pub use syathir_http::GotenbergPdfRenderer;
 #[cfg(feature = "http-client")]
 pub use syathir_http::{CircuitBreaker, CircuitState, Http, HttpClient, HttpFake};
 #[cfg(feature = "orm")]
@@ -103,6 +103,8 @@ pub use syathir_orm::{
     QueryProfiler, QueryRecord, Record as RecordTrait, Row, RowExt, RustMigrator, Schema,
     SchemaStatement, ScopedDb, ScopedTx, SimplePage, SqlExt, Tx, WhereGroup, MAX_PER_PAGE,
 };
+#[cfg(all(feature = "services", feature = "redis"))]
+pub use syathir_services::feature::{RedisFeatureDriver, DEFAULT_REDIS_FEATURE_PREFIX};
 #[cfg(feature = "services")]
 pub use syathir_services::{
     feature,
@@ -112,23 +114,21 @@ pub use syathir_services::{
     },
     mail, notify, queue, schedule, storage, workflow,
 };
-#[cfg(all(feature = "services", feature = "redis"))]
-pub use syathir_services::feature::{RedisFeatureDriver, DEFAULT_REDIS_FEATURE_PREFIX};
 
 #[cfg(feature = "auth")]
 pub use boot::AppAuthExt;
-#[cfg(feature = "services")]
-pub use boot::{
-    AppCacheExt, AppEventExt, AppFeatureExt, AppLimiterExt, AppMailExt, AppNotifyExt, AppQueueExt,
-    AppScheduleExt, AppSearchExt, AppStorageExt,
-};
-#[cfg(feature = "inertia")]
-pub use boot::{AppInertiaExt, AppViewExt};
 #[cfg(feature = "telemetry")]
 pub use boot::AppTelemetryExt;
+#[cfg(feature = "services")]
+pub use boot::{
+    AppAuditExt, AppCacheExt, AppEventExt, AppFeatureExt, AppLimiterExt, AppMailExt, AppNotifyExt,
+    AppQueueExt, AppScheduleExt, AppSearchExt, AppStorageExt,
+};
 pub use boot::{AppBootExt, AppCoreExt, AppI18nExt, BootOptions};
 #[cfg(feature = "orm")]
 pub use boot::{AppDatabaseExt, RouteGroupAutoCrudExt};
+#[cfg(feature = "inertia")]
+pub use boot::{AppInertiaExt, AppViewExt};
 
 pub async fn boot() -> core::Result<syathir_http::App> {
     <syathir_http::App as AppBootExt>::boot().await
@@ -247,6 +247,38 @@ pub use syathir_http::i18n;
 pub use syathir_http::i18n::{
     format_currency, format_int, format_number, locale_middleware, parse_accept_language, Locale,
     Translator,
+};
+
+#[cfg(feature = "graphql")]
+pub use syathir_http::graphql::{
+    apply_graphql_limits, async_graphql, async_graphql_axum, graphql_router, GraphQlConfig,
+};
+#[cfg(feature = "grpc")]
+pub use syathir_http::grpc::{
+    extract_grpc_scopes, extract_grpc_traceparent, serve_grpc_with_tasks, tonic, GrpcServerConfig,
+};
+pub use syathir_http::{
+    ops_dashboard_router, OpsCircuitItem, OpsDashboardConfig, OpsDashboardProvider,
+    OpsDashboardSnapshot, OpsFlagItem,
+};
+#[cfg(feature = "services")]
+pub use syathir_services::circuit_breaker::{
+    CircuitBreakerConfig, CircuitBreakerRegistry, CircuitBreakerSnapshot, ServiceCircuitBreaker,
+    ServiceCircuitState,
+};
+#[cfg(feature = "services")]
+pub use syathir_services::entitlement::{
+    EntitlementManager, EntitlementStore, MemoryEntitlementStore, PaymentEvent, PaymentEventKind,
+    PaymentWebhookVerifier, Plan, QuotaLimit, UsageReport,
+};
+#[cfg(feature = "services")]
+pub use syathir_services::lock::{DistributedLock, LockBackend, LockGuard, MemoryLockBackend};
+#[cfg(all(feature = "services", feature = "orm"))]
+pub use syathir_services::retention::{RetentionReport, RetentionRule, RetentionRunner};
+#[cfg(feature = "services")]
+pub use syathir_services::state_machine::{
+    ApprovalAuditEntry, ApprovalChain, ApprovalDecision, ApprovalStatus, ApprovalStep,
+    StateMachine, TransitionAudit,
 };
 
 pub mod prelude;

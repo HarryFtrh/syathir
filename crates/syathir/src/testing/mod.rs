@@ -10,6 +10,7 @@ use serde_json::Value;
 use syathir_auth::{CurrentUser, User};
 use tower::ServiceExt;
 
+/// `TestClient` type for testing.
 #[derive(Clone)]
 pub struct TestClient {
     router: Router,
@@ -203,6 +204,7 @@ impl TestClient {
     }
 }
 
+/// Response or result type `TestResponse` for testing.
 pub struct TestResponse {
     pub status: StatusCode,
     pub headers: axum::http::HeaderMap,

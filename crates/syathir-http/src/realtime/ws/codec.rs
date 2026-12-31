@@ -112,9 +112,8 @@ pub fn decode_frame_with_max(
     }
 
     let message = match opcode {
-        0x0 => Message::Binary(payload),
         0x1 => Message::Text(String::from_utf8(payload)?),
-        0x2 => Message::Binary(payload),
+        0x0 | 0x2 => Message::Binary(payload),
         0x8 => Message::Close,
         0x9 => Message::Ping(payload),
         0xA => Message::Pong(payload),
@@ -213,9 +212,8 @@ pub async fn read_frame_with_max<R: AsyncRead + Unpin>(
     }
 
     let message = match opcode {
-        0x0 => Message::Binary(payload),
         0x1 => Message::Text(String::from_utf8(payload)?),
-        0x2 => Message::Binary(payload),
+        0x0 | 0x2 => Message::Binary(payload),
         0x8 => Message::Close,
         0x9 => Message::Ping(payload),
         0xA => Message::Pong(payload),
@@ -304,6 +302,7 @@ pub async fn read_client_message<R: AsyncRead + Unpin>(
     }
 }
 
+/// `MessageAssembler` type for codec.
 #[derive(Debug)]
 pub struct MessageAssembler {
     initial_opcode: Option<u8>,

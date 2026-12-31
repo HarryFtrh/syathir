@@ -30,6 +30,7 @@ struct EventBusInner {
     fake_enabled: Arc<AtomicBool>,
 }
 
+/// `EventBus` type for bus.
 #[derive(Clone, Default)]
 pub struct EventBus {
     inner: Arc<EventBusInner>,
@@ -80,7 +81,7 @@ impl EventBus {
             .inner
             .recorded
             .read()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let count = recorded.iter().filter(|(t, _, _)| *t == type_id).count();
         assert!(
             count > 0,
@@ -95,7 +96,7 @@ impl EventBus {
             .inner
             .recorded
             .read()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let count = recorded.iter().filter(|(t, _, _)| *t == type_id).count();
         assert_eq!(
             count,
@@ -112,7 +113,7 @@ impl EventBus {
             .inner
             .recorded
             .read()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let count = recorded.iter().filter(|(t, _, _)| *t == type_id).count();
         assert_eq!(
             count,
@@ -129,12 +130,11 @@ impl EventBus {
             .inner
             .recorded
             .read()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let count = recorded.len();
         assert_eq!(
             count, 0,
-            "Expected no events to have been dispatched, but found {} dispatched event(s).",
-            count
+            "Expected no events to have been dispatched, but found {count} dispatched event(s)."
         );
     }
 
@@ -144,7 +144,7 @@ impl EventBus {
             .inner
             .recorded
             .read()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         recorded
             .iter()
             .filter(|(t, _, _)| *t == type_id)
@@ -160,7 +160,18 @@ impl EventBus {
     /// Register a `ShouldQueue` event type so `dispatch_by_name` and `QueuedEventJob`
     /// can deserialize and dispatch it when popped from the queue.
     pub fn register_queued_event<E: crate::event::ShouldQueue>(&self) {
-        let dispatcher: NamedEventDispatcher = Arc::new(|bus: EventBus, payload: String| {
+        let name = E::event_name();
+        {
+            let map = self
+                .inner
+                .named_dispatchers
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if map.contains_key(name) {
+                return;
+            }
+        }
+        let dispatcher: NamedEventDispatcher = Arc::new(|bus: Self, payload: String| {
             Box::pin(async move {
                 let event: E = serde_json::from_str(&payload).map_err(|e| {
                     syathir_core::SyathirError::Internal(format!(
@@ -175,8 +186,8 @@ impl EventBus {
             .inner
             .named_dispatchers
             .write()
-            .unwrap_or_else(|e| e.into_inner());
-        map.insert(E::event_name().to_string(), dispatcher);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.entry(name.to_string()).or_insert(dispatcher);
     }
 
     /// Dispatch a previously registered `ShouldQueue` event by its event name and JSON payload.
@@ -186,7 +197,7 @@ impl EventBus {
                 .inner
                 .named_dispatchers
                 .read()
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             map.get(event_name).cloned()
         };
         match dispatcher {
@@ -223,7 +234,7 @@ impl EventBus {
             .inner
             .listeners
             .write()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         map.entry(type_id).or_default().push(wrapper);
     }
 
@@ -258,8 +269,8 @@ impl EventBus {
             .inner
             .listeners
             .read()
-            .unwrap_or_else(|e| e.into_inner());
-        map.get(&type_id).map(|l| l.len()).unwrap_or(0)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.get(&type_id).map_or(0, std::vec::Vec::len)
     }
 
     pub fn clear_listeners<E: Event>(&self) {
@@ -268,7 +279,7 @@ impl EventBus {
             .inner
             .listeners
             .write()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         map.remove(&type_id);
     }
 
@@ -277,12 +288,14 @@ impl EventBus {
             .inner
             .listeners
             .write()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         map.clear();
     }
 
     pub async fn dispatch<E: Event>(&self, event: E) -> Result<()> {
-        let depth = EVENT_DISPATCH_DEPTH.try_with(|c| c.get()).unwrap_or(0);
+        let depth = EVENT_DISPATCH_DEPTH
+            .try_with(std::cell::Cell::get)
+            .unwrap_or(0);
         if depth >= MAX_EVENT_DISPATCH_DEPTH {
             tracing::error!(
                 event = E::event_name(),
@@ -303,7 +316,7 @@ impl EventBus {
             self.inner
                 .recorded
                 .write()
-                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push((type_id, E::event_name(), arc_event));
             return Ok(());
         }
@@ -313,7 +326,7 @@ impl EventBus {
                 .inner
                 .listeners
                 .read()
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             map.get(&type_id).cloned().unwrap_or_default()
         };
 

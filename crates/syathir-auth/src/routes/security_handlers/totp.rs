@@ -1,5 +1,6 @@
 use super::super::*;
 
+/// Request or input payload `TotpVerifyRequest` for totp.
 #[derive(Deserialize)]
 pub struct TotpVerifyRequest {
     pub code: String,
@@ -101,20 +102,13 @@ pub async fn totp_verify(
             "TOTP has not been initialized for this user",
         );
     };
-    let valid_totp = match store.verify_and_record_totp(user.id, &body.code).await {
-        Ok(ok) => ok,
-        Err(e) => return internal_err("totp_verify.verify", e),
-    };
     // Disallow activating 2FA with a recovery code; for already-enabled 2FA, consume atomically.
-    let valid_recovery = if !valid_totp && state.enabled {
-        match store.consume_recovery_code(user.id, &body.code).await {
+    let verified =
+        match verify_totp_or_recovery(store.as_ref(), user.id, &body.code, state.enabled).await {
             Ok(ok) => ok,
-            Err(e) => return internal_err("totp_verify.recovery", e),
-        }
-    } else {
-        false
-    };
-    if !valid_totp && !valid_recovery {
+            Err(e) => return internal_err("totp_verify.verify", e),
+        };
+    if !verified {
         if let Some(Extension(ref auth)) = auth_ext {
             auth.throttler().record_failure(&throttle_key).await;
         }
@@ -140,6 +134,7 @@ pub async fn totp_verify(
         .into_response()
 }
 
+/// Request or input payload `TotpDisableRequest` for totp.
 #[derive(Default, Deserialize)]
 pub struct TotpDisableRequest {
     #[serde(default)]
@@ -178,14 +173,11 @@ pub async fn totp_disable(
             "TotpStore extension is not configured",
         );
     };
-    let loaded = match store.load(user.id).await {
-        Ok(opt) => opt,
-        Err(_) => {
-            return json_err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Two-factor store temporarily unavailable",
-            );
-        }
+    let Ok(loaded) = store.load(user.id).await else {
+        return json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Two-factor store temporarily unavailable",
+        );
     };
     if let Some(state) = loaded {
         if state.enabled {
@@ -197,15 +189,9 @@ pub async fn totp_disable(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                let totp_ok = store
-                    .verify_and_record_totp(user.id, code)
+                verified = verify_totp_or_recovery(store.as_ref(), user.id, code, true)
                     .await
                     .unwrap_or(false);
-                verified = totp_ok
-                    || store
-                        .consume_recovery_code(user.id, code)
-                        .await
-                        .unwrap_or(false);
             }
             if !verified {
                 if let Some(pw) = payload.password.as_deref().filter(|s| !s.is_empty()) {

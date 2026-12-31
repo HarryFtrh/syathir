@@ -18,6 +18,7 @@ pub trait WorkflowLockDriver: Send + Sync {
     async fn release(&self, key: &str, owner: &str) -> Result<()>;
 }
 
+/// `CacheWorkflowLock` type for locks.
 #[cfg(feature = "cache")]
 pub struct CacheWorkflowLock {
     cache: crate::cache::Cache,

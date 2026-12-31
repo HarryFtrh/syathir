@@ -12,6 +12,7 @@ use tokio::sync::Mutex;
 
 use crate::db::DbOptions;
 
+/// Enumeration of `DatabaseBackend` variants for driver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DatabaseBackend {
     Sqlite,
@@ -48,8 +49,34 @@ impl DatabaseBackend {
     pub fn placeholders(self, count: usize) -> String {
         self.placeholders_from(1, count)
     }
+
+    /// Quote a validated SQL identifier according to the backend dialect
+    /// (backticks for MySQL, double-quotes for PostgreSQL and SQLite).
+    pub fn quote_ident(self, ident: &str) -> String {
+        match self {
+            Self::MySql => format!("`{}`", ident.replace('`', "``")),
+            Self::Postgres | Self::Sqlite => format!("\"{}\"", ident.replace('"', "\"\"")),
+        }
+    }
+
+    /// Return the backend's case-insensitive LIKE operator (`ILIKE` for PostgreSQL, `LIKE` otherwise).
+    pub fn case_insensitive_like(self) -> &'static str {
+        match self {
+            Self::Postgres => "ILIKE",
+            Self::Sqlite | Self::MySql => "LIKE",
+        }
+    }
+
+    /// Return the SQL expression for the current timestamp (`NOW()` vs `CURRENT_TIMESTAMP`).
+    pub fn now_expr(self) -> &'static str {
+        match self {
+            Self::Postgres | Self::MySql => "NOW()",
+            Self::Sqlite => "CURRENT_TIMESTAMP",
+        }
+    }
 }
 
+/// `DbErr` type for driver.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbErr(pub String);
 
@@ -73,6 +100,7 @@ impl From<sqlx::Error> for DbErr {
     }
 }
 
+/// Enumeration of `Value` variants for driver.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Bool(Option<bool>),
@@ -88,6 +116,8 @@ pub enum Value {
     DateTime(Option<chrono::DateTime<chrono::Utc>>),
     NaiveDate(Option<chrono::NaiveDate>),
     NaiveDateTime(Option<chrono::NaiveDateTime>),
+    Decimal(Option<String>),
+    Uuid(Option<uuid::Uuid>),
 }
 
 impl Value {
@@ -107,6 +137,8 @@ impl Value {
                 | Self::DateTime(None)
                 | Self::NaiveDate(None)
                 | Self::NaiveDateTime(None)
+                | Self::Decimal(None)
+                | Self::Uuid(None)
         )
     }
 }
@@ -148,6 +180,7 @@ impl_value_from!(
     chrono::DateTime<chrono::Utc> => DateTime,
     chrono::NaiveDate => NaiveDate,
     chrono::NaiveDateTime => NaiveDateTime,
+    uuid::Uuid => Uuid,
 );
 
 impl_value_from_boxed!(
@@ -187,6 +220,7 @@ impl From<Option<&str>> for Value {
     }
 }
 
+/// `Statement` type for driver.
 #[derive(Debug, Clone)]
 pub struct Statement {
     pub db_backend: DatabaseBackend,
@@ -219,6 +253,7 @@ impl Statement {
     }
 }
 
+/// Response or result type `ExecResult` for driver.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ExecResult {
     rows_affected: u64,
@@ -250,6 +285,7 @@ enum RowInner {
     Unsupported,
 }
 
+/// Response or result type `QueryResult` for driver.
 pub struct QueryResult {
     inner: RowInner,
 }
@@ -321,11 +357,13 @@ impl QueryResult {
     }
 }
 
+/// Trait defining `TryGetable` behavior for driver.
 pub trait TryGetable: Sized {
     fn try_get_by_name(row: &QueryResult, col: &str) -> std::result::Result<Self, DbErr>;
     fn try_get_by_idx(row: &QueryResult, idx: usize) -> std::result::Result<Self, DbErr>;
 }
 
+/// Trait defining `FromQueryResult` behavior for driver.
 pub trait FromQueryResult: Sized {
     fn from_query_result(res: &QueryResult, pre: &str) -> std::result::Result<Self, DbErr>;
 }

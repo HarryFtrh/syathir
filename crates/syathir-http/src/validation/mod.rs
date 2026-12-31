@@ -13,6 +13,7 @@ pub use extractors::{
 
 use serde_json::{Map, Value};
 
+/// `ValidationRejection` type for validation.
 #[derive(Debug)]
 pub struct ValidationRejection {
     pub message: String,
@@ -53,8 +54,7 @@ fn collect_validation_errors(
                     messages.push(
                         e.message
                             .as_ref()
-                            .map(|m| m.to_string())
-                            .unwrap_or_else(|| e.code.to_string()),
+                            .map_or_else(|| e.code.to_string(), std::string::ToString::to_string),
                     );
                 }
             }
@@ -151,6 +151,7 @@ pub fn validate_regex_once(
     }
 }
 
+/// `ValidationBag` type for validation.
 #[derive(Debug, Default, Clone)]
 pub struct ValidationBag {
     errors: std::collections::BTreeMap<String, Vec<String>>,

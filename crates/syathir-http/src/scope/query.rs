@@ -36,6 +36,7 @@ fn find_query_param(query: &str, target_key: &str) -> Option<String> {
     found
 }
 
+/// `QueryScope` type for query.
 pub struct QueryScope;
 
 impl QueryScope {
@@ -162,8 +163,7 @@ mod tests {
                 get(|req: Request| async move {
                     req.extensions()
                         .get::<ScopeContext<TenantScope>>()
-                        .map(|s| s.id().to_string())
-                        .unwrap_or_else(|| "none".to_string())
+                        .map_or_else(|| "none".to_string(), |s| s.id().to_string())
                 }),
             )
             .layer(axum::middleware::from_fn(|req, next| {

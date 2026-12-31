@@ -7,9 +7,11 @@ use axum::Json;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 
+/// `Validated` type for extractors.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Validated<T>(pub T);
 
+/// `ValidatedJson` type for extractors.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ValidatedJson<T>(pub T);
 
@@ -51,6 +53,7 @@ impl<T> std::ops::DerefMut for Validated<T> {
     }
 }
 
+/// `ValidatedQuery` type for extractors.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ValidatedQuery<T>(pub T);
 
@@ -79,10 +82,11 @@ where
             .await
             .map_err(|e| ValidationRejection::message_only(e.to_string()))?;
         value.validate().map_err(ValidationRejection::from_errors)?;
-        Ok(ValidatedQuery(value))
+        Ok(Self(value))
     }
 }
 
+/// `ValidatedForm` type for extractors.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ValidatedForm<T>(pub T);
 
@@ -111,10 +115,11 @@ where
             .await
             .map_err(|e| ValidationRejection::message_only(e.to_string()))?;
         value.validate().map_err(ValidationRejection::from_errors)?;
-        Ok(ValidatedForm(value))
+        Ok(Self(value))
     }
 }
 
+/// `ValidatedPath` type for extractors.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ValidatedPath<T>(pub T);
 
@@ -176,7 +181,7 @@ where
                 errors,
             });
         }
-        Ok(PathId(id))
+        Ok(Self(id))
     }
 }
 
@@ -205,7 +210,7 @@ where
             .await
             .map_err(|e| ValidationRejection::message_only(e.to_string()))?;
         value.validate().map_err(ValidationRejection::from_errors)?;
-        Ok(ValidatedPath(value))
+        Ok(Self(value))
     }
 }
 
@@ -258,7 +263,7 @@ where
             .await
             .map_err(|e| ValidationRejection::message_only(e.to_string()))?;
         value.validate().map_err(ValidationRejection::from_errors)?;
-        Ok(Validated(value))
+        Ok(Self(value))
     }
 }
 
@@ -271,7 +276,7 @@ where
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
         let Validated(value) = Validated::<T>::from_request(req, state).await?;
-        Ok(ValidatedJson(value))
+        Ok(Self(value))
     }
 }
 
@@ -280,7 +285,7 @@ mod tests {
     #[test]
     fn validation_bag_collects_per_field_errors() {
         let mut ok_bag = ValidationBag::new();
-        ok_bag.require_non_empty("name", "Harry");
+        ok_bag.require_non_empty("name", "Alice");
         ok_bag.min_len("password", "supersecret", 8);
         ok_bag.check("email", true, "taken");
         assert!(ok_bag.is_empty());

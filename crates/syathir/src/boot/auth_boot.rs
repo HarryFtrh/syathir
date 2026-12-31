@@ -1,6 +1,121 @@
 #[allow(unused_imports)]
 use super::*;
 
+#[cfg(all(feature = "auth", feature = "orm"))]
+async fn init_refresh_store(
+    db: &syathir_orm::Db,
+    #[allow(unused_variables)] redis_url_opt: Option<&str>,
+    is_prod: bool,
+    auto_ensure_tables: bool,
+) -> syathir_core::Result<syathir_auth::RefreshTokenStore> {
+    #[cfg(feature = "redis")]
+    if let Some(rurl) = redis_url_opt {
+        match syathir_auth::RefreshTokenStore::redis(rurl) {
+            Ok(rs) => return Ok(rs),
+            Err(err) if is_prod => {
+                return Err(syathir_core::SyathirError::Config(format!(
+                    "Failed to initialize RefreshTokenStore::redis in production: {err}"
+                )));
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "RefreshTokenStore::redis failed; falling back to database store (dev only)");
+            }
+        }
+    }
+    match syathir_auth::RefreshTokenStore::database_with_options(
+        std::sync::Arc::new(db.conn.clone()),
+        auto_ensure_tables,
+    )
+    .await
+    {
+        Ok(rs) => Ok(rs),
+        Err(err) if is_prod => Err(syathir_core::SyathirError::Config(format!(
+            "Failed to initialize RefreshTokenStore::database in production: {err}"
+        ))),
+        Err(err) => {
+            tracing::warn!(error = %err, "RefreshTokenStore::database failed; falling back to in-memory store (dev only)");
+            Ok(syathir_auth::RefreshTokenStore::default())
+        }
+    }
+}
+
+#[cfg(all(feature = "auth", feature = "orm"))]
+async fn init_oauth_state_store(
+    db: &syathir_orm::Db,
+    #[allow(unused_variables)] redis_url_opt: Option<&str>,
+    is_prod: bool,
+    auto_ensure_tables: bool,
+) -> syathir_core::Result<syathir_auth::OAuthStateStore> {
+    #[cfg(feature = "redis")]
+    if let Some(rurl) = redis_url_opt {
+        match syathir_auth::OAuthStateStore::redis(rurl) {
+            Ok(os) => return Ok(os),
+            Err(err) if is_prod => {
+                return Err(syathir_core::SyathirError::Config(format!(
+                    "Failed to initialize OAuthStateStore::redis in production: {err}"
+                )));
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "OAuthStateStore::redis failed; falling back to database store (dev only)");
+            }
+        }
+    }
+    match syathir_auth::OAuthStateStore::database_with_options(
+        std::sync::Arc::new(db.conn.clone()),
+        auto_ensure_tables,
+    )
+    .await
+    {
+        Ok(os) => Ok(os),
+        Err(err) if is_prod => Err(syathir_core::SyathirError::Config(format!(
+            "Failed to initialize OAuthStateStore::database in production: {err}"
+        ))),
+        Err(err) => {
+            tracing::warn!(error = %err, "OAuthStateStore::database failed; falling back to in-memory store (dev only)");
+            Ok(syathir_auth::OAuthStateStore::default())
+        }
+    }
+}
+
+#[cfg(all(feature = "auth", feature = "orm"))]
+async fn init_purpose_token_store(
+    db: &syathir_orm::Db,
+    #[allow(unused_variables)] redis_url_opt: Option<&str>,
+    is_prod: bool,
+    auto_ensure_tables: bool,
+) -> syathir_core::Result<std::sync::Arc<dyn syathir_auth::PurposeTokenStore>> {
+    #[cfg(feature = "redis")]
+    if let Some(rurl) = redis_url_opt {
+        match syathir_auth::RedisPurposeTokenStore::from_url(rurl) {
+            Ok(ps) => return Ok(std::sync::Arc::new(ps)),
+            Err(err) if is_prod => {
+                return Err(syathir_core::SyathirError::Config(format!(
+                    "Failed to initialize RedisPurposeTokenStore in production: {err}"
+                )));
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "RedisPurposeTokenStore failed; falling back to database store (dev only)");
+            }
+        }
+    }
+    let db_ps = syathir_auth::DatabasePurposeTokenStore::from_db(db);
+    if !auto_ensure_tables {
+        return Ok(std::sync::Arc::new(db_ps));
+    }
+    match db_ps.ensure_table().await {
+        Ok(()) => Ok(std::sync::Arc::new(db_ps)),
+        Err(err) if is_prod => Err(syathir_core::SyathirError::Config(format!(
+            "Failed to initialize DatabasePurposeTokenStore in production: {err}"
+        ))),
+        Err(err) => {
+            tracing::warn!(error = %err, "DatabasePurposeTokenStore failed; falling back to in-memory store (dev only)");
+            Ok(std::sync::Arc::new(
+                syathir_auth::MemoryPurposeTokenStore::new(),
+            ))
+        }
+    }
+}
+
 pub(super) async fn boot_auth(
     mut app: App,
     ctx: &BootCtx<'_>,
@@ -16,11 +131,16 @@ pub(super) async fn boot_auth(
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_default();
 
-    let mut auth_wired = false;
-
-    if auth_driver == "none" || auth_driver == "custom" {
-        auth_wired = true;
+    match auth_driver.as_str() {
+        "" | "auto" | "memory" | "database" | "db" | "none" | "off" | "disabled" | "custom" => {}
+        _ => {
+            return Err(syathir_core::SyathirError::Config(format!(
+                "Unsupported AUTH_DRIVER '{auth_driver}'. Supported: auto, memory, database, none, custom"
+            )));
+        }
     }
+
+    let mut auth_wired = matches!(auth_driver.as_str(), "none" | "off" | "disabled" | "custom");
 
     let redis_url_opt = config
         .cache
@@ -112,136 +232,16 @@ pub(super) async fn boot_auth(
                 auth
             };
 
-            let refresh_store = {
-                #[cfg(feature = "redis")]
-                let from_redis = if let Some(rurl) = redis_url_opt.as_deref() {
-                    match syathir_auth::RefreshTokenStore::redis(rurl) {
-                        Ok(rs) => Some(rs),
-                        Err(err) if is_prod => {
-                            return Err(syathir_core::SyathirError::Config(format!(
-                                "Failed to initialize RefreshTokenStore::redis in production: {err}"
-                            )));
-                        }
-                        Err(err) => {
-                            tracing::warn!(error = %err, "RefreshTokenStore::redis failed; falling back to database store (dev only)");
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
-                #[cfg(not(feature = "redis"))]
-                let from_redis: Option<syathir_auth::RefreshTokenStore> = None;
-                if let Some(rs) = from_redis {
-                    rs
-                } else {
-                    match syathir_auth::RefreshTokenStore::database_with_options(
-                        std::sync::Arc::new(db.conn.clone()),
-                        auto_ensure_tables,
-                    )
-                    .await
-                    {
-                        Ok(rs) => rs,
-                        Err(err) if is_prod => {
-                            return Err(syathir_core::SyathirError::Config(format!(
-                                "Failed to initialize RefreshTokenStore::database in production: {err}"
-                            )));
-                        }
-                        Err(err) => {
-                            tracing::warn!(error = %err, "RefreshTokenStore::database failed; falling back to in-memory store (dev only)");
-                            syathir_auth::RefreshTokenStore::default()
-                        }
-                    }
-                }
-            };
-            let oauth_state_store = {
-                #[cfg(feature = "redis")]
-                let from_redis = if let Some(rurl) = redis_url_opt.as_deref() {
-                    match syathir_auth::OAuthStateStore::redis(rurl) {
-                        Ok(os) => Some(os),
-                        Err(err) if is_prod => {
-                            return Err(syathir_core::SyathirError::Config(format!(
-                                "Failed to initialize OAuthStateStore::redis in production: {err}"
-                            )));
-                        }
-                        Err(err) => {
-                            tracing::warn!(error = %err, "OAuthStateStore::redis failed; falling back to database store (dev only)");
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
-                #[cfg(not(feature = "redis"))]
-                let from_redis: Option<syathir_auth::OAuthStateStore> = None;
-                if let Some(os) = from_redis {
-                    os
-                } else {
-                    match syathir_auth::OAuthStateStore::database_with_options(
-                        std::sync::Arc::new(db.conn.clone()),
-                        auto_ensure_tables,
-                    )
-                    .await
-                    {
-                        Ok(os) => os,
-                        Err(err) if is_prod => {
-                            return Err(syathir_core::SyathirError::Config(format!(
-                                "Failed to initialize OAuthStateStore::database in production: {err}"
-                            )));
-                        }
-                        Err(err) => {
-                            tracing::warn!(error = %err, "OAuthStateStore::database failed; falling back to in-memory store (dev only)");
-                            syathir_auth::OAuthStateStore::default()
-                        }
-                    }
-                }
-            };
-            let purpose_token_store: std::sync::Arc<dyn syathir_auth::PurposeTokenStore> = {
-                #[cfg(feature = "redis")]
-                let from_redis: Option<
-                    std::sync::Arc<dyn syathir_auth::PurposeTokenStore>,
-                > = if let Some(rurl) = redis_url_opt.as_deref() {
-                    match syathir_auth::RedisPurposeTokenStore::from_url(rurl) {
-                        Ok(ps) => Some(std::sync::Arc::new(ps)),
-                        Err(err) if is_prod => {
-                            return Err(syathir_core::SyathirError::Config(format!(
-                                "Failed to initialize RedisPurposeTokenStore in production: {err}"
-                            )));
-                        }
-                        Err(err) => {
-                            tracing::warn!(error = %err, "RedisPurposeTokenStore failed; falling back to database store (dev only)");
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
-                #[cfg(not(feature = "redis"))]
-                let from_redis: Option<
-                    std::sync::Arc<dyn syathir_auth::PurposeTokenStore>,
-                > = None;
-                if let Some(ps) = from_redis {
-                    ps
-                } else {
-                    let db_ps = syathir_auth::DatabasePurposeTokenStore::from_db(db);
-                    if auto_ensure_tables {
-                        match db_ps.ensure_table().await {
-                            Ok(()) => std::sync::Arc::new(db_ps),
-                            Err(err) if is_prod => {
-                                return Err(syathir_core::SyathirError::Config(format!(
-                                    "Failed to initialize DatabasePurposeTokenStore in production: {err}"
-                                )));
-                            }
-                            Err(err) => {
-                                tracing::warn!(error = %err, "DatabasePurposeTokenStore failed; falling back to in-memory store (dev only)");
-                                std::sync::Arc::new(syathir_auth::MemoryPurposeTokenStore::new())
-                            }
-                        }
-                    } else {
-                        std::sync::Arc::new(db_ps)
-                    }
-                }
-            };
+            let refresh_store =
+                init_refresh_store(db, redis_url_opt.as_deref(), is_prod, auto_ensure_tables)
+                    .await?;
+            let oauth_state_store =
+                init_oauth_state_store(db, redis_url_opt.as_deref(), is_prod, auto_ensure_tables)
+                    .await?;
+            let purpose_token_store =
+                init_purpose_token_store(db, redis_url_opt.as_deref(), is_prod, auto_ensure_tables)
+                    .await?;
+
             app = app
                 .with_extension(refresh_store)
                 .with_extension(oauth_state_store)
@@ -257,6 +257,13 @@ pub(super) async fn boot_auth(
                 "AUTH_DRIVER=database requires DATABASE_URL to be configured".into(),
             ));
         }
+    }
+
+    #[cfg(not(all(feature = "auth", feature = "orm")))]
+    if auth_driver == "database" || auth_driver == "db" {
+        return Err(syathir_core::SyathirError::Config(
+            "AUTH_DRIVER=database requires the `auth` and `orm` features to be enabled".into(),
+        ));
     }
 
     #[cfg(not(feature = "redis"))]

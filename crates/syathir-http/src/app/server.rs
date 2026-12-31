@@ -71,42 +71,142 @@ async fn run_graceful_server(
     } else {
         router
     };
+    let max_concurrent =
+        syathir_core::env_parse("HTTP_MAX_CONCURRENT_REQUESTS", 0usize).unwrap_or(0);
+    let router = if max_concurrent > 0 {
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(max_concurrent));
+        router.layer(axum::middleware::from_fn(
+            move |req: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| {
+                let sem = sem.clone();
+                async move {
+                    match sem.try_acquire_owned() {
+                        Ok(_permit) => next.run(req).await,
+                        Err(_) => axum::response::IntoResponse::into_response((
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            "Server overloaded — max concurrent requests reached",
+                        )),
+                    }
+                }
+            },
+        ))
+    } else {
+        router
+    };
     let drain_secs = syathir_core::env_parse("HTTP_DRAIN_TIMEOUT_SECS", 15u64).unwrap_or(15);
     let drain_timeout = Duration::from_secs(drain_secs.max(1));
-    let (tx_done, rx_done) = tokio::sync::oneshot::channel::<()>();
+    let pre_drain_delay_ms = syathir_core::env_parse("HTTP_PRE_DRAIN_DELAY_MS", 0u64).unwrap_or(0);
+    let header_read_timeout_secs =
+        syathir_core::env_parse("HTTP_HEADER_READ_TIMEOUT_SECS", 10u64).unwrap_or(10);
+    let max_connections =
+        syathir_core::env_parse("HTTP_MAX_CONNECTIONS", 4096usize).unwrap_or(4096);
 
-    let name_for_sig = app_name.clone();
-    let server_fut = std::future::IntoFuture::into_future(
-        axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(async move {
-            shutdown_signal().await;
-            if let Some(ref ds) = drain_state {
-                ds.start_draining();
-                info!(
-                    "{name_for_sig} entering connection drain state (timeout={}s)",
-                    drain_secs.max(1)
-                );
-            }
-            let _ = tx_done.send(());
-        }),
-    );
+    let conn_sem = if max_connections > 0 {
+        Some(std::sync::Arc::new(tokio::sync::Semaphore::new(
+            max_connections,
+        )))
+    } else {
+        None
+    };
 
-    tokio::pin!(server_fut);
-    tokio::select! {
-        res = &mut server_fut => {
-            res?;
-        }
-        _ = rx_done => {
-            match tokio::time::timeout(drain_timeout, &mut server_fut).await {
-                Ok(res) => res?,
-                Err(_) => {
-                    warn!("{app_name} HTTP graceful drain timed out after {:?}; forcing shutdown", drain_timeout);
+    let mut builder = hyper::server::conn::http1::Builder::new();
+    builder
+        .timer(hyper_util::rt::TokioTimer::new())
+        .keep_alive(true);
+    if header_read_timeout_secs > 0 {
+        builder.header_read_timeout(Duration::from_secs(header_read_timeout_secs));
+    }
+
+    let conn_tasks = syathir_core::BackgroundTasks::new();
+    let shutdown_fut = shutdown_signal();
+    tokio::pin!(shutdown_fut);
+
+    loop {
+        tokio::select! {
+            _ = &mut shutdown_fut => {
+                if let Some(ref ds) = drain_state {
+                    ds.start_draining();
+                    info!(
+                        "{app_name} entering connection drain state (timeout={}s, pre_drain_delay={}ms)",
+                        drain_secs.max(1),
+                        pre_drain_delay_ms
+                    );
                 }
+                if pre_drain_delay_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(pre_drain_delay_ms)).await;
+                }
+                break;
+            }
+            accepted = listener.accept() => {
+                let (stream, remote_addr) = match accepted {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        warn!(error = %e, "{app_name} TCP accept error");
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        continue;
+                    }
+                };
+                let _ = stream.set_nodelay(true);
+                let permit = if let Some(ref sem) = conn_sem {
+                    match sem.clone().try_acquire_owned() {
+                        Ok(p) => Some(p),
+                        Err(_) => {
+                            warn!(
+                                max_connections,
+                                peer = %remote_addr,
+                                "{app_name} HTTP_MAX_CONNECTIONS cap reached; dropping incoming TCP connection"
+                            );
+                            drop(stream);
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+
+                let router_clone = router.clone();
+                let hyper_svc = hyper::service::service_fn(
+                    move |mut req: hyper::Request<hyper::body::Incoming>| {
+                        let mut svc = router_clone.clone();
+                        async move {
+                            use tower::Service as _;
+                            req.extensions_mut()
+                                .insert(axum::extract::ConnectInfo(remote_addr));
+                            let req = req.map(axum::body::Body::new);
+                            svc.call(req).await
+                        }
+                    },
+                );
+
+                let io = hyper_util::rt::TokioIo::new(stream);
+                let conn = builder.serve_connection(io, hyper_svc).with_upgrades();
+                let cancel = conn_tasks.token();
+                conn_tasks.spawn(async move {
+                    let _permit = permit;
+                    tokio::pin!(conn);
+                    tokio::select! {
+                        res = &mut conn => {
+                            if let Err(err) = res {
+                                tracing::debug!(peer = %remote_addr, error = %err, "HTTP connection closed with error");
+                            }
+                        }
+                        _ = cancel.cancelled() => {
+                            conn.as_mut().graceful_shutdown();
+                            if let Err(err) = conn.await {
+                                tracing::debug!(peer = %remote_addr, error = %err, "HTTP connection closed during drain");
+                            }
+                        }
+                    }
+                });
             }
         }
+    }
+
+    drop(listener);
+    if !conn_tasks.cancel_and_drain(drain_timeout).await {
+        warn!(
+            "{app_name} HTTP graceful drain timed out after {:?}; forcing shutdown",
+            drain_timeout
+        );
     }
     info!("{app_name} stopped");
     Ok(())
@@ -276,7 +376,20 @@ pub(super) async fn serve_spa_fallback(
                         )
                             .into_response();
                     }
-                    if let Ok(bytes) = tokio::fs::read(&canon_cand).await {
+                    let path_for_read = canon_cand.clone();
+                    let read_res = tokio::task::spawn_blocking(move || {
+                        use std::io::Read;
+                        let file = syathir_core::open_file_nofollow(&path_for_read)?;
+                        let mut buf = Vec::new();
+                        file.take(max_bytes.saturating_add(1))
+                            .read_to_end(&mut buf)?;
+                        if (buf.len() as u64) > max_bytes {
+                            return Err(std::io::Error::other("size_exceeded"));
+                        }
+                        Ok(buf)
+                    })
+                    .await;
+                    if let Ok(Ok(bytes)) = read_res {
                         let ext = canon_cand
                             .extension()
                             .and_then(|e| e.to_str())
@@ -289,9 +402,23 @@ pub(super) async fn serve_spa_fallback(
         }
     }
     let fallback_file = syathir_core::env_or("SPA_FALLBACK_FILE", "index.html");
-    match tokio::fs::read_to_string(public_dir.join(fallback_file.trim_start_matches('/'))).await {
-        Ok(html) => Html(html).into_response(),
-        Err(_) => (StatusCode::NOT_FOUND, "Not Found").into_response(),
+    let fallback_path = public_dir.join(fallback_file.trim_start_matches('/'));
+    let max_fallback: u64 = 4 * 1024 * 1024;
+    let fallback_res = tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let file = syathir_core::open_file_nofollow(&fallback_path)?;
+        let mut buf = Vec::new();
+        file.take(max_fallback.saturating_add(1))
+            .read_to_end(&mut buf)?;
+        if (buf.len() as u64) > max_fallback {
+            return Err(std::io::Error::other("size_exceeded"));
+        }
+        String::from_utf8(buf).map_err(|_| std::io::Error::other("utf8"))
+    })
+    .await;
+    match fallback_res {
+        Ok(Ok(html)) => Html(html).into_response(),
+        _ => (StatusCode::NOT_FOUND, "Not Found").into_response(),
     }
 }
 

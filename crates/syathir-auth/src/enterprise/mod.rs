@@ -14,6 +14,7 @@ type HmacSha256 = Hmac<Sha256>;
 
 const MAX_MEMORY_DEVICE_SESSIONS: usize = 20_000;
 
+/// `DeviceSession` type for enterprise.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DeviceSession {
     pub session_id: String,
@@ -29,6 +30,7 @@ pub struct DeviceSession {
     pub refresh_family_id: Option<String>,
 }
 
+/// Trait defining `SessionRegistryStore` behavior for enterprise.
 #[async_trait]
 pub trait SessionRegistryStore: Send + Sync {
     async fn register_session(&self, session: DeviceSession) -> Result<DeviceSession>;
@@ -52,6 +54,7 @@ pub trait SessionRegistryStore: Send + Sync {
     async fn prune_expired(&self) -> Result<usize>;
 }
 
+/// Storage or driver implementation `MemorySessionRegistryStore` for enterprise.
 #[derive(Clone, Default)]
 pub struct MemorySessionRegistryStore {
     sessions: Arc<RwLock<HashMap<String, DeviceSession>>>,
@@ -78,6 +81,7 @@ impl MemorySessionRegistryStore {
 
     fn prune_locked(
         map: &mut HashMap<String, DeviceSession>,
+        rev: &mut HashMap<String, chrono::DateTime<chrono::Utc>>,
         now: chrono::DateTime<chrono::Utc>,
     ) -> usize {
         let before = map.len();
@@ -89,8 +93,13 @@ impl MemorySessionRegistryStore {
                 .min_by_key(|(_, s)| s.last_used_at)
                 .map(|(k, _)| k.clone())
             {
-                map.remove(&oldest_key);
-                removed += 1;
+                if map.remove(&oldest_key).is_some() {
+                    if rev.len() >= MAX_MEMORY_DEVICE_SESSIONS {
+                        Self::prune_revoked_locked(rev, now);
+                    }
+                    rev.insert(oldest_key, Self::revoked_expiry(now));
+                    removed += 1;
+                }
             } else {
                 break;
             }
@@ -117,21 +126,31 @@ impl MemorySessionRegistryStore {
     }
 
     pub fn register_sync(&self, rec: DeviceSession) -> DeviceSession {
-        let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+        let mut map = self
+            .sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut rev = self
+            .revoked
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = chrono::Utc::now();
         if map.len() >= MAX_MEMORY_DEVICE_SESSIONS {
-            Self::prune_locked(&mut map, now);
+            Self::prune_locked(&mut map, &mut rev, now);
         }
-        self.revoked
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&rec.session_id);
+        // Refuse to resurrect an actively revoked session ID (matching DatabaseSessionRegistryStore).
+        if rev.get(&rec.session_id).is_some_and(|exp| *exp > now) {
+            return rec;
+        }
         map.insert(rec.session_id.clone(), rec.clone());
         rec
     }
 
     pub fn touch_sync(&self, session_id: &str) -> bool {
-        let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+        let mut map = self
+            .sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = chrono::Utc::now();
         if let Some(s) = map.get_mut(session_id) {
             if s.expires_at.is_some_and(|exp| exp <= now) {
@@ -149,14 +168,17 @@ impl MemorySessionRegistryStore {
         let now = chrono::Utc::now();
         self.sessions
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session_id)
             .filter(|s| s.expires_at.is_none_or(|exp| exp > now))
             .cloned()
     }
 
     pub fn attach_refresh_family_sync(&self, session_id: &str, family_id: &str) -> bool {
-        let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+        let mut map = self
+            .sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(s) = map.get_mut(session_id) {
             s.refresh_family_id = Some(family_id.to_string());
             true
@@ -169,7 +191,7 @@ impl MemorySessionRegistryStore {
         let now = chrono::Utc::now();
         self.sessions
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .filter(|s| s.user_id == user_id && s.expires_at.is_none_or(|exp| exp > now))
             .cloned()
@@ -177,26 +199,30 @@ impl MemorySessionRegistryStore {
     }
 
     pub fn revoke_sync(&self, session_id: &str) -> bool {
-        let removed = self
+        let mut map = self
             .sessions
             .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(session_id)
-            .is_some();
-        if removed {
-            let now = chrono::Utc::now();
-            let mut rev = self.revoked.write().unwrap_or_else(|e| e.into_inner());
-            if rev.len() >= MAX_MEMORY_DEVICE_SESSIONS {
-                Self::prune_revoked_locked(&mut rev, now);
-            }
-            rev.insert(session_id.to_string(), Self::revoked_expiry(now));
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut rev = self
+            .revoked
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let removed = map.remove(session_id).is_some();
+        let now = chrono::Utc::now();
+        if rev.len() >= MAX_MEMORY_DEVICE_SESSIONS {
+            Self::prune_revoked_locked(&mut rev, now);
         }
+        // Always record the revocation marker even if the session was previously LRU-evicted.
+        rev.insert(session_id.to_string(), Self::revoked_expiry(now));
         removed
     }
 
     pub fn revoke_others_sync(&self, user_id: i64, keep_session_id: &str) -> usize {
         let to_revoke: Vec<String> = {
-            let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            let mut map = self
+                .sessions
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let ids: Vec<String> = map
                 .iter()
                 .filter(|(id, s)| s.user_id == user_id && id.as_str() != keep_session_id)
@@ -210,7 +236,10 @@ impl MemorySessionRegistryStore {
         if !to_revoke.is_empty() {
             let now = chrono::Utc::now();
             let exp = Self::revoked_expiry(now);
-            let mut rev = self.revoked.write().unwrap_or_else(|e| e.into_inner());
+            let mut rev = self
+                .revoked
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if rev.len().saturating_add(to_revoke.len()) >= MAX_MEMORY_DEVICE_SESSIONS {
                 Self::prune_revoked_locked(&mut rev, now);
             }
@@ -223,7 +252,10 @@ impl MemorySessionRegistryStore {
 
     pub fn revoke_all_sync(&self, user_id: i64) -> usize {
         let to_revoke: Vec<String> = {
-            let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            let mut map = self
+                .sessions
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let ids: Vec<String> = map
                 .iter()
                 .filter(|(_, s)| s.user_id == user_id)
@@ -237,7 +269,10 @@ impl MemorySessionRegistryStore {
         if !to_revoke.is_empty() {
             let now = chrono::Utc::now();
             let exp = Self::revoked_expiry(now);
-            let mut rev = self.revoked.write().unwrap_or_else(|e| e.into_inner());
+            let mut rev = self
+                .revoked
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if rev.len().saturating_add(to_revoke.len()) >= MAX_MEMORY_DEVICE_SESSIONS {
                 Self::prune_revoked_locked(&mut rev, now);
             }
@@ -285,18 +320,26 @@ impl SessionRegistryStore for MemorySessionRegistryStore {
 
     async fn is_session_revoked(&self, session_id: &str) -> Result<bool> {
         let now = chrono::Utc::now();
-        let rev = self.revoked.read().unwrap_or_else(|e| e.into_inner());
+        let rev = self
+            .revoked
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(rev.get(session_id).is_some_and(|exp| *exp > now))
     }
 
     async fn prune_expired(&self) -> Result<usize> {
         let now = chrono::Utc::now();
-        self.revoked
+        // Acquire locks in the same order as register_sync (sessions -> revoked) to avoid deadlock.
+        let mut map = self
+            .sessions
             .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|_, exp| *exp > now);
-        let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
-        Ok(Self::prune_locked(&mut map, now))
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut rev = self
+            .revoked
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rev.retain(|_, exp| *exp > now);
+        Ok(Self::prune_locked(&mut map, &mut rev, now))
     }
 }
 

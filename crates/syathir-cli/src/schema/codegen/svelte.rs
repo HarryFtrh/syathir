@@ -1,7 +1,10 @@
 use super::super::ir::{Model, ResolvedType};
 use super::rust::to_snake;
 use super::sql::to_snake_plural;
-use super::{is_editable_field, is_sensitive_secret_field, resolve_pk_name, to_title};
+use super::{
+    is_editable_field_for_model, is_model_scope_field, is_sensitive_secret_field, resolve_pk_name,
+    to_title,
+};
 
 fn resolve_svelte_pk_name(model: &Model) -> String {
     resolve_pk_name(model)
@@ -17,7 +20,10 @@ pub fn generate_svelte_index(model: &Model) -> String {
     let mut cells = Vec::new();
 
     for f in &model.fields {
-        if f.name == "deleted_at" || f.scope.is_some() || is_sensitive_secret_field(&f.name) {
+        if f.name == "deleted_at"
+            || is_model_scope_field(model, f)
+            || is_sensitive_secret_field(&f.name)
+        {
             continue;
         }
         let col_title = to_title(&f.name);
@@ -112,7 +118,10 @@ pub fn generate_svelte_show(model: &Model) -> String {
 
     let mut rows = Vec::new();
     for f in &model.fields {
-        if f.name == "deleted_at" || f.scope.is_some() || is_sensitive_secret_field(&f.name) {
+        if f.name == "deleted_at"
+            || is_model_scope_field(model, f)
+            || is_sensitive_secret_field(&f.name)
+        {
             continue;
         }
         let label = to_title(&f.name);
@@ -162,7 +171,7 @@ pub fn generate_svelte_form(model: &Model) -> String {
     let mut inputs = Vec::new();
 
     for f in &model.fields {
-        if !is_editable_field(f) {
+        if !is_editable_field_for_model(model, f) {
             continue;
         }
         let default_val = match &f.field_type {
@@ -174,8 +183,7 @@ pub fn generate_svelte_form(model: &Model) -> String {
             | ResolvedType::Id => "0".to_string(),
             ResolvedType::Enum { variants, .. } => variants
                 .first()
-                .map(|v| format!("'{v}'"))
-                .unwrap_or_else(|| "''".to_string()),
+                .map_or_else(|| "''".to_string(), |v| format!("'{v}'")),
             _ => "''".to_string(),
         };
         state_inits.push(format!("    {0}: item?.{0} ?? {default_val},", f.name));
@@ -291,14 +299,14 @@ mod tests {
 
     #[test]
     fn test_svelte5_codegen_outputs_runes_and_crud() {
-        let src = r#"
+        let src = r"
             model Product {
                 id Id @primary
                 name String(120)
                 price Decimal(12, 2)
                 is_active Boolean @default(true)
             }
-        "#;
+        ";
         let ast = parser::parse_str(src).unwrap();
         let ir = validate::validate_schema(&ast).unwrap();
         let model = &ir.models[0];
@@ -334,13 +342,13 @@ mod tests {
         let schema_path = tmp_dir.join("schema.syathir");
         std::fs::write(
             &schema_path,
-            r#"
+            r"
             model Invoice {
                 id Id @primary
                 number String(64)
                 paid Boolean @default(false)
             }
-            "#,
+            ",
         )
         .unwrap();
 
@@ -365,7 +373,7 @@ mod tests {
 
     #[test]
     fn test_svelte_excludes_sensitive_fields_and_encodes_route_ids() {
-        let src = r#"
+        let src = r"
             model Account {
                 id Id @primary
                 email String(255)
@@ -374,7 +382,7 @@ mod tests {
                 role String(32)
                 permissions Text
             }
-        "#;
+        ";
         let ast = parser::parse_str(src).unwrap();
         let ir = validate::validate_schema(&ast).unwrap();
         let model = &ir.models[0];

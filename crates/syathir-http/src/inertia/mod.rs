@@ -1,6 +1,7 @@
 pub mod config;
 pub mod error;
 pub mod extractor;
+pub mod flash;
 pub mod headers;
 pub mod page;
 pub mod redirect;
@@ -11,6 +12,10 @@ pub use crate::view::{escape_html, render, render_template, view, View, ViewEngi
 pub use config::InertiaConfig;
 pub use error::InertiaError;
 pub use extractor::{Inertia, InertiaSharedProps};
+pub use flash::{
+    build_clear_flash_cookie, decode_flash_cookie, decode_flash_cookie_with_ring,
+    encode_flash_cookie, FlashPayload, FLASH_COOKIE_NAME,
+};
 pub use headers::*;
 pub use page::InertiaPage;
 pub use response::InertiaResponse;

@@ -5,6 +5,7 @@ pub const CLOUDEVENTS_SPEC_VERSION: &str = "1.0";
 
 pub const CLOUDEVENTS_JSON_MEDIA_TYPE: &str = "application/json";
 
+/// Event or record entry `CloudEvent` for cloudevents.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloudEvent<T> {
     pub specversion: String,

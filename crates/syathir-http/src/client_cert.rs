@@ -8,6 +8,7 @@ use syathir_core::{Result, SyathirError};
 pub const HEADER_CLIENT_CERT: &str = "client-cert";
 pub const HEADER_CLIENT_CERT_CHAIN: &str = "client-cert-chain";
 
+/// `ClientCert` type for client cert.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientCert {
     pub der_bytes: Vec<u8>,
@@ -29,6 +30,28 @@ impl ClientCert {
         if der_bytes.len() < 4 || der_bytes[0] != 0x30 {
             return Err(SyathirError::Validation(
                 "Invalid Client-Cert payload: expected ASN.1 DER X.509 SEQUENCE".into(),
+            ));
+        }
+        // Validate outer ASN.1 DER SEQUENCE TLV length matches exact payload length.
+        let len_byte = der_bytes[1];
+        let (content_offset, content_len) = if len_byte & 0x80 == 0 {
+            (2usize, len_byte as usize)
+        } else {
+            let num_len_bytes = (len_byte & 0x7F) as usize;
+            if num_len_bytes == 0 || num_len_bytes > 4 || 2 + num_len_bytes > der_bytes.len() {
+                return Err(SyathirError::Validation(
+                    "Invalid Client-Cert ASN.1 DER length encoding".into(),
+                ));
+            }
+            let mut n = 0usize;
+            for &b in &der_bytes[2..2 + num_len_bytes] {
+                n = (n << 8) | (b as usize);
+            }
+            (2 + num_len_bytes, n)
+        };
+        if content_offset.checked_add(content_len) != Some(der_bytes.len()) {
+            return Err(SyathirError::Validation(
+                "Invalid Client-Cert ASN.1 DER SEQUENCE length mismatch".into(),
             ));
         }
 
@@ -74,12 +97,14 @@ fn is_peer_trusted_for_client_cert(parts: &Parts) -> bool {
     let trusted: Vec<String> = parts
         .extensions
         .get::<std::sync::Arc<syathir_core::AppState>>()
-        .map(|s| s.app_config.server.trusted_proxies.clone())
-        .unwrap_or_else(syathir_core::config::parse_trusted_proxies_from_env);
+        .map_or_else(syathir_core::config::parse_trusted_proxies_from_env, |s| {
+            s.app_config.server.trusted_proxies.clone()
+        });
 
     syathir_core::proxy::is_trusted_proxy(&peer, &trusted)
 }
 
+/// `RequireClientCert` type for client cert.
 pub struct RequireClientCert(pub ClientCert);
 
 impl<S> FromRequestParts<S> for RequireClientCert
@@ -114,7 +139,7 @@ where
         };
 
         match ClientCert::from_header_value(s) {
-            Ok(cert) => Ok(RequireClientCert(cert)),
+            Ok(cert) => Ok(Self(cert)),
             Err(_) => Err((
                 StatusCode::BAD_REQUEST,
                 "Invalid RFC 9440 Client-Cert byte sequence",
@@ -123,6 +148,7 @@ where
     }
 }
 
+/// `MaybeClientCert` type for client cert.
 pub struct MaybeClientCert(pub Option<ClientCert>);
 
 impl<S> FromRequestParts<S> for MaybeClientCert
@@ -136,20 +162,20 @@ where
         _state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
         if !is_peer_trusted_for_client_cert(parts) {
-            return Ok(MaybeClientCert(None));
+            return Ok(Self(None));
         }
 
         let Some(val) = parts.headers.get(HEADER_CLIENT_CERT) else {
-            return Ok(MaybeClientCert(None));
+            return Ok(Self(None));
         };
 
         if let Ok(s) = val.to_str() {
             if let Ok(cert) = ClientCert::from_header_value(s) {
-                return Ok(MaybeClientCert(Some(cert)));
+                return Ok(Self(Some(cert)));
             }
         }
 
-        Ok(MaybeClientCert(None))
+        Ok(Self(None))
     }
 }
 

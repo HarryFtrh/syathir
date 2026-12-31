@@ -5,6 +5,7 @@ use axum::{Extension, Router};
 use std::sync::Arc;
 use syathir_core::{Result, SyathirError};
 
+/// Trait defining `AppContracts` behavior for module.
 pub trait AppContracts {
     fn bind_contract<T: ?Sized + Send + Sync + 'static>(self, contract: Arc<T>) -> Self;
 
@@ -63,6 +64,7 @@ macro_rules! define_module {
     };
 }
 
+/// Trait defining `Module` behavior for module.
 pub trait Module: Send + Sync {
     fn name(&self) -> &'static str;
 
@@ -189,11 +191,12 @@ fn mount_module_router(app: &mut App, module: &dyn Module) {
     let raw_prefix = module.prefix().trim();
     let routes = module.routes_with_app(app);
 
-    if raw_prefix.is_empty() || raw_prefix == "/" {
+    let trimmed_prefix = raw_prefix.trim_matches('/');
+    if trimmed_prefix.is_empty() {
         tracing::info!(module = name, prefix = "/", "mounting root module routes");
         app.merge_router(routes);
     } else {
-        let clean_prefix = format!("/{}", raw_prefix.trim_matches('/'));
+        let clean_prefix = format!("/{trimmed_prefix}");
         tracing::info!(module = name, prefix = %clean_prefix, "mounting nested module routes");
         app.nest_router(&clean_prefix, routes);
     }
@@ -251,6 +254,7 @@ pub fn mount_all(app: App, modules: &[&dyn Module]) -> App {
     try_mount_all(app, modules).unwrap_or_else(|e| panic!("Failed to mount modules: {e}"))
 }
 
+/// Trait defining `AppModules` behavior for module.
 pub trait AppModules: Sized {
     fn module(self, module: &dyn Module) -> Self;
     fn modules(self, modules: &[&dyn Module]) -> Self;

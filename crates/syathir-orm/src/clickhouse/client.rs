@@ -8,6 +8,7 @@ use tokio::sync::Mutex;
 
 use crate::clickhouse::config::ClickHouseConfig;
 
+/// `ClickHouseClient` type for client.
 #[derive(Clone)]
 pub struct ClickHouseClient {
     pub config: ClickHouseConfig,
@@ -25,7 +26,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ClickHouseClient {
     ) -> std::result::Result<Self, Self::Rejection> {
         parts
             .extensions
-            .get::<ClickHouseClient>()
+            .get::<Self>()
             .cloned()
             .ok_or((
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -379,11 +380,7 @@ impl ClickHouseClient {
 
         let body = Self::format_json_each_row(&values);
         let extra = if self.config.async_insert {
-            let wait = if self.config.wait_for_async_insert {
-                1
-            } else {
-                0
-            };
+            let wait = i32::from(self.config.wait_for_async_insert);
             format!("async_insert=1&wait_for_async_insert={wait}")
         } else {
             String::new()
@@ -476,11 +473,7 @@ impl ClickHouseClient {
             urlencoding::encode(&format!("INSERT INTO {table} FORMAT JSONEachRow"))
         );
         if self.config.async_insert {
-            let wait = if self.config.wait_for_async_insert {
-                1
-            } else {
-                0
-            };
+            let wait = i32::from(self.config.wait_for_async_insert);
             path.push_str(&format!("&async_insert=1&wait_for_async_insert={wait}"));
         }
         Ok((path, body))
@@ -545,19 +538,29 @@ impl ClickHouseClient {
 
         let mut cancel_guard = CancelRequeueGuard {
             buffer: self.buffer.clone(),
-            remaining: Some(work_chunks.clone()),
+            remaining: Some(work_chunks),
             sent_chunks: 0,
         };
 
         let mut total_rows = 0;
-        for (idx, (table, rows)) in work_chunks.iter().enumerate() {
-            if !is_valid_sql_ident(table) {
-                cancel_guard.remaining = None;
-                return Err(syathir_core::SyathirError::Validation(format!(
-                    "Invalid ClickHouse table identifier: {table}"
-                )));
-            }
-            let (path, body) = self.build_http_request(table, rows)?;
+        let total_chunks = cancel_guard.remaining.as_ref().map_or(0, Vec::len);
+        for idx in 0..total_chunks {
+            let (table, rows_len, path, body) = {
+                let Some(chunks) = cancel_guard.remaining.as_ref() else {
+                    break;
+                };
+                let (table, rows) = &chunks[idx];
+                if !is_valid_sql_ident(table) {
+                    let bad = table.clone();
+                    cancel_guard.remaining = None;
+                    return Err(syathir_core::SyathirError::Validation(format!(
+                        "Invalid ClickHouse table identifier: {bad}"
+                    )));
+                }
+                let (path, body) = self.build_http_request(table, rows)?;
+                (table.clone(), rows.len(), path, body)
+            };
+            let _ = table;
             let url = format!("{}{}", self.base_url(), path);
             let send_res = self
                 .send_with_retry(
@@ -569,22 +572,23 @@ impl ClickHouseClient {
                 .await;
 
             if let Err(err) = send_res {
-                cancel_guard.remaining = None;
-                let mut buf = self.buffer.lock().await;
-                let mut unsent: Vec<(String, Value)> = Vec::new();
-                for (rem_table, rem_rows) in &work_chunks[idx..] {
-                    for row in rem_rows {
-                        unsent.push((rem_table.clone(), row.clone()));
+                if let Some(chunks) = cancel_guard.remaining.take() {
+                    let mut buf = self.buffer.lock().await;
+                    let mut unsent: Vec<(String, Value)> = Vec::new();
+                    for (rem_table, rem_rows) in chunks.into_iter().skip(idx) {
+                        for row in rem_rows {
+                            unsent.push((rem_table.clone(), row));
+                        }
                     }
+                    unsent.append(&mut *buf);
+                    if unsent.len() > MAX_CLICKHOUSE_BUFFER_CAPACITY {
+                        unsent.truncate(MAX_CLICKHOUSE_BUFFER_CAPACITY);
+                    }
+                    *buf = unsent;
                 }
-                unsent.append(&mut *buf);
-                if unsent.len() > MAX_CLICKHOUSE_BUFFER_CAPACITY {
-                    unsent.truncate(MAX_CLICKHOUSE_BUFFER_CAPACITY);
-                }
-                *buf = unsent;
                 return Err(err);
             }
-            total_rows += rows.len();
+            total_rows += rows_len;
             cancel_guard.sent_chunks = idx + 1;
         }
         cancel_guard.remaining = None;

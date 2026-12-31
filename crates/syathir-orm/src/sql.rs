@@ -8,6 +8,7 @@ use syathir_core::{Result, SyathirError};
 use crate::db::Db;
 use crate::row_ext::RowExt;
 
+/// Trait defining `IntoParam` behavior for sql.
 pub trait IntoParam {
     fn into_param(self) -> Value;
 
@@ -48,12 +49,18 @@ impl IntoParam for &String {
 }
 impl IntoParam for uuid::Uuid {
     fn into_param(self) -> Value {
-        Value::String(Some(Box::new(self.to_string())))
+        Value::Uuid(Some(self))
+    }
+    fn null_param() -> Value {
+        Value::Uuid(None)
     }
 }
 impl IntoParam for &uuid::Uuid {
     fn into_param(self) -> Value {
-        Value::String(Some(Box::new(self.to_string())))
+        Value::Uuid(Some(*self))
+    }
+    fn null_param() -> Value {
+        Value::Uuid(None)
     }
 }
 impl IntoParam for i64 {
@@ -153,6 +160,7 @@ impl IntoParam for chrono::NaiveDateTime {
     }
 }
 
+/// Trait defining `IntoParams` behavior for sql.
 pub trait IntoParams {
     fn into_params(self) -> Vec<Value>;
 }
@@ -216,6 +224,7 @@ macro_rules! fields {
     };
 }
 
+/// Builder for constructing `SqlBuilder` in sql.
 #[derive(Debug, Clone)]
 pub struct SqlBuilder {
     sql: String,
@@ -277,6 +286,7 @@ impl SqlBuilder {
     }
 }
 
+/// `Tx` type for sql.
 pub struct Tx(pub DatabaseTransaction);
 
 impl Tx {
@@ -373,6 +383,7 @@ impl std::ops::Deref for Tx {
     }
 }
 
+/// Trait defining `SqlExt` behavior for sql.
 #[async_trait]
 pub trait SqlExt {
     async fn exec<P: IntoParams + Send>(&self, sql: &str, params: P) -> Result<u64>;

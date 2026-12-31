@@ -15,6 +15,7 @@ use crate::cache::entry::CacheEntry;
 use crate::cache::lock::Lock;
 use crate::cache::singleflight::SingleFlight;
 
+/// `Cache` type for manager.
 #[derive(Clone)]
 pub struct Cache {
     driver: Arc<dyn CacheDriver>,
@@ -311,7 +312,7 @@ impl Cache {
             self.driver.clone(),
             self.singleflight.clone(),
             self.prefix.clone(),
-            tags.iter().map(|s| s.to_string()).collect(),
+            tags.iter().map(std::string::ToString::to_string).collect(),
         )
     }
 }
@@ -329,7 +330,7 @@ where
     Fut: Future<Output = Result<T>> + Send + 'static,
 {
     let [fresh_ttl, stale_grace] = window;
-    let total_ttl = fresh_ttl + stale_grace;
+    let total_ttl = fresh_ttl.saturating_add(stale_grace);
 
     if let Some(json) = driver.get(&full_key).await? {
         if let Ok(entry) = serde_json::from_str::<CacheEntry<T>>(&json) {

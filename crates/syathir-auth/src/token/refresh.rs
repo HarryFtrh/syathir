@@ -7,6 +7,7 @@ use tokio::sync::RwLock;
 
 use super::{hash_token, TokenStore, MAX_TOKEN_CACHE_SIZE};
 
+/// `TokenPair` type for refresh.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct TokenPair {
     pub access_token: String,
@@ -58,6 +59,7 @@ enum RefreshBackend {
     },
 }
 
+/// Storage or driver implementation `RefreshTokenStore` for refresh.
 #[derive(Clone)]
 pub struct RefreshTokenStore {
     access_ttl: Duration,
@@ -206,10 +208,14 @@ impl RefreshTokenStore {
                     let now = Instant::now();
                     map.retain(|_, r| r.expires_at > now);
                     if map.len() >= MAX_TOKEN_CACHE_SIZE {
-                        let excess = map.len() - MAX_TOKEN_CACHE_SIZE + 1;
+                        let excess = (map.len() - MAX_TOKEN_CACHE_SIZE + 1)
+                            .max(MAX_TOKEN_CACHE_SIZE / 10)
+                            .min(map.len());
                         let mut by_exp: Vec<(String, Instant)> =
                             map.iter().map(|(k, v)| (k.clone(), v.expires_at)).collect();
-                        by_exp.sort_by_key(|(_, exp)| *exp);
+                        if excess < by_exp.len() {
+                            by_exp.select_nth_unstable_by_key(excess, |(_, exp)| *exp);
+                        }
                         for (k, _) in by_exp.into_iter().take(excess) {
                             map.remove(&k);
                         }
@@ -323,35 +329,34 @@ impl RefreshTokenStore {
         self.try_issue_refresh_only(subject).await
     }
 
-    /// Revoke all refresh tokens belonging to `subject` (call on logout_all, password reset/change, suspension).
-    pub async fn revoke_all_for_subject(&self, subject: &str) -> usize {
+    /// Fallible variant of [`Self::revoke_all_for_subject`] that surfaces backend errors.
+    pub async fn try_revoke_all_for_subject(&self, subject: &str) -> Result<usize> {
         match &self.backend {
             RefreshBackend::Memory(records) => {
                 let mut map = records.write().await;
                 let before = map.len();
                 map.retain(|_, r| r.subject != subject);
-                before.saturating_sub(map.len())
+                Ok(before.saturating_sub(map.len()))
             }
             #[cfg(feature = "database")]
             RefreshBackend::Database { db, table_name } => {
                 use syathir_orm::{ConnectionTrait, Statement};
-                let Ok(tbl) = syathir_orm::validate_sql_ident(table_name) else {
-                    return 0;
-                };
+                let tbl = syathir_orm::validate_sql_ident(table_name)?;
                 let backend = db.get_database_backend();
                 let sql = syathir_orm::rewrite_placeholders(
                     backend,
                     &format!("DELETE FROM {tbl} WHERE subject = ?"),
                 )
                 .into_owned();
-                db.execute(Statement::from_sql_and_values(
-                    backend,
-                    sql,
-                    vec![subject.to_string().into()],
-                ))
-                .await
-                .map(|r| r.rows_affected() as usize)
-                .unwrap_or(0)
+                let res = db
+                    .execute(Statement::from_sql_and_values(
+                        backend,
+                        sql,
+                        vec![subject.to_string().into()],
+                    ))
+                    .await
+                    .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+                Ok(res.rows_affected() as usize)
             }
             #[cfg(feature = "redis")]
             RefreshBackend::Redis { conn, prefix } => {
@@ -363,15 +368,53 @@ impl RefreshTokenStore {
                     async move {
                         let hashes: Vec<String> = c.smembers(&sk).await?;
                         let count = hashes.len();
-                        for h in hashes {
-                            let _: () = c.del(format!("{prefix}:rt:{h}")).await?;
+                        let rt_keys: Vec<String> =
+                            hashes.iter().map(|h| format!("{prefix}:rt:{h}")).collect();
+                        let mut families = std::collections::HashSet::new();
+                        for chunk in rt_keys.chunks(500) {
+                            let raws: Vec<Option<String>> =
+                                redis::cmd("MGET").arg(chunk).query_async(&mut c).await?;
+                            for raw in raws.into_iter().flatten() {
+                                if let Ok(rec) =
+                                    serde_json::from_str::<PersistedRefreshRecord>(&raw)
+                                {
+                                    if !rec.family_id.is_empty() {
+                                        families.insert(rec.family_id);
+                                    }
+                                }
+                            }
                         }
-                        let _: () = c.del(&sk).await?;
+                        let fam_keys: Vec<String> = families
+                            .into_iter()
+                            .map(|fam| format!("{prefix}:fam:{fam}"))
+                            .collect();
+                        let mut pipe = redis::pipe();
+                        for chunk in rt_keys.chunks(500) {
+                            pipe.cmd("DEL").arg(chunk).ignore();
+                        }
+                        for chunk in fam_keys.chunks(500) {
+                            pipe.cmd("DEL").arg(chunk).ignore();
+                        }
+                        pipe.cmd("DEL").arg(&sk).ignore();
+                        let _: () = pipe.query_async(&mut c).await?;
                         Ok(count)
                     }
                 })
                 .await
-                .unwrap_or(0)
+                .map_err(|e| {
+                    syathir_core::SyathirError::Internal(format!("Redis refresh revoke error: {e}"))
+                })
+            }
+        }
+    }
+
+    /// Revoke all refresh tokens belonging to `subject` (call on logout_all, password reset/change, suspension).
+    pub async fn revoke_all_for_subject(&self, subject: &str) -> usize {
+        match self.try_revoke_all_for_subject(subject).await {
+            Ok(n) => n,
+            Err(e) => {
+                tracing::error!(subject = %subject, error = %e, "Failed to revoke refresh tokens for subject");
+                0
             }
         }
     }
@@ -429,38 +472,37 @@ impl RefreshTokenStore {
         }
     }
 
-    /// Revoke every refresh token in the specified token `family_id`.
-    pub async fn revoke_family(&self, family_id: &str) -> usize {
+    /// Fallible variant of [`Self::revoke_family`] that surfaces backend errors.
+    pub async fn try_revoke_family(&self, family_id: &str) -> Result<usize> {
         if family_id.trim().is_empty() {
-            return 0;
+            return Ok(0);
         }
         match &self.backend {
             RefreshBackend::Memory(records) => {
                 let mut map = records.write().await;
                 let before = map.len();
                 map.retain(|_, r| r.family_id != family_id);
-                before.saturating_sub(map.len())
+                Ok(before.saturating_sub(map.len()))
             }
             #[cfg(feature = "database")]
             RefreshBackend::Database { db, table_name } => {
                 use syathir_orm::{ConnectionTrait, Statement};
-                let Ok(tbl) = syathir_orm::validate_sql_ident(table_name) else {
-                    return 0;
-                };
+                let tbl = syathir_orm::validate_sql_ident(table_name)?;
                 let backend = db.get_database_backend();
                 let sql = syathir_orm::rewrite_placeholders(
                     backend,
                     &format!("DELETE FROM {tbl} WHERE family_id = ?"),
                 )
                 .into_owned();
-                db.execute(Statement::from_sql_and_values(
-                    backend,
-                    sql,
-                    vec![family_id.to_string().into()],
-                ))
-                .await
-                .map(|r| r.rows_affected() as usize)
-                .unwrap_or(0)
+                let res = db
+                    .execute(Statement::from_sql_and_values(
+                        backend,
+                        sql,
+                        vec![family_id.to_string().into()],
+                    ))
+                    .await
+                    .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+                Ok(res.rows_affected() as usize)
             }
             #[cfg(feature = "redis")]
             RefreshBackend::Redis { conn, prefix } => {
@@ -472,15 +514,60 @@ impl RefreshTokenStore {
                     async move {
                         let hashes: Vec<String> = c.smembers(&fk).await?;
                         let count = hashes.len();
-                        for h in hashes {
-                            let _: () = c.del(format!("{prefix}:rt:{h}")).await?;
+                        let rt_keys: Vec<String> =
+                            hashes.iter().map(|h| format!("{prefix}:rt:{h}")).collect();
+                        let mut by_subject: std::collections::HashMap<String, Vec<String>> =
+                            std::collections::HashMap::new();
+                        for (h_chunk, k_chunk) in hashes.chunks(500).zip(rt_keys.chunks(500)) {
+                            let raws: Vec<Option<String>> =
+                                redis::cmd("MGET").arg(k_chunk).query_async(&mut c).await?;
+                            for (h, raw) in h_chunk.iter().zip(raws) {
+                                if let Some(raw) = raw {
+                                    if let Ok(rec) =
+                                        serde_json::from_str::<PersistedRefreshRecord>(&raw)
+                                    {
+                                        if !rec.subject.is_empty() {
+                                            by_subject
+                                                .entry(rec.subject)
+                                                .or_default()
+                                                .push(h.clone());
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        let _: () = c.del(&fk).await?;
+                        let mut pipe = redis::pipe();
+                        for (subj, subj_hashes) in &by_subject {
+                            let sk = format!("{prefix}:subj:{subj}");
+                            for chunk in subj_hashes.chunks(500) {
+                                pipe.cmd("SREM").arg(&sk).arg(chunk).ignore();
+                            }
+                        }
+                        for chunk in rt_keys.chunks(500) {
+                            pipe.cmd("DEL").arg(chunk).ignore();
+                        }
+                        pipe.cmd("DEL").arg(&fk).ignore();
+                        let _: () = pipe.query_async(&mut c).await?;
                         Ok(count)
                     }
                 })
                 .await
-                .unwrap_or(0)
+                .map_err(|e| {
+                    syathir_core::SyathirError::Internal(format!(
+                        "Redis refresh revoke_family error: {e}"
+                    ))
+                })
+            }
+        }
+    }
+
+    /// Revoke every refresh token in the specified token `family_id`.
+    pub async fn revoke_family(&self, family_id: &str) -> usize {
+        match self.try_revoke_family(family_id).await {
+            Ok(n) => n,
+            Err(e) => {
+                tracing::error!(family_id = %family_id, error = %e, "Failed to revoke refresh token family");
+                0
             }
         }
     }
@@ -531,6 +618,60 @@ impl RefreshTokenStore {
                     .ok()?;
                 let rec: PersistedRefreshRecord = serde_json::from_str(&raw?).ok()?;
                 if rec.used || chrono::Utc::now().timestamp_millis() >= rec.expires_at_ms {
+                    return None;
+                }
+                Some(rec.subject)
+            }
+        }
+    }
+
+    /// Peek the subject of a refresh token record, including already-used tokens (for replay
+    /// detection), while returning `None` for unknown or unused-and-expired tokens.
+    pub async fn subject_of_any(&self, refresh_token: &str) -> Option<String> {
+        let hash = hash_token(refresh_token);
+        match &self.backend {
+            RefreshBackend::Memory(records) => {
+                let map = records.read().await;
+                map.get(&hash)
+                    .filter(|r| r.used || Instant::now() < r.expires_at)
+                    .map(|r| r.subject.clone())
+            }
+            #[cfg(feature = "database")]
+            RefreshBackend::Database { db, table_name } => {
+                use syathir_orm::{ConnectionTrait, Statement};
+                let tbl = syathir_orm::validate_sql_ident(table_name).ok()?;
+                let backend = db.get_database_backend();
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let sql = syathir_orm::rewrite_placeholders(
+                    backend,
+                    &format!(
+                        "SELECT subject FROM {tbl} WHERE token_hash = ? AND (used != 0 OR expires_at_ms > ?)"
+                    ),
+                )
+                .into_owned();
+                let row = db
+                    .query_one(Statement::from_sql_and_values(
+                        backend,
+                        sql,
+                        vec![hash.into(), now_ms.into()],
+                    ))
+                    .await
+                    .ok()??;
+                row.try_get::<String>("", "subject").ok()
+            }
+            #[cfg(feature = "redis")]
+            RefreshBackend::Redis { conn, prefix } => {
+                use redis::AsyncCommands;
+                let rk = format!("{prefix}:rt:{hash}");
+                let raw: Option<String> = conn
+                    .exec_with_retry(|mut c| {
+                        let rk = rk.clone();
+                        async move { c.get(&rk).await }
+                    })
+                    .await
+                    .ok()?;
+                let rec: PersistedRefreshRecord = serde_json::from_str(&raw?).ok()?;
+                if !rec.used && chrono::Utc::now().timestamp_millis() >= rec.expires_at_ms {
                     return None;
                 }
                 Some(rec.subject)
@@ -632,11 +773,14 @@ impl RefreshTokenStore {
                 let used_i: i32 = row
                     .try_get::<i32>("", "used")
                     .or_else(|_| row.try_get::<i64>("", "used").map(|v| v as i32))
-                    .or_else(|_| {
-                        row.try_get::<bool>("", "used")
-                            .map(|b| if b { 1 } else { 0 })
-                    })
-                    .unwrap_or(0);
+                    .or_else(|_| row.try_get::<i16>("", "used").map(i32::from))
+                    .or_else(|_| row.try_get::<i8>("", "used").map(i32::from))
+                    .or_else(|_| row.try_get::<bool>("", "used").map(i32::from))
+                    .map_err(|e| {
+                        syathir_core::SyathirError::Database(format!(
+                            "Failed to decode refresh_tokens.used column: {e}"
+                        ))
+                    })?;
                 let now_ms = chrono::Utc::now().timestamp_millis();
                 if used_i != 0 {
                     let del_fam = syathir_orm::rewrite_placeholders(
@@ -703,7 +847,7 @@ impl RefreshTokenStore {
             }
             #[cfg(feature = "redis")]
             RefreshBackend::Redis { conn, prefix } => {
-                const ROTATE_LUA: &str = r#"
+                const ROTATE_LUA: &str = r"
 local raw = redis.call('GET', KEYS[1])
 if not raw then return {'MISSING'} end
 local ok, rec = pcall(cjson.decode, raw)
@@ -712,15 +856,25 @@ local now_ms = tonumber(ARGV[1])
 local exp_ms = tonumber(rec.expires_at_ms) or 0
 if rec.used == true then
     local fk = ARGV[2] .. ':fam:' .. tostring(rec.family_id or '')
+    local sk = ARGV[2] .. ':subj:' .. tostring(rec.subject or '')
     local hashes = redis.call('SMEMBERS', fk)
     for _, h in ipairs(hashes) do
         redis.call('DEL', ARGV[2] .. ':rt:' .. h)
+        if rec.subject and rec.subject ~= '' then
+            redis.call('SREM', sk, h)
+        end
     end
     redis.call('DEL', fk)
     return {'REUSED', tostring(rec.subject or '')}
 end
 if now_ms >= exp_ms then
     redis.call('DEL', KEYS[1])
+    if rec.subject and rec.subject ~= '' then
+        redis.call('SREM', ARGV[2] .. ':subj:' .. tostring(rec.subject), ARGV[3])
+    end
+    if rec.family_id and rec.family_id ~= '' then
+        redis.call('SREM', ARGV[2] .. ':fam:' .. tostring(rec.family_id), ARGV[3])
+    end
     return {'EXPIRED'}
 end
 rec.used = true
@@ -728,19 +882,21 @@ local rem = math.floor((exp_ms - now_ms) / 1000)
 if rem < 1 then rem = 1 end
 redis.call('SET', KEYS[1], cjson.encode(rec), 'EX', rem)
 return {'OK', tostring(rec.subject or ''), tostring(rec.family_id or '')}
-"#;
+";
                 let rk = format!("{prefix}:rt:{hash}");
                 let now_ms = chrono::Utc::now().timestamp_millis();
                 let reply: Vec<String> = conn
                     .exec_no_retry(|mut c| {
                         let rk = rk.clone();
                         let prefix = prefix.clone();
+                        let hash = hash.clone();
                         async move {
                             let script = redis::Script::new(ROTATE_LUA);
                             script
                                 .key(&rk)
                                 .arg(now_ms)
                                 .arg(&prefix)
+                                .arg(&hash)
                                 .invoke_async(&mut c)
                                 .await
                         }

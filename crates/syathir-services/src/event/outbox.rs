@@ -1,9 +1,11 @@
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "database-queue")]
 use syathir_core::{Result, SyathirError};
 
 #[cfg(feature = "database-queue")]
 pub const DEFAULT_OUTBOX_TABLE: &str = "_syathir_event_outbox";
 
+/// `OutboxMessage` type for outbox.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutboxMessage {
     pub id: String,
@@ -16,6 +18,7 @@ pub struct OutboxMessage {
     pub last_error: Option<String>,
 }
 
+/// Response or result type `OutboxDispatchReport` for outbox.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OutboxDispatchReport {
     pub dispatched: usize,
@@ -23,6 +26,7 @@ pub struct OutboxDispatchReport {
     pub failed_permanently: usize,
 }
 
+/// Configuration options for `OutboxRelayConfig` in outbox.
 #[derive(Debug, Clone)]
 pub struct OutboxRelayConfig {
     pub poll_interval: std::time::Duration,
@@ -42,6 +46,7 @@ impl Default for OutboxRelayConfig {
     }
 }
 
+/// `OutboxRelay` type for outbox.
 #[cfg(feature = "database-queue")]
 #[derive(Clone)]
 pub struct OutboxRelay {
@@ -128,6 +133,7 @@ impl OutboxRelay {
 #[cfg(feature = "database-queue")]
 pub const DEFAULT_OUTBOX_LEASE_MS: i64 = 30_000;
 
+/// `DatabaseOutbox` type for outbox.
 #[cfg(feature = "database-queue")]
 #[derive(Clone)]
 pub struct DatabaseOutbox {
@@ -305,6 +311,101 @@ impl DatabaseOutbox {
             .await
     }
 
+    async fn claim_pending_rows(
+        &self,
+        table: &str,
+        backend: syathir_orm::DatabaseBackend,
+        now_ms: i64,
+        lease_until_ms: i64,
+        limit: u32,
+    ) -> Result<Vec<syathir_orm::QueryResult>> {
+        use syathir_orm::{RowExt, SqlExt};
+        let tx = self
+            .db
+            .begin()
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        let lock_clause = match backend {
+            syathir_orm::DatabaseBackend::Postgres | syathir_orm::DatabaseBackend::MySql => {
+                " FOR UPDATE SKIP LOCKED"
+            }
+            _ => "",
+        };
+        let raw_fetch = format!(
+            "SELECT id, topic, payload_json, attempts, max_attempts, available_at_ms, dispatched_at_ms, last_error \
+             FROM {table} \
+             WHERE dispatched_at_ms IS NULL AND attempts < max_attempts AND available_at_ms <= ? \
+             ORDER BY available_at_ms ASC LIMIT ?{lock_clause}"
+        );
+        let fetch_sql = syathir_orm::rewrite_placeholders(backend, &raw_fetch);
+        let rows = tx
+            .query_all(
+                &fetch_sql,
+                syathir_orm::params![now_ms, i64::from(limit.max(1))],
+            )
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        let mut keyed_rows: std::collections::VecDeque<(String, syathir_orm::QueryResult)> =
+            std::collections::VecDeque::with_capacity(rows.len());
+        for row in rows {
+            if let Some(id) = row.str("id") {
+                keyed_rows.push_back((id, row));
+            }
+        }
+        let mut claimed_rows = Vec::with_capacity(keyed_rows.len());
+        while !keyed_rows.is_empty() {
+            let take_n = keyed_rows.len().min(250);
+            let chunk: Vec<(String, syathir_orm::QueryResult)> =
+                keyed_rows.drain(..take_n).collect();
+            let in_ph = vec!["?"; chunk.len()].join(", ");
+            let raw_claim = format!(
+                "UPDATE {table} SET available_at_ms = ? \
+                 WHERE id IN ({in_ph}) AND dispatched_at_ms IS NULL AND attempts < max_attempts AND available_at_ms <= ?"
+            );
+            let claim_sql = syathir_orm::rewrite_placeholders(backend, &raw_claim);
+            let mut vals = Vec::with_capacity(chunk.len() + 2);
+            vals.push(syathir_orm::Value::from(lease_until_ms));
+            for (id, _) in &chunk {
+                vals.push(syathir_orm::Value::from(id.clone()));
+            }
+            vals.push(syathir_orm::Value::from(now_ms));
+            let affected = tx
+                .exec(&claim_sql, vals)
+                .await
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+            if affected as usize == chunk.len() {
+                for (_, row) in chunk {
+                    claimed_rows.push(row);
+                }
+            } else if affected > 0 {
+                // Partial claim (e.g. without FOR UPDATE SKIP LOCKED): select exact rows whose lease matches.
+                let raw_check =
+                    format!("SELECT id FROM {table} WHERE id IN ({in_ph}) AND available_at_ms = ?");
+                let check_sql = syathir_orm::rewrite_placeholders(backend, &raw_check);
+                let mut cvals = Vec::with_capacity(chunk.len() + 1);
+                for (id, _) in &chunk {
+                    cvals.push(syathir_orm::Value::from(id.clone()));
+                }
+                cvals.push(syathir_orm::Value::from(lease_until_ms));
+                let ok_rows = tx
+                    .query_all(&check_sql, cvals)
+                    .await
+                    .map_err(|e| SyathirError::Database(e.to_string()))?;
+                let ok_ids: std::collections::HashSet<String> =
+                    ok_rows.into_iter().filter_map(|r| r.str("id")).collect();
+                for (id, row) in chunk {
+                    if ok_ids.contains(&id) {
+                        claimed_rows.push(row);
+                    }
+                }
+            }
+        }
+        tx.commit()
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        Ok(claimed_rows)
+    }
+
     pub async fn poll_and_dispatch_with_backoff<F, Fut>(
         &self,
         limit: u32,
@@ -321,50 +422,9 @@ impl DatabaseOutbox {
         let b = self.db.conn.get_database_backend();
         let now_ms = syathir_core::current_timestamp_ms();
         let lease_until_ms = now_ms.saturating_add(self.lease_ms);
-        let tx = self
-            .db
-            .begin()
-            .await
-            .map_err(|e| SyathirError::Database(e.to_string()))?;
-        let lock_clause = match b {
-            syathir_orm::DatabaseBackend::Postgres | syathir_orm::DatabaseBackend::MySql => {
-                " FOR UPDATE SKIP LOCKED"
-            }
-            _ => "",
-        };
-        let raw_fetch = format!(
-            "SELECT id, topic, payload_json, attempts, max_attempts, available_at_ms, dispatched_at_ms, last_error \
-             FROM {table} \
-             WHERE dispatched_at_ms IS NULL AND attempts < max_attempts AND available_at_ms <= ? \
-             ORDER BY available_at_ms ASC LIMIT ?{lock_clause}"
-        );
-        let fetch_sql = syathir_orm::rewrite_placeholders(b, &raw_fetch);
-        let rows = tx
-            .query_all(
-                &fetch_sql,
-                syathir_orm::params![now_ms, i64::from(limit.max(1))],
-            )
-            .await
-            .map_err(|e| SyathirError::Database(e.to_string()))?;
-        let raw_claim = format!(
-            "UPDATE {table} SET available_at_ms = ? WHERE id = ? AND dispatched_at_ms IS NULL AND available_at_ms <= ?"
-        );
-        let claim_sql = syathir_orm::rewrite_placeholders(b, &raw_claim);
-        let mut claimed_rows = Vec::with_capacity(rows.len());
-        for row in rows {
-            if let Some(id) = row.str("id") {
-                let affected = tx
-                    .exec(&claim_sql, syathir_orm::params![lease_until_ms, id, now_ms])
-                    .await
-                    .map_err(|e| SyathirError::Database(e.to_string()))?;
-                if affected > 0 {
-                    claimed_rows.push(row);
-                }
-            }
-        }
-        tx.commit()
-            .await
-            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        let claimed_rows = self
+            .claim_pending_rows(table, b, now_ms, lease_until_ms, limit)
+            .await?;
 
         let base = base_backoff_ms.max(10);
         let cap = max_backoff_ms.max(base);
@@ -372,7 +432,11 @@ impl DatabaseOutbox {
         let raw_renew = format!(
             "UPDATE {table} SET available_at_ms = ? WHERE id = ? AND dispatched_at_ms IS NULL AND available_at_ms = ?"
         );
-        let renew_sql = syathir_orm::rewrite_placeholders(b, &raw_renew);
+        let renew_sql = syathir_orm::rewrite_placeholders(b, &raw_renew).into_owned();
+        let raw_bump_attempt = format!(
+            "UPDATE {table} SET attempts = attempts + 1 WHERE id = ? AND dispatched_at_ms IS NULL AND available_at_ms = ?"
+        );
+        let bump_attempt_sql = syathir_orm::rewrite_placeholders(b, &raw_bump_attempt).into_owned();
         let mut report = OutboxDispatchReport::default();
         for row in claimed_rows {
             let mut msg = OutboxMessage {
@@ -419,20 +483,100 @@ impl DatabaseOutbox {
             } else {
                 lease_until_ms
             };
+
+            let bumped = self
+                .db
+                .exec(
+                    &bump_attempt_sql,
+                    syathir_orm::params![msg.id.clone(), row_lease_until_ms],
+                )
+                .await
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+            if bumped == 0 {
+                tracing::warn!(
+                    id = %msg.id,
+                    topic = %msg.topic,
+                    lease_until_ms = row_lease_until_ms,
+                    "Outbox lease expired or reclaimed before attempt increment"
+                );
+                continue;
+            }
+            msg.attempts = msg.attempts.saturating_add(1);
             msg.available_at_ms = row_lease_until_ms;
 
-            let outcome: Result<()> = match crate::retry::CatchUnwindFuture(std::pin::pin!(async {
-                handler(msg.clone()).await
-            }))
-            .await
-            {
-                Ok(res) => res,
-                Err(panic_payload) => {
-                    Err(SyathirError::Internal(crate::retry::format_panic_payload(
-                        &*panic_payload,
-                        &format!("Outbox handler for topic '{}'", msg.topic),
-                    )))
+            let (hb_stop_tx, mut hb_stop_rx) = tokio::sync::oneshot::channel::<()>();
+            let (lease_lost_tx, lease_lost_rx) = tokio::sync::oneshot::channel::<()>();
+            let hb_db = self.db.clone();
+            let hb_renew_sql = renew_sql.clone();
+            let hb_id = msg.id.clone();
+            let hb_lease_ms = self.lease_ms;
+            let hb_interval = std::time::Duration::from_millis((self.lease_ms / 2).max(100) as u64);
+            let hb_handle = tokio::spawn(async move {
+                let mut cur_lease = row_lease_until_ms;
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut hb_stop_rx => break,
+                        _ = tokio::time::sleep(hb_interval) => {
+                            let next = syathir_core::current_timestamp_ms().saturating_add(hb_lease_ms);
+                            if next <= cur_lease {
+                                continue;
+                            }
+                            match hb_db
+                                .exec(
+                                    &hb_renew_sql,
+                                    syathir_orm::params![next, hb_id.clone(), cur_lease],
+                                )
+                                .await
+                            {
+                                Ok(affected) if affected > 0 => {
+                                    cur_lease = next;
+                                }
+                                Ok(_) => {
+                                    tracing::warn!(
+                                        id = %hb_id,
+                                        lease_until_ms = cur_lease,
+                                        "Outbox mid-handler lease lost; aborting in-flight handler"
+                                    );
+                                    let _ = lease_lost_tx.send(());
+                                    break;
+                                }
+                                Err(e) => {
+                                    tracing::warn!(
+                                        id = %hb_id,
+                                        error = %e,
+                                        "Outbox mid-handler lease renewal failed"
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
+                cur_lease
+            });
+
+            let handler_fut = crate::retry::CatchUnwindFuture(std::pin::pin!(async {
+                handler(msg.clone()).await
+            }));
+            let maybe_outcome: Option<Result<()>> = tokio::select! {
+                biased;
+                Ok(()) = lease_lost_rx => None,
+                res = handler_fut => Some(match res {
+                    Ok(r) => r,
+                    Err(panic_payload) => Err(SyathirError::Internal(
+                        crate::retry::format_panic_payload(
+                            &*panic_payload,
+                            &format!("Outbox handler for topic '{}'", msg.topic),
+                        ),
+                    )),
+                }),
+            };
+
+            let _ = hb_stop_tx.send(());
+            let active_lease_until_ms = hb_handle.await.unwrap_or(row_lease_until_ms);
+
+            let Some(outcome) = maybe_outcome else {
+                continue;
             };
 
             match outcome {
@@ -448,7 +592,7 @@ impl DatabaseOutbox {
                             syathir_orm::params![
                                 syathir_core::current_timestamp_ms(),
                                 msg.id.clone(),
-                                row_lease_until_ms
+                                active_lease_until_ms
                             ],
                         )
                         .await
@@ -457,7 +601,7 @@ impl DatabaseOutbox {
                         tracing::warn!(
                             id = %msg.id,
                             topic = %msg.topic,
-                            lease_until_ms = row_lease_until_ms,
+                            lease_until_ms = active_lease_until_ms,
                             "Outbox lease expired or reclaimed before status update"
                         );
                     } else {
@@ -465,13 +609,13 @@ impl DatabaseOutbox {
                     }
                 }
                 Err(err) => {
-                    let next_attempts = msg.attempts.saturating_add(1);
-                    let exp = 1i64 << (next_attempts.max(0) as u32).min(10);
+                    let current_attempts = msg.attempts;
+                    let exp = 1i64 << (current_attempts.max(0) as u32).min(10);
                     let backoff_ms = base.saturating_mul(exp).min(cap);
                     let next_avail =
                         syathir_core::current_timestamp_ms().saturating_add(backoff_ms);
                     let raw_fail = format!(
-                        "UPDATE {table} SET attempts = ?, available_at_ms = ?, last_error = ? WHERE id = ? AND available_at_ms = ?"
+                        "UPDATE {table} SET available_at_ms = ?, last_error = ? WHERE id = ? AND available_at_ms = ?"
                     );
                     let fail_sql = syathir_orm::rewrite_placeholders(b, &raw_fail);
                     let affected = self
@@ -479,11 +623,10 @@ impl DatabaseOutbox {
                         .exec(
                             &fail_sql,
                             syathir_orm::params![
-                                next_attempts,
                                 next_avail,
                                 err.to_string(),
                                 msg.id.clone(),
-                                row_lease_until_ms
+                                active_lease_until_ms
                             ],
                         )
                         .await
@@ -492,10 +635,10 @@ impl DatabaseOutbox {
                         tracing::warn!(
                             id = %msg.id,
                             topic = %msg.topic,
-                            lease_until_ms = row_lease_until_ms,
+                            lease_until_ms = active_lease_until_ms,
                             "Outbox lease expired or reclaimed before status update"
                         );
-                    } else if next_attempts >= msg.max_attempts {
+                    } else if current_attempts >= msg.max_attempts {
                         report.failed_permanently += 1;
                     } else {
                         report.retried += 1;
@@ -742,8 +885,7 @@ mod tests {
         let row = db
             .query_one(
                 &format!(
-                    "SELECT attempts, last_error, dispatched_at_ms FROM {} WHERE id = $1",
-                    DEFAULT_OUTBOX_TABLE
+                    "SELECT attempts, last_error, dispatched_at_ms FROM {DEFAULT_OUTBOX_TABLE} WHERE id = $1"
                 ),
                 syathir_orm::params![boom_id],
             )
@@ -781,8 +923,7 @@ mod tests {
                     let row = db
                         .query_one(
                             &format!(
-                                "SELECT available_at_ms FROM {} WHERE id = $1",
-                                DEFAULT_OUTBOX_TABLE
+                                "SELECT available_at_ms FROM {DEFAULT_OUTBOX_TABLE} WHERE id = $1"
                             ),
                             syathir_orm::params![msg.id.clone()],
                         )

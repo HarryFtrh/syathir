@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+/// `JwksKey` type for jwks.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct JwksKey {
     pub kty: String,
@@ -92,6 +93,7 @@ impl JwksKey {
     }
 }
 
+/// `JwksSet` type for jwks.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct JwksSet {
     pub keys: Vec<JwksKey>,

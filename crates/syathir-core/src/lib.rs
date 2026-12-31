@@ -37,8 +37,9 @@ pub use correlation::{
     set_correlation_user, take_request_sql_trace, RequestCorrelation, SqlObservation, SqlObserver,
 };
 pub use proxy::{
-    default_trusted_proxies, extract_client_ip_from_headers, is_trusted_proxy,
-    parse_rfc7239_forwarded, DEFAULT_TRUSTED_PROXIES,
+    default_trusted_proxies, extract_client_ip_from_headers, extract_client_ip_with_cf,
+    extract_client_ip_with_cf_proxies, is_trusted_proxy, parse_rfc7239_forwarded,
+    DEFAULT_TRUSTED_PROXIES,
 };
 pub use uuid_v7::UuidV7;
 pub use w3c::{
@@ -101,8 +102,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 pub fn current_timestamp_ms() -> i64 {
@@ -129,10 +129,61 @@ pub fn is_production_like() -> bool {
     Env::from_env().is_production_like()
 }
 
+/// Tracks background tasks spawned on [`AppState`] and coordinates graceful cancellation
+/// and draining on server shutdown (`SIGTERM` / `SIGINT`).
+#[derive(Clone, Default)]
+pub struct BackgroundTasks {
+    tracker: tokio_util::task::TaskTracker,
+    cancel: tokio_util::sync::CancellationToken,
+}
+
+impl BackgroundTasks {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Spawn a background future tracked for graceful shutdown draining.
+    pub fn spawn<F>(&self, fut: F) -> tokio::task::JoinHandle<F::Output>
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.tracker.spawn(fut)
+    }
+
+    /// Returns a child cancellation token that cancels when server shutdown begins.
+    pub fn token(&self) -> tokio_util::sync::CancellationToken {
+        self.cancel.child_token()
+    }
+
+    pub fn len(&self) -> usize {
+        self.tracker.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tracker.is_empty()
+    }
+
+    /// Signals cancellation to all tracked tasks, closes the tracker, and waits up to `timeout`
+    /// for all in-flight background tasks to finish. Returns `true` if all tasks drained cleanly.
+    pub async fn cancel_and_drain(&self, timeout: std::time::Duration) -> bool {
+        self.cancel.cancel();
+        self.tracker.close();
+        if self.tracker.is_empty() {
+            return true;
+        }
+        tokio::time::timeout(timeout, self.tracker.wait())
+            .await
+            .is_ok()
+    }
+}
+
+/// `AppState` type for src.
 #[derive(Clone, Default)]
 pub struct AppState {
     pub app_config: Arc<AppConfig>,
     pub services: ServiceContainer,
+    pub tasks: BackgroundTasks,
 }
 
 impl AppState {
@@ -159,17 +210,58 @@ impl AppState {
         Self {
             app_config: Arc::new(app_config),
             services,
+            tasks: BackgroundTasks::new(),
         }
+    }
+
+    /// Spawn a background task tracked by [`AppState::tasks`] for automatic graceful drain.
+    pub fn spawn_background<F>(&self, fut: F) -> tokio::task::JoinHandle<F::Output>
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.tasks.spawn(fut)
+    }
+
+    /// Returns a child cancellation token that fires when the server begins shutting down.
+    pub fn shutdown_token(&self) -> tokio_util::sync::CancellationToken {
+        self.tasks.token()
     }
 }
 
 /// Platform `O_NOFOLLOW` open flag for symlink-safe file access on Unix.
-#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+#[cfg(all(
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    )
+))]
 pub const O_NOFOLLOW: i32 = 0o100000;
+/// Platform `O_NOFOLLOW` open flag for symlink-safe file access on Unix.
+#[cfg(all(target_os = "linux", any(target_arch = "mips", target_arch = "mips64")))]
+pub const O_NOFOLLOW: i32 = 0x20000;
 /// Platform `O_NOFOLLOW` open flag for symlink-safe file access on Unix.
 #[cfg(all(
     target_os = "linux",
-    not(any(target_arch = "aarch64", target_arch = "arm"))
+    any(target_arch = "sparc", target_arch = "sparc64")
+))]
+pub const O_NOFOLLOW: i32 = 0x20000;
+/// Platform `O_NOFOLLOW` open flag for symlink-safe file access on Unix.
+#[cfg(all(
+    target_os = "linux",
+    not(any(
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "powerpc",
+        target_arch = "powerpc64",
+        target_arch = "mips",
+        target_arch = "mips64",
+        target_arch = "sparc",
+        target_arch = "sparc64"
+    ))
 ))]
 pub const O_NOFOLLOW: i32 = 0o400000;
 /// Platform `O_NOFOLLOW` open flag for symlink-safe file access on Unix.
@@ -183,8 +275,17 @@ pub const O_NOFOLLOW: i32 = 0o400000;
 pub const O_NOFOLLOW: i32 = 0x0100;
 
 /// Open a regular file for reading while refusing to follow a final-component symlink
-/// (`O_NOFOLLOW` on Unix), closing `symlink_metadata` → `open` TOCTOU races.
+/// (`O_NOFOLLOW` on Unix, symlink metadata guard on Windows), closing `symlink_metadata` → `open` TOCTOU races.
 pub fn open_file_nofollow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    #[cfg(windows)]
+    {
+        if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Refusing to follow symbolic link",
+            ));
+        }
+    }
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(any(

@@ -8,6 +8,7 @@ pub const HEADER_BAGGAGE: &str = "baggage";
 
 pub const HEADER_REQUEST_ID: &str = crate::config::DEFAULT_REQUEST_ID_HEADER;
 
+/// `W3cTraceContext` type for w3c.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct W3cTraceContext {
     pub version: String,
@@ -124,6 +125,7 @@ impl W3cTraceContext {
     }
 }
 
+/// `W3cBaggage` type for w3c.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct W3cBaggage {
     entries: Vec<(String, String)>,
@@ -205,14 +207,24 @@ impl W3cBaggage {
     }
 
     pub fn to_header_value(&self) -> String {
+        fn sanitize_member(s: &str) -> String {
+            s.chars()
+                .filter(|&c| !c.is_ascii_control() && !matches!(c, ',' | ';' | '='))
+                .collect()
+        }
         self.entries
             .iter()
-            .map(|(k, v)| format!("{k}={v}"))
+            .filter_map(|(k, v)| {
+                let ck = sanitize_member(k);
+                let cv = sanitize_member(v);
+                (!ck.is_empty()).then(|| format!("{ck}={cv}"))
+            })
             .collect::<Vec<_>>()
             .join(",")
     }
 }
 
+/// `ActiveTrace` type for w3c.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveTrace {
     pub context: W3cTraceContext,

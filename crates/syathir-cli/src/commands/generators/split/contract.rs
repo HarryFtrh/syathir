@@ -8,28 +8,28 @@ use crate::commands::runtime::to_pascal;
 enum ProtoType {
     Scalar(&'static str),
     Message(String),
-    Repeated(Box<ProtoType>),
-    Optional(Box<ProtoType>),
+    Repeated(Box<Self>),
+    Optional(Box<Self>),
 }
 
 impl ProtoType {
     fn resolve_base(&self, defined: &BTreeSet<String>) -> String {
         match self {
-            ProtoType::Scalar(s) => (*s).to_string(),
-            ProtoType::Message(name) => {
+            Self::Scalar(s) => (*s).to_string(),
+            Self::Message(name) => {
                 if defined.contains(name) {
                     name.clone()
                 } else {
                     "string".to_string()
                 }
             }
-            ProtoType::Repeated(inner) | ProtoType::Optional(inner) => inner.resolve_base(defined),
+            Self::Repeated(inner) | Self::Optional(inner) => inner.resolve_base(defined),
         }
     }
 
     fn format_field(&self, field_name: &str, tag: usize, defined: &BTreeSet<String>) -> String {
         match self {
-            ProtoType::Repeated(inner) => {
+            Self::Repeated(inner) => {
                 format!(
                     "  repeated {} {} = {};",
                     inner.resolve_base(defined),
@@ -37,7 +37,7 @@ impl ProtoType {
                     tag
                 )
             }
-            ProtoType::Optional(inner) => {
+            Self::Optional(inner) => {
                 format!(
                     "  optional {} {} = {};",
                     inner.resolve_base(defined),
@@ -51,11 +51,11 @@ impl ProtoType {
 
     fn collect_message_refs(&self, out: &mut BTreeSet<String>) {
         match self {
-            ProtoType::Scalar(_) => {}
-            ProtoType::Message(name) => {
+            Self::Scalar(_) => {}
+            Self::Message(name) => {
                 out.insert(name.clone());
             }
-            ProtoType::Repeated(inner) | ProtoType::Optional(inner) => {
+            Self::Repeated(inner) | Self::Optional(inner) => {
                 inner.collect_message_refs(out);
             }
         }

@@ -62,6 +62,7 @@ fn escape_redis_glob(input: &str) -> String {
         .collect()
 }
 
+/// Storage or driver implementation `RedisDriver` for redis.
 #[derive(Clone)]
 pub struct RedisDriver {
     conn: syathir_redis::SharedRedisConn,
@@ -134,9 +135,29 @@ impl CacheDriver for RedisDriver {
         .await
     }
 
+    async fn get_many(&self, keys: &[String]) -> Result<Vec<Option<String>>> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let full_keys: Vec<String> = keys.iter().map(|k| self.scoped_key(k)).collect();
+        self.exec_with_retry("Redis MGET failed", |mut conn| {
+            let full_keys = full_keys.clone();
+            async move {
+                let mut out = Vec::with_capacity(full_keys.len());
+                for chunk in full_keys.chunks(500) {
+                    let vals: Vec<Option<String>> =
+                        redis::cmd("MGET").arg(chunk).query_async(&mut conn).await?;
+                    out.extend(vals);
+                }
+                Ok(out)
+            }
+        })
+        .await
+    }
+
     async fn set(&self, key: &str, value: &str, ttl: Duration) -> Result<()> {
         let full_key = self.scoped_key(key);
-        let millis = ttl.as_millis().max(1) as u64;
+        let millis = u64::try_from(ttl.as_millis().max(1)).unwrap_or(u64::MAX);
         let value = value.to_string();
         self.exec_with_retry(&format!("Redis PSETEX '{full_key}' failed"), |mut conn| {
             let full_key = full_key.clone();
@@ -146,9 +167,34 @@ impl CacheDriver for RedisDriver {
         .await
     }
 
+    async fn set_many(&self, entries: &[(String, String)], ttl: Duration) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let millis = u64::try_from(ttl.as_millis().max(1)).unwrap_or(u64::MAX);
+        let scoped: Vec<(String, String)> = entries
+            .iter()
+            .map(|(k, v)| (self.scoped_key(k), v.clone()))
+            .collect();
+        self.exec_with_retry("Redis pipeline PSETEX failed", |mut conn| {
+            let scoped = scoped.clone();
+            async move {
+                for chunk in scoped.chunks(500) {
+                    let mut pipe = redis::pipe();
+                    for (k, v) in chunk {
+                        pipe.cmd("PSETEX").arg(k).arg(millis).arg(v).ignore();
+                    }
+                    let _: () = pipe.query_async(&mut conn).await?;
+                }
+                Ok(())
+            }
+        })
+        .await
+    }
+
     async fn add(&self, key: &str, value: &str, ttl: Duration) -> Result<bool> {
         let full_key = self.scoped_key(key);
-        let millis = ttl.as_millis().max(1) as u64;
+        let millis = u64::try_from(ttl.as_millis().max(1)).unwrap_or(u64::MAX);
         let value = value.to_string();
         let res: Option<String> = self
             .exec_no_retry(
@@ -304,7 +350,7 @@ impl CacheDriver for RedisDriver {
 
     async fn increment(&self, key: &str, delta: i64, ttl: Duration) -> Result<i64> {
         let full_key = self.scoped_key(key);
-        let millis = ttl.as_millis().max(1) as u64;
+        let millis = u64::try_from(ttl.as_millis().max(1)).unwrap_or(u64::MAX);
         self.exec_no_retry(&format!("Redis INCRBY '{full_key}' failed"), |mut conn| {
             let full_key = full_key.clone();
             async move {

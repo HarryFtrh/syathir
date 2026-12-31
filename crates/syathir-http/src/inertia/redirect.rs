@@ -7,7 +7,7 @@ use super::headers::{X_INERTIA, X_INERTIA_LOCATION};
 fn sanitize_redirect_target(raw: &str) -> &str {
     let trimmed = raw.trim();
     if trimmed.is_empty()
-        || trimmed.bytes().any(|b| !(0x20..0x7f).contains(&b))
+        || trimmed.bytes().any(|b| b <= 0x1f || b == 0x7f)
         || trimmed.starts_with("//")
         || trimmed.starts_with("/\\")
     {
@@ -75,6 +75,52 @@ impl Inertia {
                 .insert(&X_INERTIA, HeaderValue::from_static("true"));
         }
 
+        res
+    }
+
+    /// Redirect (`303 See Other` for mutating methods, `302 Found` for GET) while attaching
+    /// an HMAC-signed, single-use flash message cookie (`props.flash.<key>`).
+    pub fn redirect_with_flash(
+        &self,
+        url: impl Into<String>,
+        key: impl Into<String>,
+        value: impl serde::Serialize,
+    ) -> Response {
+        let payload = super::flash::FlashPayload::new().with_message(key, value);
+        self.redirect_with_payload(url, payload)
+    }
+
+    /// Redirect while attaching an HMAC-signed, single-use validation error bag (`props.errors`).
+    pub fn redirect_with_errors(
+        &self,
+        url: impl Into<String>,
+        errors: std::collections::BTreeMap<String, Vec<String>>,
+    ) -> Response {
+        let payload = super::flash::FlashPayload::new().with_errors(errors);
+        self.redirect_with_payload(url, payload)
+    }
+
+    /// Redirect while attaching a custom [`super::flash::FlashPayload`].
+    pub fn redirect_with_payload(
+        &self,
+        url: impl Into<String>,
+        payload: super::flash::FlashPayload,
+    ) -> Response {
+        let mut res = self.redirect(url);
+        if !payload.is_empty() {
+            if let Some(key_ring) = super::flash::resolve_flash_key_ring() {
+                if let Ok(cookie) = super::flash::encode_flash_cookie(
+                    payload,
+                    key_ring.primary_bytes(),
+                    super::flash::DEFAULT_FLASH_TTL_SECS,
+                    false,
+                ) {
+                    if let Ok(val) = HeaderValue::from_str(&cookie) {
+                        res.headers_mut().append(header::SET_COOKIE, val);
+                    }
+                }
+            }
+        }
         res
     }
 }

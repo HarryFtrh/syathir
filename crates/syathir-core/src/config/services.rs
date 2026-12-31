@@ -18,6 +18,7 @@ fn default_introspect_permissions() -> Vec<String> {
         .collect()
 }
 
+/// Configuration options for `AuthConfig` in services.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthConfig {
     pub token_ttl_secs: Option<u64>,
@@ -79,7 +80,10 @@ impl AuthConfig {
                 default_introspect_permissions,
             ),
             introspect_scope: src.or("AUTH_INTROSPECT_SCOPE", DEFAULT_AUTH_INTROSPECT_SCOPE),
-            mount_prefix: src.or("AUTH_MOUNT_PREFIX", DEFAULT_AUTH_MOUNT_PREFIX),
+            mount_prefix: src
+                .var_non_empty("AUTH_MOUNT_PREFIX")
+                .or_else(|| src.var_non_empty("AUTH_PREFIX"))
+                .unwrap_or_else(|| DEFAULT_AUTH_MOUNT_PREFIX.to_string()),
         })
     }
 }
@@ -90,6 +94,7 @@ impl Default for AuthConfig {
     }
 }
 
+/// Configuration options for `MailConfig` in services.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MailConfig {
     pub driver: String,
@@ -119,6 +124,7 @@ impl Default for MailConfig {
     }
 }
 
+/// Configuration options for `I18nConfig` in services.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct I18nConfig {
     pub default_locale: String,
@@ -144,6 +150,7 @@ impl Default for I18nConfig {
     }
 }
 
+/// Configuration options for `NotificationsConfig` in services.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NotificationsConfig {
     pub table_name: String,

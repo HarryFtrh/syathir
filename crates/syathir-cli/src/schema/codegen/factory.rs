@@ -133,30 +133,30 @@ fn generate_field_default(field: &Field, enums: &[Enum], model: &Model) -> Strin
         };
     }
 
-    if f_name.contains("email") {
-        return "json!(\"user@example.com\")".to_string();
-    }
-    if f_name.contains("phone") {
-        return "json!(\"+15550100000\")".to_string();
-    }
-    if f_name.contains("price") || f_name.contains("amount") || f_name.contains("total") {
-        return "json!(150.00)".to_string();
-    }
-    if f_name.contains("quantity") || f_name.contains("qty") || f_name.contains("count") {
-        return "json!(1)".to_string();
-    }
-    if f_name.contains("name") {
-        return format!("json!(\"Sample {}\")", model.name);
-    }
-    if f_name.contains("description") || f_name.contains("note") {
-        return "json!(\"Auto-generated factory note.\")".to_string();
-    }
-
     match &field.field_type {
         ResolvedType::Id | ResolvedType::Int | ResolvedType::BigInt => "json!(1)".to_string(),
-        ResolvedType::Decimal(_) | ResolvedType::Double => "json!(10.0)".to_string(),
-        ResolvedType::String(_) => "json!(\"Sample text\")".to_string(),
-        ResolvedType::Text => "json!(\"Sample text content for factory.\")".to_string(),
+        ResolvedType::Decimal(_) | ResolvedType::Double => {
+            if f_name.contains("price") || f_name.contains("amount") || f_name.contains("total") {
+                "json!(150.00)".to_string()
+            } else {
+                "json!(10.0)".to_string()
+            }
+        }
+        ResolvedType::String(_) | ResolvedType::Text => {
+            if f_name.contains("email") {
+                "json!(\"user@example.com\")".to_string()
+            } else if f_name.contains("phone") {
+                "json!(\"+15550100000\")".to_string()
+            } else if f_name.contains("name") {
+                format!("json!(\"Sample {}\")", model.name)
+            } else if f_name.contains("description") || f_name.contains("note") {
+                "json!(\"Auto-generated factory note.\")".to_string()
+            } else if matches!(field.field_type, ResolvedType::Text) {
+                "json!(\"Sample text content for factory.\")".to_string()
+            } else {
+                "json!(\"Sample text\")".to_string()
+            }
+        }
         ResolvedType::Boolean => "json!(true)".to_string(),
         ResolvedType::DateTime => "json!(\"2026-01-01T00:00:00Z\")".to_string(),
         ResolvedType::Uuid => "json!(\"00000000-0000-0000-0000-000000000000\")".to_string(),

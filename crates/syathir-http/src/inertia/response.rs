@@ -7,6 +7,7 @@ use super::extractor::Inertia;
 use super::headers::{X_INERTIA, X_INERTIA_LOCATION, X_INERTIA_VERSION};
 use super::page::InertiaPage;
 
+/// Response or result type `SsrResponse` for response.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct SsrResponse {
     #[serde(default)]
@@ -37,6 +38,7 @@ fn ssr_http_client() -> Option<&'static reqwest::Client> {
         .as_ref()
 }
 
+/// Response or result type `InertiaResponse` for response.
 #[derive(Debug, Clone)]
 pub struct InertiaResponse {
     pub page: InertiaPage,
@@ -48,6 +50,7 @@ pub struct InertiaResponse {
     pub partial_data: Vec<String>,
     pub partial_except: Vec<String>,
     pub reset_props: Vec<String>,
+    pub clear_flash_cookie: bool,
 }
 
 impl InertiaResponse {
@@ -62,6 +65,7 @@ impl InertiaResponse {
             partial_data: Vec::new(),
             partial_except: Vec::new(),
             reset_props: Vec::new(),
+            clear_flash_cookie: false,
         }
     }
 
@@ -114,7 +118,7 @@ impl InertiaResponse {
 
         if !head_inserted {
             if let Some(pos) = out.find("</head>") {
-                out.insert_str(pos, &format!("    {}\n", head_content));
+                out.insert_str(pos, &format!("    {head_content}\n"));
             }
         }
         if !body_inserted {
@@ -184,7 +188,17 @@ impl Inertia {
         let mut props_val = serde_json::to_value(props).map_err(InertiaError::SerializeProps)?;
         if let serde_json::Value::Object(ref mut map) = props_val {
             for (k, v) in &self.shared_props {
-                if !map.contains_key(k) {
+                let should_insert = match map.get(k) {
+                    None => true,
+                    Some(existing)
+                        if (k == "flash" || k == "errors") && self.has_consumed_flash =>
+                    {
+                        existing.is_null()
+                            || existing.as_object().is_some_and(serde_json::Map::is_empty)
+                    }
+                    _ => false,
+                };
+                if should_insert {
                     map.insert(k.clone(), v.clone());
                 }
             }
@@ -203,6 +217,16 @@ impl Inertia {
             }
         }
 
+        let clear_flash_cookie = if !self.has_consumed_flash {
+            false
+        } else if !is_partial {
+            true
+        } else {
+            props_val
+                .as_object()
+                .is_some_and(|map| map.contains_key("flash") || map.contains_key("errors"))
+        };
+
         let page = InertiaPage::new(component, props_val, &self.url, &self.config.version);
 
         Ok(InertiaResponse {
@@ -215,6 +239,7 @@ impl Inertia {
             partial_data: self.partial_data.clone(),
             partial_except: self.partial_except.clone(),
             reset_props: self.reset_props.clone(),
+            clear_flash_cookie,
         })
     }
 
@@ -341,28 +366,26 @@ impl IntoResponse for InertiaResponse {
             Err(e) => return InertiaError::SerializePage(e).into_response(),
         };
 
-        if self.is_inertia {
-            let mut res = Response::builder()
+        let mut res = if self.is_inertia {
+            let mut r = Response::builder()
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::VARY, "X-Inertia")
                 .body(axum::body::Body::from(json_str))
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
 
-            res.headers_mut()
+            r.headers_mut()
                 .insert(&X_INERTIA, HeaderValue::from_static("true"));
             if let Ok(ver_val) = HeaderValue::try_from(&self.page.version) {
-                res.headers_mut().insert(&X_INERTIA_VERSION, ver_val);
+                r.headers_mut().insert(&X_INERTIA_VERSION, ver_val);
             }
-            res
+            r
+        } else if let Some(rendered) = self.ssr_rendered {
+            let mut r = Html(rendered).into_response();
+            r.headers_mut()
+                .insert(header::VARY, HeaderValue::from_static("X-Inertia"));
+            r
         } else {
-            if let Some(rendered) = self.ssr_rendered {
-                let mut res = Html(rendered).into_response();
-                res.headers_mut()
-                    .insert(header::VARY, HeaderValue::from_static("X-Inertia"));
-                return res;
-            }
-
             let app_element = format!(
                 r#"<div id="app" data-page='{}'></div>"#,
                 crate::security::escape_html(&json_str)
@@ -377,13 +400,21 @@ impl IntoResponse for InertiaResponse {
             html_content = if html_content.contains("@inertia") {
                 html_content.replace("@inertia", &app_element)
             } else {
-                format!("{}\n{}", html_content, app_element)
+                format!("{html_content}\n{app_element}")
             };
 
-            let mut res = Html(html_content).into_response();
-            res.headers_mut()
+            let mut r = Html(html_content).into_response();
+            r.headers_mut()
                 .insert(header::VARY, HeaderValue::from_static("X-Inertia"));
-            res
+            r
+        };
+
+        if self.clear_flash_cookie {
+            let clear = super::flash::build_clear_flash_cookie(false);
+            if let Ok(val) = HeaderValue::from_str(&clear) {
+                res.headers_mut().append(header::SET_COOKIE, val);
+            }
         }
+        res
     }
 }

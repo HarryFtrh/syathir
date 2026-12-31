@@ -7,6 +7,7 @@ use crate::driver::{QueryResult, Value};
 use crate::query_builder::{DbExec, QueryBuilder};
 use crate::validate_sql_ident;
 
+/// Variants representing `RelationKind` in eager.
 #[derive(Debug, Clone)]
 pub enum RelationKind {
     HasMany {
@@ -40,6 +41,7 @@ pub enum RelationKind {
     },
 }
 
+/// `RelationSpec` type for eager.
 #[derive(Debug, Clone)]
 pub struct RelationSpec {
     pub owner_table: String,
@@ -48,12 +50,14 @@ pub struct RelationSpec {
     pub kind: RelationKind,
 }
 
+/// `EagerSchema` type for eager.
 #[derive(Debug, Clone, Default)]
 pub struct EagerSchema {
     relations: HashMap<(String, String), RelationSpec>,
     soft_deletes: HashMap<String, String>,
     table_scopes: HashMap<String, Vec<(String, Value)>>,
     dynamic_scopes: HashMap<String, Vec<(String, String)>>,
+    unscoped_tables: HashSet<String>,
 }
 
 impl EagerSchema {
@@ -143,6 +147,7 @@ impl EagerSchema {
     }
 }
 
+/// Configuration options for `ManyToManyConfig` in eager.
 #[derive(Debug, Clone)]
 pub struct ManyToManyConfig {
     pub owner_table: String,
@@ -262,6 +267,13 @@ impl EagerSchema {
         self.with_dynamic_scope(table, "tenant", "tenant_id")
     }
 
+    /// Explicitly opt `table` out of automatic `exec.active_scopes()` enforcement
+    /// (for shared reference/lookup tables that do not carry tenant/isolation columns).
+    pub fn without_auto_scope(mut self, table: impl Into<String>) -> Self {
+        self.unscoped_tables.insert(table.into());
+        self
+    }
+
     fn apply_table_constraints<'a, E: DbExec>(
         &self,
         table: &str,
@@ -277,6 +289,7 @@ impl EagerSchema {
             };
             qb = qb.where_null(&expr);
         }
+        let mut explicitly_scoped_keys: Vec<String> = Vec::new();
         if let Some(scopes) = self.table_scopes.get(table) {
             for (col, val) in scopes {
                 let valid_col = validate_sql_ident(col)?;
@@ -284,11 +297,12 @@ impl EagerSchema {
                     Some(p) => format!("{p}.{valid_col}"),
                     None => valid_col.to_string(),
                 };
+                // Do not suppress mandatory `exec.active_scopes()` enforcement with static table scopes.
                 qb = qb.where_eq(&expr, val.clone());
             }
         }
+        let active_scopes = exec.active_scopes();
         if let Some(dscopes) = self.dynamic_scopes.get(table) {
-            let active_scopes = exec.active_scopes();
             for (scope_name, col) in dscopes {
                 let Some((matched_k, raw_val)) = active_scopes
                     .iter()
@@ -310,6 +324,37 @@ impl EagerSchema {
                     crate::scoped::parse_scope_value(raw_val)
                 };
                 qb = qb.where_eq(&expr, val);
+                explicitly_scoped_keys.push(matched_k.clone());
+                explicitly_scoped_keys.push(col.clone());
+            }
+        }
+        if !active_scopes.is_empty() && !self.unscoped_tables.contains(table) {
+            for (k, raw_val) in active_scopes {
+                if explicitly_scoped_keys
+                    .iter()
+                    .any(|applied| crate::scoped::scope_key_matches(applied, k))
+                {
+                    continue;
+                }
+                if raw_val.trim().is_empty() {
+                    return Err(SyathirError::Forbidden);
+                }
+                let col = if k.ends_with("_id") {
+                    k.clone()
+                } else {
+                    format!("{k}_id")
+                };
+                let valid_col = validate_sql_ident(&col)?;
+                let expr = match table_prefix {
+                    Some(p) => format!("{p}.{valid_col}"),
+                    None => valid_col.to_string(),
+                };
+                let val = if exec.is_string_scope(k) || exec.is_string_scope(&col) {
+                    Value::from(raw_val.trim().to_string())
+                } else {
+                    crate::scoped::parse_scope_value(raw_val)
+                };
+                qb = qb.where_eq(&expr, val);
             }
         }
         Ok(qb)
@@ -317,6 +362,40 @@ impl EagerSchema {
 }
 
 fn col_to_param_and_key(row: &QueryResult, col: &str) -> Option<(Value, String)> {
+    if row.is_null(col) {
+        return None;
+    }
+    if let Some(ty) = row.column_type_name(col).map(|t| t.to_ascii_uppercase()) {
+        if ty == "UUID" {
+            if let Ok(u) = row.try_get::<uuid::Uuid>("", col) {
+                return Some((Value::Uuid(Some(u)), format!("u:{u}")));
+            }
+        }
+        let is_text = matches!(
+            ty.as_str(),
+            "TEXT"
+                | "VARCHAR"
+                | "CHAR"
+                | "BPCHAR"
+                | "NVARCHAR"
+                | "NCHAR"
+                | "CLOB"
+                | "TINYTEXT"
+                | "MEDIUMTEXT"
+                | "LONGTEXT"
+                | "NAME"
+                | "CITEXT"
+                | "ENUM"
+                | "SET"
+        ) || ty.starts_with("VARCHAR(")
+            || ty.starts_with("CHAR(")
+            || ty.contains("TEXT");
+        if is_text {
+            if let Ok(s) = row.try_get::<String>("", col) {
+                return Some((Value::String(Some(Box::new(s.clone()))), format!("s:{s}")));
+            }
+        }
+    }
     if let Ok(v) = row.try_get::<i64>("", col) {
         if let Ok(s) = row.try_get::<String>("", col) {
             if s != v.to_string() {
@@ -349,15 +428,54 @@ fn row_to_json_map(row: &QueryResult) -> JsonValue {
             map.insert(col, JsonValue::Null);
             continue;
         }
-        let is_bool_col = row.column_type_name(&col).is_some_and(|t| {
-            let up = t.to_ascii_uppercase();
-            up == "BOOL" || up == "BOOLEAN" || up == "TINYINT(1)"
+        let type_upper = row.column_type_name(&col).map(|t| t.to_ascii_uppercase());
+        let is_bool_col = type_upper
+            .as_deref()
+            .is_some_and(|up| matches!(up, "BOOL" | "BOOLEAN" | "TINYINT(1)"));
+        let is_json_col = type_upper
+            .as_deref()
+            .is_some_and(|up| matches!(up, "JSON" | "JSONB"));
+        let is_text_col = type_upper.as_deref().is_some_and(|up| {
+            matches!(
+                up,
+                "TEXT"
+                    | "VARCHAR"
+                    | "CHAR"
+                    | "BPCHAR"
+                    | "NVARCHAR"
+                    | "NCHAR"
+                    | "CLOB"
+                    | "TINYTEXT"
+                    | "MEDIUMTEXT"
+                    | "LONGTEXT"
+                    | "NAME"
+                    | "UUID"
+                    | "CITEXT"
+                    | "ENUM"
+                    | "SET"
+            ) || up.starts_with("VARCHAR(")
+                || up.starts_with("CHAR(")
+                || up.contains("TEXT")
         });
         let val = if is_bool_col {
             if let Ok(Some(b)) = row.try_get::<Option<bool>>("", &col) {
                 JsonValue::from(b)
             } else if let Ok(Some(n)) = row.try_get::<Option<i64>>("", &col) {
                 JsonValue::from(n != 0)
+            } else {
+                JsonValue::Null
+            }
+        } else if is_json_col {
+            if let Ok(Some(j)) = row.try_get::<Option<JsonValue>>("", &col) {
+                j
+            } else if let Ok(Some(s)) = row.try_get::<Option<String>>("", &col) {
+                JsonValue::from(s)
+            } else {
+                JsonValue::Null
+            }
+        } else if is_text_col {
+            if let Ok(Some(s)) = row.try_get::<Option<String>>("", &col) {
+                JsonValue::from(s)
             } else {
                 JsonValue::Null
             }
@@ -408,7 +526,7 @@ pub const MAX_EAGER_DEPTH: usize = 16;
 
 #[derive(Default)]
 struct EagerTree {
-    children: HashMap<String, EagerTree>,
+    children: HashMap<String, Self>,
 }
 
 impl EagerTree {
@@ -440,6 +558,101 @@ pub async fn resolve_eager_relations<E: DbExec>(
         tree.insert_path(rel)?;
     }
     resolve_level(exec, schema, root_table, &root_rows, &tree, 0).await
+}
+
+fn collect_distinct_keys(
+    rows: &[QueryResult],
+    col: &str,
+) -> (Vec<crate::ParamValue>, Vec<Option<String>>) {
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    let mut keys = Vec::with_capacity(rows.len());
+    for row in rows {
+        if let Some((val, key)) = col_to_param_and_key(row, col) {
+            if seen.insert(key.clone()) {
+                ids.push(val);
+            }
+            keys.push(Some(key));
+        } else {
+            keys.push(None);
+        }
+    }
+    (ids, keys)
+}
+
+fn attach_grouped_lists(
+    json_rows: &mut [JsonValue],
+    owner_keys: &[Option<String>],
+    child_rows: &[QueryResult],
+    child_json: Vec<JsonValue>,
+    key_col: &str,
+    rel_name: &str,
+) {
+    let mut grouped: HashMap<String, Vec<JsonValue>> = HashMap::new();
+    for (cr, cj) in child_rows.iter().zip(child_json) {
+        if let Some((_, key)) = col_to_param_and_key(cr, key_col) {
+            grouped.entry(key).or_default().push(cj);
+        }
+    }
+    for (idx, jr) in json_rows.iter_mut().enumerate() {
+        let list = owner_keys[idx]
+            .as_ref()
+            .and_then(|k| grouped.get(k).cloned())
+            .unwrap_or_default();
+        if let JsonValue::Object(ref mut m) = jr {
+            m.insert(rel_name.to_string(), JsonValue::Array(list));
+        }
+    }
+}
+
+fn attach_single_items(
+    json_rows: &mut [JsonValue],
+    owner_keys: &[Option<String>],
+    child_rows: &[QueryResult],
+    child_json: Vec<JsonValue>,
+    key_col: &str,
+    rel_name: &str,
+    keep_first: bool,
+) {
+    let mut by_key: HashMap<String, JsonValue> = HashMap::new();
+    for (cr, cj) in child_rows.iter().zip(child_json) {
+        if let Some((_, key)) = col_to_param_and_key(cr, key_col) {
+            if keep_first {
+                by_key.entry(key).or_insert(cj);
+            } else {
+                by_key.insert(key, cj);
+            }
+        }
+    }
+    for (idx, jr) in json_rows.iter_mut().enumerate() {
+        let item = owner_keys[idx]
+            .as_ref()
+            .and_then(|k| by_key.get(k).cloned())
+            .unwrap_or(JsonValue::Null);
+        if let JsonValue::Object(ref mut m) = jr {
+            m.insert(rel_name.to_string(), item);
+        }
+    }
+}
+
+async fn fetch_rows_by_in_chunks<E: DbExec>(
+    exec: &E,
+    schema: &EagerSchema,
+    target_table: &str,
+    filter_col: &str,
+    ids: &[crate::ParamValue],
+) -> Result<Vec<QueryResult>> {
+    let mut rows = Vec::new();
+    for chunk in ids.chunks(500) {
+        let qb = QueryBuilder::new_conn(exec.as_query_conn(), target_table)
+            .where_in(filter_col, chunk.to_vec());
+        let mut batch = schema
+            .apply_table_constraints(target_table, qb, None, exec)?
+            .rows()
+            .await?;
+        rows.append(&mut batch);
+    }
+    Ok(rows)
 }
 
 fn resolve_level<'a, E: DbExec>(
@@ -476,47 +689,18 @@ fn resolve_level<'a, E: DbExec>(
                 } => {
                     let tt = validate_sql_ident(target_table)?;
                     let fk = validate_sql_ident(fk_col)?;
-                    let mut seen = HashSet::new();
-                    let mut ids = Vec::new();
-                    let mut owner_keys = Vec::with_capacity(owner_rows.len());
-                    for row in owner_rows {
-                        if let Some((val, key)) = col_to_param_and_key(row, owner_col) {
-                            if seen.insert(key.clone()) {
-                                ids.push(val);
-                            }
-                            owner_keys.push(Some(key));
-                        } else {
-                            owner_keys.push(None);
-                        }
-                    }
-
-                    let mut child_rows = Vec::new();
-                    for chunk in ids.chunks(500) {
-                        let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
-                            .where_in(fk, chunk.to_vec());
-                        let mut batch = schema
-                            .apply_table_constraints(tt, qb, None, exec)?
-                            .rows()
-                            .await?;
-                        child_rows.append(&mut batch);
-                    }
+                    let (ids, owner_keys) = collect_distinct_keys(owner_rows, owner_col);
+                    let child_rows = fetch_rows_by_in_chunks(exec, schema, tt, fk, &ids).await?;
                     let child_json =
                         resolve_level(exec, schema, tt, &child_rows, sub_tree, depth + 1).await?;
-                    let mut grouped: HashMap<String, Vec<JsonValue>> = HashMap::new();
-                    for (cr, cj) in child_rows.iter().zip(child_json) {
-                        if let Some((_, key)) = col_to_param_and_key(cr, fk) {
-                            grouped.entry(key).or_default().push(cj);
-                        }
-                    }
-                    for (idx, jr) in json_rows.iter_mut().enumerate() {
-                        let list = owner_keys[idx]
-                            .as_ref()
-                            .and_then(|k| grouped.get(k).cloned())
-                            .unwrap_or_default();
-                        if let JsonValue::Object(ref mut m) = jr {
-                            m.insert(rel_name.clone(), JsonValue::Array(list));
-                        }
-                    }
+                    attach_grouped_lists(
+                        &mut json_rows,
+                        &owner_keys,
+                        &child_rows,
+                        child_json,
+                        fk,
+                        rel_name,
+                    );
                 }
                 RelationKind::HasOne {
                     target_table,
@@ -525,46 +709,19 @@ fn resolve_level<'a, E: DbExec>(
                 } => {
                     let tt = validate_sql_ident(target_table)?;
                     let fk = validate_sql_ident(fk_col)?;
-                    let mut seen = HashSet::new();
-                    let mut ids = Vec::new();
-                    let mut owner_keys = Vec::with_capacity(owner_rows.len());
-                    for row in owner_rows {
-                        if let Some((val, key)) = col_to_param_and_key(row, owner_col) {
-                            if seen.insert(key.clone()) {
-                                ids.push(val);
-                            }
-                            owner_keys.push(Some(key));
-                        } else {
-                            owner_keys.push(None);
-                        }
-                    }
-                    let mut child_rows = Vec::new();
-                    for chunk in ids.chunks(500) {
-                        let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
-                            .where_in(fk, chunk.to_vec());
-                        let mut batch = schema
-                            .apply_table_constraints(tt, qb, None, exec)?
-                            .rows()
-                            .await?;
-                        child_rows.append(&mut batch);
-                    }
+                    let (ids, owner_keys) = collect_distinct_keys(owner_rows, owner_col);
+                    let child_rows = fetch_rows_by_in_chunks(exec, schema, tt, fk, &ids).await?;
                     let child_json =
                         resolve_level(exec, schema, tt, &child_rows, sub_tree, depth + 1).await?;
-                    let mut by_owner: HashMap<String, JsonValue> = HashMap::new();
-                    for (cr, cj) in child_rows.iter().zip(child_json) {
-                        if let Some((_, key)) = col_to_param_and_key(cr, fk) {
-                            by_owner.entry(key).or_insert(cj);
-                        }
-                    }
-                    for (idx, jr) in json_rows.iter_mut().enumerate() {
-                        let item = owner_keys[idx]
-                            .as_ref()
-                            .and_then(|k| by_owner.get(k).cloned())
-                            .unwrap_or(JsonValue::Null);
-                        if let JsonValue::Object(ref mut m) = jr {
-                            m.insert(rel_name.clone(), item);
-                        }
-                    }
+                    attach_single_items(
+                        &mut json_rows,
+                        &owner_keys,
+                        &child_rows,
+                        child_json,
+                        fk,
+                        rel_name,
+                        true,
+                    );
                 }
                 RelationKind::BelongsTo {
                     target_table,
@@ -573,46 +730,19 @@ fn resolve_level<'a, E: DbExec>(
                 } => {
                     let tt = validate_sql_ident(target_table)?;
                     let tp = validate_sql_ident(target_pk)?;
-                    let mut seen = HashSet::new();
-                    let mut ids = Vec::new();
-                    let mut fk_keys = Vec::with_capacity(owner_rows.len());
-                    for row in owner_rows {
-                        if let Some((val, key)) = col_to_param_and_key(row, fk_col) {
-                            if seen.insert(key.clone()) {
-                                ids.push(val);
-                            }
-                            fk_keys.push(Some(key));
-                        } else {
-                            fk_keys.push(None);
-                        }
-                    }
-                    let mut parent_rows = Vec::new();
-                    for chunk in ids.chunks(500) {
-                        let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
-                            .where_in(tp, chunk.to_vec());
-                        let mut batch = schema
-                            .apply_table_constraints(tt, qb, None, exec)?
-                            .rows()
-                            .await?;
-                        parent_rows.append(&mut batch);
-                    }
+                    let (ids, fk_keys) = collect_distinct_keys(owner_rows, fk_col);
+                    let parent_rows = fetch_rows_by_in_chunks(exec, schema, tt, tp, &ids).await?;
                     let parent_json =
                         resolve_level(exec, schema, tt, &parent_rows, sub_tree, depth + 1).await?;
-                    let mut by_pk: HashMap<String, JsonValue> = HashMap::new();
-                    for (pr, pj) in parent_rows.iter().zip(parent_json) {
-                        if let Some((_, key)) = col_to_param_and_key(pr, tp) {
-                            by_pk.insert(key, pj);
-                        }
-                    }
-                    for (idx, jr) in json_rows.iter_mut().enumerate() {
-                        let parent = fk_keys[idx]
-                            .as_ref()
-                            .and_then(|k| by_pk.get(k).cloned())
-                            .unwrap_or(JsonValue::Null);
-                        if let JsonValue::Object(ref mut m) = jr {
-                            m.insert(rel_name.clone(), parent);
-                        }
-                    }
+                    attach_single_items(
+                        &mut json_rows,
+                        &fk_keys,
+                        &parent_rows,
+                        parent_json,
+                        tp,
+                        rel_name,
+                        false,
+                    );
                 }
                 RelationKind::ManyToMany {
                     target_table,
@@ -627,19 +757,7 @@ fn resolve_level<'a, E: DbExec>(
                     let sfk = validate_sql_ident(self_fk)?;
                     let tfk = validate_sql_ident(target_fk)?;
                     let tpk = validate_sql_ident(target_pk)?;
-                    let mut seen = HashSet::new();
-                    let mut ids = Vec::new();
-                    let mut owner_keys = Vec::with_capacity(owner_rows.len());
-                    for row in owner_rows {
-                        if let Some((val, key)) = col_to_param_and_key(row, owner_col) {
-                            if seen.insert(key.clone()) {
-                                ids.push(val);
-                            }
-                            owner_keys.push(Some(key));
-                        } else {
-                            owner_keys.push(None);
-                        }
-                    }
+                    let (ids, owner_keys) = collect_distinct_keys(owner_rows, owner_col);
                     let mut child_rows = Vec::new();
                     if !ids.is_empty() {
                         let target_star = format!("{tt}.*");
@@ -652,12 +770,7 @@ fn resolve_level<'a, E: DbExec>(
                                 .select(&[&target_star, &owner_alias])
                                 .join(pt, &target_pk_expr, &pivot_target_expr)
                                 .where_in(&pivot_self_expr, chunk.to_vec());
-                            let qb = schema.apply_table_constraints(
-                                tt,
-                                qb,
-                                Some(tt),
-                                exec,
-                            )?;
+                            let qb = schema.apply_table_constraints(tt, qb, Some(tt), exec)?;
                             let mut batch = schema
                                 .apply_table_constraints(pt, qb, Some(pt), exec)?
                                 .rows()
@@ -667,22 +780,14 @@ fn resolve_level<'a, E: DbExec>(
                     }
                     let child_json =
                         resolve_level(exec, schema, tt, &child_rows, sub_tree, depth + 1).await?;
-                    let mut grouped: HashMap<String, Vec<JsonValue>> = HashMap::new();
-                    for (cr, cj) in child_rows.iter().zip(child_json) {
-                        if let Some((_, key)) = col_to_param_and_key(cr, "__syathir_pivot_owner_id")
-                        {
-                            grouped.entry(key).or_default().push(cj);
-                        }
-                    }
-                    for (idx, jr) in json_rows.iter_mut().enumerate() {
-                        let list = owner_keys[idx]
-                            .as_ref()
-                            .and_then(|k| grouped.get(k).cloned())
-                            .unwrap_or_default();
-                        if let JsonValue::Object(ref mut m) = jr {
-                            m.insert(rel_name.clone(), JsonValue::Array(list));
-                        }
-                    }
+                    attach_grouped_lists(
+                        &mut json_rows,
+                        &owner_keys,
+                        &child_rows,
+                        child_json,
+                        "__syathir_pivot_owner_id",
+                        rel_name,
+                    );
                 }
                 RelationKind::MorphMany {
                     target_table,
@@ -694,19 +799,7 @@ fn resolve_level<'a, E: DbExec>(
                     let mp = validate_sql_ident(morph_prefix)?;
                     let type_col = format!("{mp}_type");
                     let id_col = format!("{mp}_id");
-                    let mut seen = HashSet::new();
-                    let mut ids = Vec::new();
-                    let mut owner_keys = Vec::with_capacity(owner_rows.len());
-                    for row in owner_rows {
-                        if let Some((val, key)) = col_to_param_and_key(row, owner_col) {
-                            if seen.insert(key.clone()) {
-                                ids.push(val);
-                            }
-                            owner_keys.push(Some(key));
-                        } else {
-                            owner_keys.push(None);
-                        }
-                    }
+                    let (ids, owner_keys) = collect_distinct_keys(owner_rows, owner_col);
                     let mut child_rows = Vec::new();
                     for chunk in ids.chunks(500) {
                         let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
@@ -720,21 +813,14 @@ fn resolve_level<'a, E: DbExec>(
                     }
                     let child_json =
                         resolve_level(exec, schema, tt, &child_rows, sub_tree, depth + 1).await?;
-                    let mut grouped: HashMap<String, Vec<JsonValue>> = HashMap::new();
-                    for (cr, cj) in child_rows.iter().zip(child_json) {
-                        if let Some((_, key)) = col_to_param_and_key(cr, &id_col) {
-                            grouped.entry(key).or_default().push(cj);
-                        }
-                    }
-                    for (idx, jr) in json_rows.iter_mut().enumerate() {
-                        let list = owner_keys[idx]
-                            .as_ref()
-                            .and_then(|k| grouped.get(k).cloned())
-                            .unwrap_or_default();
-                        if let JsonValue::Object(ref mut m) = jr {
-                            m.insert(rel_name.clone(), JsonValue::Array(list));
-                        }
-                    }
+                    attach_grouped_lists(
+                        &mut json_rows,
+                        &owner_keys,
+                        &child_rows,
+                        child_json,
+                        &id_col,
+                        rel_name,
+                    );
                 }
             }
         }
@@ -743,7 +829,7 @@ fn resolve_level<'a, E: DbExec>(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
     use crate::Db;

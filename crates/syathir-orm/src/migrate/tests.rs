@@ -51,7 +51,7 @@ async fn migrate_up_and_down() {
     fs::create_dir_all(&mig_dir).unwrap();
     fs::write(
         mig_dir.join("20260101000000_create_users.sql"),
-        r#"-- migrate:up
+        r"-- migrate:up
 CREATE TABLE users (
   id INTEGER PRIMARY KEY,
   email TEXT NOT NULL
@@ -59,7 +59,7 @@ CREATE TABLE users (
 
 -- migrate:down
 DROP TABLE users;
-"#,
+",
     )
     .unwrap();
 

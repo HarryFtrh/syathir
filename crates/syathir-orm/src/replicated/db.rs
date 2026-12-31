@@ -6,6 +6,7 @@ use syathir_core::Result;
 
 use crate::db::{Db, DbOptions};
 
+/// `ReplicatedDb` type for db.
 pub struct ReplicatedDb {
     pub(crate) primary: Db,
     pub(crate) replicas: Vec<Db>,
@@ -35,11 +36,11 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ReplicatedDb {
         parts: &mut axum::http::request::Parts,
         _state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
-        if let Some(replicated) = parts.extensions.get::<ReplicatedDb>() {
+        if let Some(replicated) = parts.extensions.get::<Self>() {
             return Ok(replicated.scoped());
         }
         if let Some(db) = parts.extensions.get::<Db>() {
-            return Ok(ReplicatedDb::new(db.clone(), None));
+            return Ok(Self::new(db.clone(), None));
         }
         Err((
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,

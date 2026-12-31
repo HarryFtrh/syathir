@@ -11,12 +11,12 @@ use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, T
 /// and `@hourly` / `@daily` / `@midnight` / `@weekly` / `@monthly` / `@yearly` / `@annually`.
 #[derive(Debug, Clone)]
 pub(super) struct CronSchedule {
-    seconds: u64,   // bits 0..=59
-    minutes: u64,   // bits 0..=59
-    hours: u32,     // bits 0..=23
-    dom: u32,       // bits 1..=31
-    months: u16,    // bits 1..=12
-    dow: u8,        // bits 0..=6 (0 = Sun, 1 = Mon, ..., 6 = Sat)
+    seconds: u64, // bits 0..=59
+    minutes: u64, // bits 0..=59
+    hours: u32,   // bits 0..=23
+    dom: u32,     // bits 1..=31
+    months: u16,  // bits 1..=12
+    dow: u8,      // bits 0..=6 (0 = Sun, 1 = Mon, ..., 6 = Sat)
     years: Option<Vec<i32>>,
     dom_wildcard: bool,
     dow_wildcard: bool,
@@ -27,9 +27,7 @@ impl CronSchedule {
     pub(super) fn after<'a, Tz: TimeZone>(&'a self, after: &DateTime<Tz>) -> CronAfter<'a, Tz> {
         let tz = after.timezone();
         let next_naive = after.naive_local() + Duration::seconds(1);
-        let next_naive = next_naive
-            .with_nanosecond(0)
-            .unwrap_or(next_naive);
+        let next_naive = next_naive.with_nanosecond(0).unwrap_or(next_naive);
         CronAfter {
             schedule: self,
             tz,
@@ -250,7 +248,9 @@ impl FromStr for CronSchedule {
         let parts: Vec<&str> = expanded.split_whitespace().collect();
         let (sec_f, min_f, hour_f, dom_f, month_f, dow_f, year_f) = match parts.len() {
             5 => ("0", parts[0], parts[1], parts[2], parts[3], parts[4], None),
-            6 => (parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], None),
+            6 => (
+                parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], None,
+            ),
             7 => (
                 parts[0],
                 parts[1],
@@ -277,7 +277,7 @@ impl FromStr for CronSchedule {
         let dow = parse_dow_field(dow_f)?;
 
         let years = match year_f {
-            None | Some("*") | Some("?") => None,
+            None | Some("*" | "?") => None,
             Some(yf) => {
                 let mut ys = parse_year_field(yf)?;
                 ys.sort_unstable();
@@ -429,7 +429,7 @@ fn parse_dow_field(field: &str) -> Result<u8, String> {
             let mut cur = 0u32;
             while cur <= 6 {
                 mask |= 1u8 << cur;
-                cur += step;
+                cur = cur.saturating_add(step);
             }
         } else if let Some((a, b)) = base.split_once('-') {
             let s = parse_dow_token(a)?;
@@ -438,16 +438,16 @@ fn parse_dow_field(field: &str) -> Result<u8, String> {
                 let mut cur = s;
                 while cur <= e {
                     mask |= 1u8 << cur;
-                    cur += step;
+                    cur = cur.saturating_add(step);
                 }
             } else {
                 // Wrap-around range like FRI-MON (5, 6, 0, 1)
                 let span = (7 - s) + e;
-                let mut offset = 0;
+                let mut offset = 0u32;
                 while offset <= span {
                     let d = (s + offset) % 7;
                     mask |= 1u8 << d;
-                    offset += step;
+                    offset = offset.saturating_add(step);
                 }
             }
         } else {
@@ -456,7 +456,7 @@ fn parse_dow_field(field: &str) -> Result<u8, String> {
                 let mut cur = v;
                 while cur <= 6 {
                     mask |= 1u8 << cur;
-                    cur += step;
+                    cur = cur.saturating_add(step);
                 }
             } else {
                 mask |= 1u8 << v;
@@ -549,5 +549,17 @@ fn days_in_month(year: i32, month: u32) -> u32 {
     match (next_first, this_first) {
         (Some(n), Some(t)) => (n - t).num_days() as u32,
         _ => 30,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_dow_field_large_step_saturates_without_overflow_or_wrap() {
+        assert_eq!(parse_dow_field("1/4294967295").unwrap(), 1u8 << 1);
+        assert_eq!(parse_dow_field("MON-FRI/4294967295").unwrap(), 1u8 << 1);
+        assert_eq!(parse_dow_field("FRI-MON/4294967295").unwrap(), 1u8 << 5);
     }
 }

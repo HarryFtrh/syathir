@@ -6,12 +6,14 @@ use syathir_core::{Result, SyathirError};
 
 use crate::provider::constant_time_compare;
 
+/// Trait defining `Hasher` behavior for hasher.
 pub trait Hasher: Send + Sync {
     fn hash(&self, password: &str) -> Result<String>;
 
     fn verify(&self, hash_or_plain: &str, password: &str) -> bool;
 }
 
+/// `Argon2Hasher` type for hasher.
 #[derive(Clone)]
 pub struct Argon2Hasher {
     params: argon2::Params,
@@ -106,6 +108,19 @@ pub fn verify_password(hash_or_plain: &str, password: &str) -> bool {
     Argon2Hasher::default().verify(hash_or_plain, password)
 }
 
+fn hash_concurrency_semaphore() -> &'static tokio::sync::Semaphore {
+    static SEM: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    SEM.get_or_init(|| {
+        let default_permits = std::thread::available_parallelism()
+            .map_or(2, std::num::NonZeroUsize::get)
+            .clamp(1, 8);
+        let permits = syathir_core::env_parse("AUTH_HASH_MAX_CONCURRENCY", default_permits)
+            .unwrap_or(default_permits)
+            .max(1);
+        tokio::sync::Semaphore::new(permits)
+    })
+}
+
 pub async fn hash_password_async(password: String) -> Result<String> {
     let max_len = max_password_len();
     if password.len() > max_len {
@@ -113,6 +128,10 @@ pub async fn hash_password_async(password: String) -> Result<String> {
             "Password exceeds maximum allowed length of {max_len} bytes"
         )));
     }
+    let _permit = hash_concurrency_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| SyathirError::Internal("password hashing semaphore closed".into()))?;
     tokio::task::spawn_blocking(move || hash_password(&password))
         .await
         .map_err(|e| SyathirError::Config(format!("password hashing task failed: {e}")))?
@@ -122,6 +141,9 @@ pub async fn verify_password_async(hash_or_plain: String, password: String) -> b
     if password.len() > max_password_len() {
         return false;
     }
+    let Ok(_permit) = hash_concurrency_semaphore().acquire().await else {
+        return false;
+    };
     tokio::task::spawn_blocking(move || verify_password(&hash_or_plain, &password))
         .await
         .unwrap_or(false)

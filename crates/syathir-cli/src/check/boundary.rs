@@ -399,7 +399,10 @@ impl<'a> ModuleBoundaryVisitor<'a> {
     }
 
     fn register_use_aliases(&mut self, uses: &[&syn::ItemUse]) {
-        loop {
+        // Bound fixpoint iterations so conflicting #[cfg(...)]-gated duplicate aliases
+        // targeting different modules can never oscillate infinitely.
+        let max_iters = uses.len().saturating_add(1);
+        for _ in 0..max_iters {
             let mut changed = false;
             for item_use in uses {
                 if item_use.leading_colon.is_some() {
@@ -669,14 +672,13 @@ pub(super) fn validate_module_boundaries_with(
         return;
     }
 
-    let entries = match fs::read_dir(&modules_dir) {
-        Ok(e) => e,
-        Err(_) => return,
+    let Ok(entries) = fs::read_dir(&modules_dir) else {
+        return;
     };
 
     let mut module_dirs: Vec<(String, std::path::PathBuf)> = Vec::new();
     for entry in entries.flatten() {
-        if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+        if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
             let path = entry.path();
             let mod_name = path
                 .file_name()

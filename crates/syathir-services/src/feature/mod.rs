@@ -11,6 +11,7 @@ use tokio::sync::RwLock;
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 pub type ResolverFn = Arc<dyn Fn(Option<String>) -> BoxFuture<Value> + Send + Sync>;
 
+/// Trait defining `FeatureDriver` behavior for feature.
 #[async_trait]
 pub trait FeatureDriver: Send + Sync {
     async fn get(&self, feature: &str, scope: Option<&str>) -> Option<Value>;
@@ -32,6 +33,7 @@ pub trait FeatureDriver: Send + Sync {
 
 type FeatureScopeMap = HashMap<Option<String>, Value>;
 
+/// Storage or driver implementation `MemoryFeatureDriver` for feature.
 #[derive(Default, Clone)]
 pub struct MemoryFeatureDriver {
     store: Arc<RwLock<HashMap<String, FeatureScopeMap>>>,
@@ -72,6 +74,7 @@ impl FeatureDriver for MemoryFeatureDriver {
 #[cfg(feature = "redis-feature")]
 pub const DEFAULT_REDIS_FEATURE_PREFIX: &str = "syathir:features";
 
+/// Storage or driver implementation `RedisFeatureDriver` for feature.
 #[cfg(feature = "redis-feature")]
 #[derive(Clone)]
 pub struct RedisFeatureDriver {
@@ -186,6 +189,7 @@ impl FeatureDriver for RedisFeatureDriver {
 #[cfg(feature = "database-feature")]
 pub const DEFAULT_FEATURE_TABLE: &str = "features";
 
+/// Storage or driver implementation `DatabaseFeatureDriver` for feature.
 #[cfg(feature = "database-feature")]
 #[derive(Clone)]
 pub struct DatabaseFeatureDriver {
@@ -298,7 +302,7 @@ impl FeatureDriver for DatabaseFeatureDriver {
                 sql.as_ref(),
                 [
                     feature.to_string().into(),
-                    scope_str.to_string().into(),
+                    scope_str.clone().into(),
                     val_str.into(),
                 ],
             ))
@@ -328,6 +332,7 @@ impl FeatureDriver for DatabaseFeatureDriver {
     }
 }
 
+/// `FeatureManager` type for feature.
 #[derive(Clone)]
 pub struct FeatureManager {
     driver: Arc<dyn FeatureDriver>,
@@ -472,7 +477,7 @@ impl FeatureManager {
         };
 
         if let Some(res) = resolver {
-            let computed = res(sc.map(|s| s.to_string())).await;
+            let computed = res(sc.map(std::string::ToString::to_string)).await;
             return Some(computed);
         }
 
@@ -556,6 +561,7 @@ impl FeatureManager {
     }
 }
 
+/// `FeatureFake` type for feature.
 pub struct FeatureFake {
     manager: FeatureManager,
 }
@@ -664,6 +670,7 @@ impl FeatureFake {
     }
 }
 
+/// `Feature` type for feature.
 pub struct Feature;
 
 impl Feature {
@@ -684,7 +691,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for FeatureManager {
         parts: &mut axum::http::request::Parts,
         _state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
-        parts.extensions.get::<FeatureManager>().cloned().ok_or((
+        parts.extensions.get::<Self>().cloned().ok_or((
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             "FeatureManager extension missing — call app.with_feature_flags(features)",
         ))

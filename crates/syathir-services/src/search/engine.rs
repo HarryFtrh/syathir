@@ -136,6 +136,7 @@ pub(crate) fn composite_storage_id(doc_id: &str, tenant_id: Option<&str>) -> Str
     }
 }
 
+/// Trait defining `SearchEngine` behavior for engine.
 #[async_trait]
 pub trait SearchEngine: Send + Sync {
     fn name(&self) -> &'static str;

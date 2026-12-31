@@ -8,6 +8,7 @@ use super::{db_err, exec};
 use crate::db::{Backend, Db};
 use crate::driver::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
 
+/// `SqlSeeder` type for seeder.
 #[derive(Debug, Clone)]
 pub struct SqlSeeder {
     dir: PathBuf,
@@ -103,8 +104,7 @@ impl SqlSeeder {
     async fn discover_async(&self) -> Result<Vec<(String, PathBuf)>> {
         let is_dir = tokio::fs::metadata(&self.dir)
             .await
-            .map(|m| m.is_dir())
-            .unwrap_or(false);
+            .is_ok_and(|m| m.is_dir());
         if !is_dir {
             return Ok(Vec::new());
         }
@@ -124,7 +124,8 @@ impl SqlSeeder {
     }
 
     pub async fn run(&self, db: &Db, force: bool) -> Result<Vec<String>> {
-        let lock_key = migrator_lock_key_async(&[self.dir.join("__syathir_seed__")]).await;
+        let table = self.validated_table()?;
+        let lock_key = migrator_lock_key_async(&format!("{table}:__syathir_seed__")).await;
         let lock = acquire_migration_lock(db, lock_key).await?;
         let res = self.run_unlocked(db, force).await;
         lock.release().await;

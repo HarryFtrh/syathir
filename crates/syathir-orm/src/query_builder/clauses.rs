@@ -8,7 +8,7 @@ use super::types::{
 };
 use super::{GlobalScope, QueryBuilder};
 
-impl<'a> QueryBuilder<'a> {
+impl QueryBuilder<'_> {
     pub fn with_cte(mut self, name: &str, cte_sql: &str, params: Vec<Value>) -> Self {
         self.ctes.push(CteClause {
             name: name.to_string(),
@@ -156,7 +156,7 @@ impl<'a> QueryBuilder<'a> {
         match resolved {
             Ok((rt, fk, oc, al, base, scope_sql)) => {
                 if self.columns.is_empty() && self.raw_selects.is_empty() {
-                    self.columns.push(format!("{base}.*"));
+                    self.raw_selects.push(format!("{base}.*"));
                 }
                 self.raw_selects.push(format!(
                     "(SELECT COUNT(*) FROM {rt} WHERE {rt}.{fk} = {base}.{oc}{scope_sql}) AS {al}"
@@ -255,7 +255,7 @@ impl<'a> QueryBuilder<'a> {
     fn preserve_base_star(&mut self) {
         if self.columns.is_empty() && self.raw_selects.is_empty() {
             if let Ok(base) = self.table_qualifier() {
-                self.columns.push(format!("{base}.*"));
+                self.raw_selects.push(format!("{base}.*"));
             }
         }
     }

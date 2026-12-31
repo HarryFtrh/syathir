@@ -452,3 +452,111 @@ async fn cursor_paginate_and_cursor_paginate_asc_preserve_or_clause_precedence()
     );
     assert!(!a2.has_more);
 }
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn query_builder_sum_decimal_and_avg_decimal_preserve_exact_precision() {
+    let db = crate::Db::memory().await.unwrap();
+    db.exec(
+        "CREATE TABLE ledger (id INTEGER PRIMARY KEY, amount NUMERIC NOT NULL)",
+        (),
+    )
+    .await
+    .unwrap();
+    db.exec(
+        "INSERT INTO ledger (id, amount) VALUES (1, 100000.25), (2, 200000.50)",
+        (),
+    )
+    .await
+    .unwrap();
+
+    let total = db.table("ledger").sum_decimal("amount").await.unwrap();
+    assert_eq!(total.round(2).to_string(), "300000.75");
+
+    let empty_total = db
+        .table("ledger")
+        .where_eq("id", 999)
+        .sum_decimal("amount")
+        .await
+        .unwrap();
+    assert_eq!(empty_total, crate::Decimal::zero());
+
+    let avg = db
+        .table("ledger")
+        .avg_decimal("amount")
+        .await
+        .unwrap()
+        .expect("avg should exist");
+    assert_eq!(avg.round(3).to_string(), "150000.375");
+
+    let empty_avg = db
+        .table("ledger")
+        .where_eq("id", 999)
+        .avg_decimal("amount")
+        .await
+        .unwrap();
+    assert!(empty_avg.is_none());
+}
+
+#[tokio::test]
+async fn reserved_keyword_table_supports_with_count_and_window_and_update_many_rejects_limit() {
+    let db = Db::memory().await.unwrap();
+    db.exec(
+        r#"CREATE TABLE "order" (id INTEGER PRIMARY KEY, group_key TEXT NOT NULL)"#,
+        (),
+    )
+    .await
+    .unwrap();
+    db.exec(
+        "CREATE TABLE order_items (id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL)",
+        (),
+    )
+    .await
+    .unwrap();
+    db.exec(
+        r#"INSERT INTO "order" (id, group_key) VALUES (1, 'a'), (2, 'a')"#,
+        (),
+    )
+    .await
+    .unwrap();
+    db.exec(
+        "INSERT INTO order_items (id, order_id) VALUES (10, 1), (11, 1), (12, 2)",
+        (),
+    )
+    .await
+    .unwrap();
+
+    let count_rows = db
+        .table("order")
+        .with_count("order_items", "order_id", "id", "items_count")
+        .order_asc("id")
+        .rows()
+        .await
+        .unwrap();
+    assert_eq!(count_rows.len(), 2);
+    assert_eq!(count_rows[0].try_get::<i64>("", "items_count").unwrap(), 2);
+    assert_eq!(count_rows[1].try_get::<i64>("", "items_count").unwrap(), 1);
+
+    let win_rows = db
+        .table("order")
+        .select_row_number(&["group_key"], &[("id", "ASC")], "rn")
+        .order_asc("id")
+        .rows()
+        .await
+        .unwrap();
+    assert_eq!(win_rows.len(), 2);
+    assert_eq!(win_rows[0].try_get::<i64>("", "rn").unwrap(), 1);
+    assert_eq!(win_rows[1].try_get::<i64>("", "rn").unwrap(), 2);
+
+    let err = db
+        .table("order")
+        .limit(1)
+        .update_many(
+            "id",
+            &["group_key"],
+            &[(1i64.into_param(), vec!["b".into_param()])],
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, syathir_core::SyathirError::Database(_)));
+}

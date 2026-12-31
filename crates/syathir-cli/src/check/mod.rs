@@ -103,7 +103,7 @@ impl CheckConfig {
                 match key {
                     "modules_dir" if !unquoted.is_empty() => cfg.modules_dir = unquoted.to_string(),
                     "migrations_dir" if !unquoted.is_empty() => {
-                        cfg.migrations_dir = unquoted.to_string()
+                        cfg.migrations_dir = unquoted.to_string();
                     }
                     "tests_dir" if !unquoted.is_empty() => cfg.tests_dir = unquoted.to_string(),
                     "require_tests" => cfg.require_tests = unquoted.eq_ignore_ascii_case("true"),
@@ -188,7 +188,7 @@ pub(crate) fn collect_rs_files_excluding(
             if exclude.is_some_and(|ex| p == ex) {
                 continue;
             }
-            if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+            if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
                 collect_rs_files_excluding(&p, exclude, out);
             } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
                 out.push(p);

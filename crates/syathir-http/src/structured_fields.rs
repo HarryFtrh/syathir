@@ -1,5 +1,6 @@
 use syathir_core::{Result, SyathirError};
 
+/// Enumeration of `SfItem` variants for structured fields.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SfItem {
     Integer(i64),
@@ -13,8 +14,8 @@ pub enum SfItem {
 impl SfItem {
     pub fn serialize(&self) -> String {
         match self {
-            SfItem::Integer(i) => i.to_string(),
-            SfItem::Decimal(d) => {
+            Self::Integer(i) => i.to_string(),
+            Self::Decimal(d) => {
                 let finite = if d.is_finite() { *d } else { 0.0 };
                 let s = format!("{finite:.3}");
 
@@ -25,7 +26,7 @@ impl SfItem {
                     s.to_string()
                 }
             }
-            SfItem::String(s) => {
+            Self::String(s) => {
                 let mut escaped = String::with_capacity(s.len());
                 for ch in s.chars() {
                     if !ch.is_ascii() || (ch as u8) < 0x20 || (ch as u8) >= 0x7f {
@@ -39,19 +40,20 @@ impl SfItem {
                 }
                 format!("\"{escaped}\"")
             }
-            SfItem::Token(t) => t.clone(),
-            SfItem::ByteSequence(b) => {
+            Self::Token(t) => t.clone(),
+            Self::ByteSequence(b) => {
                 use base64::engine::general_purpose::STANDARD;
                 use base64::Engine;
                 let b64 = STANDARD.encode(b);
                 format!(":{b64}:")
             }
-            SfItem::Boolean(true) => "?1".to_string(),
-            SfItem::Boolean(false) => "?0".to_string(),
+            Self::Boolean(true) => "?1".to_string(),
+            Self::Boolean(false) => "?0".to_string(),
         }
     }
 }
 
+/// `SfValue` type for structured fields.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SfValue {
     pub item: SfItem,
@@ -79,7 +81,7 @@ impl SfValue {
     fn serialize_parameters(&self) -> String {
         let mut out = String::new();
         for (k, v) in &self.parameters {
-            if let SfItem::Boolean(true) = v {
+            if matches!(v, SfItem::Boolean(true)) {
                 out.push(';');
                 out.push_str(k);
             } else {
@@ -99,6 +101,7 @@ impl SfValue {
     }
 }
 
+/// `SfDictionary` type for structured fields.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SfDictionary {
     pub entries: Vec<(String, SfValue)>,
@@ -112,10 +115,11 @@ impl SfDictionary {
     }
 
     pub fn insert(&mut self, key: impl Into<String>, value: SfValue) {
+        const MAX_SF_DICT_ENTRIES: usize = 512;
         let key = key.into();
         if let Some(existing) = self.entries.iter_mut().find(|(k, _)| *k == key) {
             existing.1 = value;
-        } else {
+        } else if self.entries.len() < MAX_SF_DICT_ENTRIES {
             self.entries.push((key, value));
         }
     }
@@ -143,6 +147,7 @@ impl SfDictionary {
     }
 }
 
+/// `SfList` type for structured fields.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SfList {
     pub items: Vec<SfValue>,
@@ -160,12 +165,13 @@ impl SfList {
     pub fn serialize(&self) -> String {
         self.items
             .iter()
-            .map(|i| i.serialize())
+            .map(SfValue::serialize)
             .collect::<Vec<_>>()
             .join(", ")
     }
 }
 
+/// `SfParser` type for structured fields.
 pub struct SfParser<'a> {
     input: &'a str,
     pos: usize,

@@ -14,6 +14,7 @@ use tokio::sync::RwLock;
 
 pub const HEALTH_JSON_MIME: &str = "application/health+json";
 
+/// Variants representing `HealthStatus` in health.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HealthStatus {
@@ -35,6 +36,7 @@ impl HealthStatus {
     }
 }
 
+/// `ComponentHealth` type for health.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ComponentHealth {
     pub status: HealthStatus,
@@ -48,6 +50,7 @@ pub struct ComponentHealth {
 type CheckFuture = Pin<Box<dyn Future<Output = std::result::Result<Option<Value>, String>> + Send>>;
 type CheckFn = Box<dyn Fn() -> CheckFuture + Send + Sync>;
 
+/// `HealthCheckRegistry` type for health.
 #[derive(Clone)]
 pub struct HealthCheckRegistry {
     checks: Arc<RwLock<HashMap<String, Arc<CheckFn>>>>,
@@ -220,6 +223,7 @@ impl HealthCheckRegistry {
     }
 }
 
+/// Response or result type `HealthReport` for health.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HealthReport {
     pub status: HealthStatus,
@@ -425,8 +429,10 @@ mod tests {
             ComponentHealth {
                 status: HealthStatus::Down,
                 latency_ms: 12,
-                message: Some("Connection refused to postgres://admin:pw@10.0.0.9:5432/app".into()),
-                details: Some(json!({ "host": "10.0.0.9" })),
+                message: Some(
+                    "Connection refused to postgres://admin:pw@192.0.2.9:5432/app".into(),
+                ),
+                details: Some(json!({ "host": "192.0.2.9" })),
             },
         );
         checks.insert(
@@ -450,7 +456,7 @@ mod tests {
             .message
             .as_deref()
             .unwrap()
-            .contains("10.0.0.9"));
+            .contains("192.0.2.9"));
         assert!(dev.checks["storage"].details.is_some());
 
         let prod = report.redact_for_env(true);
@@ -462,7 +468,7 @@ mod tests {
         assert!(prod.checks["storage"].message.is_none());
         assert!(prod.checks["storage"].details.is_none());
         let serialized = serde_json::to_string(&prod).unwrap();
-        assert!(!serialized.contains("10.0.0.9"));
+        assert!(!serialized.contains("192.0.2.9"));
         assert!(!serialized.contains("/var/lib/secret-uploads"));
     }
 }

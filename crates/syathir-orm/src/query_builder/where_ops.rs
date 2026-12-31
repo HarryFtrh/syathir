@@ -8,7 +8,7 @@ use super::types::{
 };
 use super::{QueryBuilder, WhereGroup};
 
-impl<'a> QueryBuilder<'a> {
+impl QueryBuilder<'_> {
     pub fn where_eq(mut self, col: &str, val: impl IntoParam) -> Self {
         self.wheres.push(WhereClause::Op {
             or: false,
@@ -426,5 +426,43 @@ impl<'a> QueryBuilder<'a> {
             key: key.to_string(),
         });
         self
+    }
+
+    /// Type-checked equality predicate using a compile-time [`crate::Column`] constant
+    /// (e.g. `Order::C_STATUS`) so column typos and type mismatches fail at compile time.
+    pub fn where_col_eq<M, T, P: crate::CompatibleParam<T>>(
+        self,
+        col: crate::Column<M, T>,
+        val: P,
+    ) -> Self {
+        self.where_eq(col.name, val)
+    }
+
+    /// Type-checked inequality predicate using a compile-time [`crate::Column`] constant.
+    pub fn where_col_ne<M, T, P: crate::CompatibleParam<T>>(
+        self,
+        col: crate::Column<M, T>,
+        val: P,
+    ) -> Self {
+        self.where_ne(col.name, val)
+    }
+
+    /// Type-checked `IN (...)` predicate using a compile-time [`crate::Column`] constant.
+    pub fn where_col_in<M, T, I, P>(self, col: crate::Column<M, T>, vals: I) -> Self
+    where
+        I: IntoIterator<Item = P>,
+        P: crate::CompatibleParam<T>,
+    {
+        self.where_in(col.name, vals)
+    }
+
+    /// Ascending `ORDER BY` using a compile-time [`crate::Column`] constant.
+    pub fn order_col_asc<M, T>(self, col: crate::Column<M, T>) -> Self {
+        self.order_asc(col.name)
+    }
+
+    /// Descending `ORDER BY` using a compile-time [`crate::Column`] constant.
+    pub fn order_col_desc<M, T>(self, col: crate::Column<M, T>) -> Self {
+        self.order_desc(col.name)
     }
 }

@@ -8,8 +8,8 @@ pub use fake::NotifierFake;
 #[cfg(feature = "database-notification")]
 pub use channels::SqlDatabaseChannel;
 pub use channels::{
-    CustomChannel, DatabaseChannel, LogDatabase, LogWebhookChannel, MemoryDatabase,
-    MemoryWebhookChannel, WebhookChannel,
+    BroadcastChannel, BroadcastPublisher, CustomChannel, DatabaseChannel, LogDatabase,
+    LogWebhookChannel, MemoryDatabase, MemoryWebhookChannel, WebhookChannel,
 };
 #[cfg(feature = "http-client")]
 pub use channels::{
@@ -26,7 +26,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Notifier {
         parts: &mut axum::http::request::Parts,
         _state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
-        parts.extensions.get::<Notifier>().cloned().ok_or((
+        parts.extensions.get::<Self>().cloned().ok_or((
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             "Notifier extension missing — call app.with_notifier(notifier)",
         ))
@@ -296,5 +296,48 @@ mod tests {
         let rows = db_store.for_user("88").await;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].data["allowed"], true);
+    }
+
+    struct RealtimeOrderAlert;
+
+    #[async_trait]
+    impl Notification for RealtimeOrderAlert {
+        fn via(&self) -> Vec<Channel> {
+            vec![Channel::Database, Channel::Broadcast]
+        }
+
+        async fn to_database(&self, _notifiable: &dyn Notifiable) -> Result<Option<Value>> {
+            Ok(Some(json!({ "event": "order.paid", "order_id": 42 })))
+        }
+    }
+
+    #[tokio::test]
+    async fn test_broadcast_channel_fans_out_with_database() {
+        let db_store = MemoryDatabase::new();
+        let published =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, String, Value)>::new()));
+        let sink = published.clone();
+        let broadcast = BroadcastChannel::with_callback(move |ch, ev, payload| {
+            sink.lock()
+                .unwrap()
+                .push((ch.to_string(), ev.to_string(), payload));
+        });
+
+        let notifier = Notifier::new()
+            .with_database(db_store.clone())
+            .with_broadcast(std::sync::Arc::new(broadcast));
+
+        let user = User {
+            id: 77,
+            email: "u77@x.com".into(),
+        };
+        notifier.send(&user, RealtimeOrderAlert).await.unwrap();
+
+        assert_eq!(db_store.for_user("77").await.len(), 1);
+        let events = published.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, "private-user.77");
+        assert_eq!(events[0].1, "order.paid");
+        assert_eq!(events[0].2["order_id"], 42);
     }
 }

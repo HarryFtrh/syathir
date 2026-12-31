@@ -19,6 +19,7 @@ use super::{SignalWaitResult, WorkflowOutcome, WorkflowState, WorkflowStatus};
 type CompensationHook =
     Box<dyn FnOnce() -> std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync>;
 
+/// `WorkflowContext` type for runner.
 #[derive(Clone)]
 pub struct WorkflowContext {
     store: Arc<dyn WorkflowStore>,
@@ -211,6 +212,7 @@ impl WorkflowContext {
     }
 }
 
+/// `WorkflowRunner` type for runner.
 #[derive(Clone)]
 pub struct WorkflowRunner {
     store: Arc<dyn WorkflowStore>,
@@ -307,82 +309,12 @@ impl WorkflowRunner {
                 .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
                 .clone()
         };
-        struct RunLockCleaner {
-            map: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
-            id: String,
-        }
-        impl Drop for RunLockCleaner {
-            fn drop(&mut self) {
-                if let Ok(mut map) = self.map.try_lock() {
-                    if map
-                        .get(&self.id)
-                        .is_some_and(|entry| Arc::strong_count(entry) <= 1)
-                    {
-                        map.remove(&self.id);
-                    }
-                } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                    let map = self.map.clone();
-                    let id = self.id.clone();
-                    handle.spawn(async move {
-                        let mut guard = map.lock().await;
-                        if guard
-                            .get(&id)
-                            .is_some_and(|entry| Arc::strong_count(entry) <= 1)
-                        {
-                            guard.remove(&id);
-                        }
-                    });
-                }
-            }
-        }
         let _cleaner = RunLockCleaner {
             map: self.active_runs.clone(),
             id: workflow_id.to_string(),
         };
         let _run_guard = run_lock.lock_owned().await;
 
-        struct DistributedLockGuard {
-            driver: Arc<dyn WorkflowLockDriver>,
-            key: String,
-            owner: String,
-            renewal: Option<tokio::task::JoinHandle<()>>,
-            released: bool,
-        }
-        impl DistributedLockGuard {
-            async fn release(mut self) {
-                if let Some(handle) = self.renewal.take() {
-                    handle.abort();
-                    let _ = handle.await;
-                }
-                // Only mark released after the driver call completes so that a
-                // cancellation mid-release still lets `Drop` schedule cleanup.
-                if let Err(err) = self.driver.release(&self.key, &self.owner).await {
-                    tracing::warn!(
-                        lock_key = %self.key,
-                        error = %err,
-                        "Failed to release distributed workflow lock"
-                    );
-                }
-                self.released = true;
-            }
-        }
-        impl Drop for DistributedLockGuard {
-            fn drop(&mut self) {
-                if let Some(handle) = self.renewal.take() {
-                    handle.abort();
-                }
-                if !self.released {
-                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                        let driver = self.driver.clone();
-                        let key = self.key.clone();
-                        let owner = self.owner.clone();
-                        handle.spawn(async move {
-                            let _ = driver.release(&key, &owner).await;
-                        });
-                    }
-                }
-            }
-        }
         let (dist_guard, mut lock_lost_rx) = if let Some(ref driver) = self.distributed_lock {
             let lock_key = format!("syathir:workflow:lock:{workflow_id}");
             // Fresh per-acquisition fencing token so stale holders can never extend or release a newer lease.
@@ -574,5 +506,151 @@ impl WorkflowRunner {
             guard.release().await;
         }
         result
+    }
+}
+
+struct RunLockCleaner {
+    map: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    id: String,
+}
+
+impl Drop for RunLockCleaner {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.map.try_lock() {
+            if map
+                .get(&self.id)
+                .is_some_and(|entry| Arc::strong_count(entry) <= 1)
+            {
+                map.remove(&self.id);
+            }
+        } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let map = self.map.clone();
+            let id = self.id.clone();
+            handle.spawn(async move {
+                let mut guard = map.lock().await;
+                if guard
+                    .get(&id)
+                    .is_some_and(|entry| Arc::strong_count(entry) <= 1)
+                {
+                    guard.remove(&id);
+                }
+            });
+        }
+    }
+}
+
+struct DistributedLockGuard {
+    driver: Arc<dyn WorkflowLockDriver>,
+    key: String,
+    owner: String,
+    renewal: Option<tokio::task::JoinHandle<()>>,
+    released: bool,
+}
+
+impl DistributedLockGuard {
+    async fn release(mut self) {
+        if let Some(handle) = self.renewal.take() {
+            handle.abort();
+            let _ = handle.await;
+        }
+        // Only mark released after the driver call completes so that a
+        // cancellation mid-release still lets `Drop` schedule cleanup.
+        if let Err(err) = self.driver.release(&self.key, &self.owner).await {
+            tracing::warn!(
+                lock_key = %self.key,
+                error = %err,
+                "Failed to release distributed workflow lock"
+            );
+        }
+        self.released = true;
+    }
+}
+
+impl Drop for DistributedLockGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.renewal.take() {
+            handle.abort();
+        }
+        if !self.released {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let driver = self.driver.clone();
+                let key = self.key.clone();
+                let owner = self.owner.clone();
+                handle.spawn(async move {
+                    let _ = driver.release(&key, &owner).await;
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn workflow_runner_memoizes_completed_steps_and_compensates_in_reverse() {
+        let store = Arc::new(MemoryWorkflowStore::new());
+        let runner = WorkflowRunner::new(store.clone());
+
+        let step1_runs = Arc::new(AtomicUsize::new(0));
+        let comp_log = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+
+        let s1 = step1_runs.clone();
+        let c1 = comp_log.clone();
+        let c2 = comp_log.clone();
+
+        let outcome = runner
+            .run("wf-saga-1", "checkout", move |ctx| {
+                let s1 = s1.clone();
+                let c1 = c1.clone();
+                let c2 = c2.clone();
+                async move {
+                    let reserved: String = ctx
+                        .step_with_compensation(
+                            "reserve_stock",
+                            || {
+                                let s1 = s1.clone();
+                                async move {
+                                    s1.fetch_add(1, Ordering::SeqCst);
+                                    Ok("res-1".to_string())
+                                }
+                            },
+                            move || {
+                                let c1 = c1.clone();
+                                async move {
+                                    c1.lock().await.push("undo_stock".into());
+                                    Ok(())
+                                }
+                            },
+                        )
+                        .await?;
+                    assert_eq!(reserved, "res-1");
+
+                    ctx.step_with_compensation(
+                        "charge_card",
+                        || async { Ok("chg-1".to_string()) },
+                        move || {
+                            let c2 = c2.clone();
+                            async move {
+                                c2.lock().await.push("undo_card".into());
+                                Ok(())
+                            }
+                        },
+                    )
+                    .await?;
+
+                    Err::<WorkflowOutcome<()>, _>(SyathirError::Internal("shipping failed".into()))
+                }
+            })
+            .await;
+
+        assert!(outcome.is_err());
+        assert_eq!(step1_runs.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            *comp_log.lock().await,
+            vec!["undo_card".to_string(), "undo_stock".to_string()]
+        );
     }
 }

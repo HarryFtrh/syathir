@@ -4,6 +4,7 @@ use super::defaults::*;
 use super::EnvSource;
 use crate::error::Result;
 
+/// Configuration options for `DatabaseConfig` in data.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DatabaseConfig {
     pub url: Option<String>,
@@ -107,6 +108,7 @@ impl Default for DatabaseConfig {
     }
 }
 
+/// Configuration options for `QueueConfig` in data.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueueConfig {
     pub driver: String,
@@ -150,6 +152,7 @@ impl Default for QueueConfig {
     }
 }
 
+/// Configuration options for `StorageConfig` in data.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StorageConfig {
     pub default_disk: String,
@@ -175,6 +178,7 @@ impl Default for StorageConfig {
     }
 }
 
+/// Configuration options for `CacheConfig` in data.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CacheConfig {
     pub driver: String,
@@ -215,6 +219,7 @@ impl Default for CacheConfig {
     }
 }
 
+/// Configuration options for `SearchConfig` in data.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SearchConfig {
     pub driver: String,
@@ -235,12 +240,18 @@ impl std::fmt::Debug for SearchConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SearchConfig")
             .field("driver", &self.driver)
-            .field("meilisearch_host", &self.meilisearch_host)
+            .field(
+                "meilisearch_host",
+                &crate::proxy::redact_url_credentials(&self.meilisearch_host),
+            )
             .field(
                 "meilisearch_api_key",
                 &self.meilisearch_api_key.as_ref().map(|_| "[REDACTED]"),
             )
-            .field("elasticsearch_url", &self.elasticsearch_url)
+            .field(
+                "elasticsearch_url",
+                &crate::proxy::redact_url_credentials(&self.elasticsearch_url),
+            )
             .field(
                 "elasticsearch_api_key",
                 &self.elasticsearch_api_key.as_ref().map(|_| "[REDACTED]"),
@@ -250,7 +261,10 @@ impl std::fmt::Debug for SearchConfig {
                 "elasticsearch_password",
                 &self.elasticsearch_password.as_ref().map(|_| "[REDACTED]"),
             )
-            .field("opensearch_url", &self.opensearch_url)
+            .field(
+                "opensearch_url",
+                &crate::proxy::redact_url_credentials(&self.opensearch_url),
+            )
             .field(
                 "opensearch_api_key",
                 &self.opensearch_api_key.as_ref().map(|_| "[REDACTED]"),
@@ -296,10 +310,9 @@ impl SearchConfig {
             opensearch_password: src
                 .var_non_empty("OPENSEARCH_PASSWORD")
                 .or_else(|| src.var_non_empty("OPENSEARCH_INITIAL_ADMIN_PASSWORD")),
-            opensearch_tls_insecure: src
-                .var("OPENSEARCH_TLS_INSECURE")
-                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-                .unwrap_or(false),
+            opensearch_tls_insecure: src.var("OPENSEARCH_TLS_INSECURE").is_some_and(|v| {
+                matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+            }),
         }
     }
 }

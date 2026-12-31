@@ -1,5 +1,6 @@
 use super::super::*;
 
+/// Request or input payload `VerifyEmailRequest` for verify.
 #[derive(Deserialize)]
 pub struct VerifyEmailRequest {
     pub token: String,

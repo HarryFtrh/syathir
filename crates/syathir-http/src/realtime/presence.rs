@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 use crate::realtime::broadcast::BroadcastHub;
 
+/// `PresenceMember` type for presence.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PresenceMember {
     pub user_id: String,
@@ -14,6 +15,7 @@ pub struct PresenceMember {
     pub connections: usize,
 }
 
+/// `PresenceDiff` type for presence.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PresenceDiff {
     pub channel: String,
@@ -29,6 +31,7 @@ impl PresenceDiff {
 
 const DEFAULT_MAX_PRESENCE_CHANNELS: usize = 10_000;
 
+/// `PresenceTracker` type for presence.
 #[derive(Clone)]
 pub struct PresenceTracker {
     channels: Arc<RwLock<HashMap<String, HashMap<String, PresenceMember>>>>,
@@ -66,16 +69,16 @@ impl PresenceTracker {
     ) -> PresenceDiff {
         let channel = channel.into();
         let user_id = user_id.into();
-        let mut guard = self.channels.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .channels
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !guard.contains_key(&channel) && guard.len() >= self.max_channels {
-            guard.retain(|_, room| !room.is_empty());
-            if guard.len() >= self.max_channels {
-                return PresenceDiff {
-                    channel,
-                    joins: Vec::new(),
-                    leaves: Vec::new(),
-                };
-            }
+            return PresenceDiff {
+                channel,
+                joins: Vec::new(),
+                leaves: Vec::new(),
+            };
         }
         let room = guard.entry(channel.clone()).or_default();
 
@@ -106,7 +109,10 @@ impl PresenceTracker {
     }
 
     pub fn leave(&self, channel: &str, user_id: &str) -> PresenceDiff {
-        let mut guard = self.channels.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .channels
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut leaves = Vec::new();
 
         if let Some(room) = guard.get_mut(channel) {
@@ -141,7 +147,10 @@ impl PresenceTracker {
     }
 
     pub fn list(&self, channel: &str) -> Vec<PresenceMember> {
-        let guard = self.channels.read().unwrap_or_else(|e| e.into_inner());
+        let guard = self
+            .channels
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut members: Vec<PresenceMember> = guard
             .get(channel)
             .map(|r| r.values().cloned().collect())
@@ -153,16 +162,15 @@ impl PresenceTracker {
     pub fn count(&self, channel: &str) -> usize {
         self.channels
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(channel)
-            .map(HashMap::len)
-            .unwrap_or(0)
+            .map_or(0, HashMap::len)
     }
 
     pub fn is_online(&self, channel: &str, user_id: &str) -> bool {
         self.channels
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(channel)
             .is_some_and(|r| r.contains_key(user_id))
     }
@@ -171,15 +179,8 @@ impl PresenceTracker {
         if diff.is_empty() {
             return;
         }
-        hub.publish(
-            &diff.channel,
-            "presence_diff",
-            json!({
-                "joins": diff.joins,
-                "leaves": diff.leaves,
-            }),
-        )
-        .await;
+        hub.publish(&diff.channel, "syathir:presence_diff", json!(diff))
+            .await;
     }
 }
 
@@ -191,7 +192,7 @@ mod tests {
     fn presence_refcounts_multiple_tabs_and_emits_diffs() {
         let tracker = PresenceTracker::new();
 
-        let d1 = tracker.join("invoice:102", "user-1", json!({ "name": "Budi" }));
+        let d1 = tracker.join("invoice:102", "user-1", json!({ "name": "Alice" }));
         assert_eq!(d1.joins.len(), 1);
         assert!(d1.leaves.is_empty());
         assert_eq!(tracker.count("invoice:102"), 1);
@@ -200,7 +201,7 @@ mod tests {
         let d2 = tracker.join(
             "invoice:102",
             "user-1",
-            json!({ "name": "Budi", "editing": true }),
+            json!({ "name": "Alice", "editing": true }),
         );
         assert!(d2.is_empty());
         assert_eq!(tracker.list("invoice:102")[0].connections, 2);
@@ -227,7 +228,8 @@ mod tests {
 
         let msg = rx.recv().await.unwrap();
         assert_eq!(msg.channel, "orders:live");
-        assert_eq!(msg.event, "presence_diff");
+        assert_eq!(msg.event, "syathir:presence_diff");
+        assert_eq!(msg.data["channel"], "orders:live");
         assert_eq!(msg.data["joins"][0]["user_id"], "staff-7");
     }
 }

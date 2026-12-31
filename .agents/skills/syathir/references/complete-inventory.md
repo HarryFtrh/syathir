@@ -1,0 +1,488 @@
+# Syathir v3.2.0 — Complete Auto-Generated Source & Symbol Inventory
+
+Generated directly from `crates/*/src/**/*.rs` so any agent can locate every module, public symbol, macro, and environment variable without guessing.
+
+## 1. Proc Macros & Declarative Macros
+
+- Declarative macros: `define_module!`, `define_routes!`, `define_policy!`, `embed_assets!`, `fields!`
+
+## 2. All Environment Variables (316 total)
+
+`ACME_CACHE_DIR`, `ACME_DOMAINS`, `ACME_EMAIL`, `ACME_PRODUCTION`, `ALERT_MEMORY_MAX_EVENTS`, `ALERT_WEBHOOK_TIMEOUT_SECS`, `APP_BODY_LIMIT_BYTES`, `APP_DOMAIN`, `APP_ENV`, `APP_KEY`, `APP_KEY_PREVIOUS`, `APP_LOCALE`, `APP_NAME`, `APP_PREVIOUS_KEYS`, `APP_ROOT`, `APP_TRUSTED_PROXIES`, `APP_URL`, `APP_WELCOME_PAGE`, `AUDIT_LOG_DEFAULT_LIMIT`, `AUDIT_LOG_TABLE`, `AUTH_ACCESS_TOKEN_TTL_SECS`, `AUTH_CLEAR_SITE_DATA`, `AUTH_COOKIE_NAME`, `AUTH_DRIVER`, `AUTH_EXPOSE_RESET_TOKEN`, `AUTH_HASH_MAX_CONCURRENCY`, `AUTH_IDENTITY_PREFIX`, `AUTH_MAX_PASSWORD_LEN`, `AUTH_MIN_PASSWORD_LENGTH`, `AUTH_MOUNT_PREFIX`, `AUTH_OAUTH_MAX_STATES`, `AUTH_OAUTH_STATES_TABLE`, `AUTH_OAUTH_STATE_REDIS_PREFIX`, `AUTH_PASSKEY_MAX_CHALLENGES`, `AUTH_PREFIX`, `AUTH_RBAC_CACHE_MAX_ENTRIES`, `AUTH_RBAC_CACHE_TTL_SECS`, `AUTH_RBAC_REDIS_PREFIX`, `AUTH_REFRESH_REDIS_PREFIX`, `AUTH_REFRESH_TOKENS_TABLE`, `AUTH_REFRESH_TOKEN_TTL_SECS`, `AUTH_SESSION_REVOKED_RETENTION_DAYS`, `AUTH_THROTTLE_LOCKOUT_SECS`, `AUTH_THROTTLE_MAX_ATTEMPTS`, `AUTH_THROTTLE_WINDOW_SECS`, `AWS_ACCESS_KEY_ID`, `AWS_BUCKET`, `AWS_DEFAULT_REGION`, `AWS_ENDPOINT`, `AWS_ENDPOINT_URL`, `AWS_REGION`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_USE_PATH_STYLE_ENDPOINT`, `BROADCAST_CLUSTER_CONCURRENCY`, `BROADCAST_MAX_CHANNELS`, `BROADCAST_REDIS_PREFIX`, `CACHE_DRIVER`, `CACHE_MEMORY_MAX_BYTES`, `CACHE_MEMORY_MAX_ENTRIES`, `CACHE_TABLE`, `CACHE_TAG_VERSION_TTL_SECS`, `CH_FEDERATED_TABLE`, `CLICKHOUSE_ASYNC_INSERT`, `CLICKHOUSE_BATCH_SIZE`, `CLICKHOUSE_DB`, `CLICKHOUSE_FLUSH_SECS`, `CLICKHOUSE_MAX_RESPONSE_BYTES`, `CLICKHOUSE_MAX_RETRIES`, `CLICKHOUSE_MIGRATIONS_TABLE`, `CLICKHOUSE_PASSWORD`, `CLICKHOUSE_TIMEOUT_SECS`, `CLICKHOUSE_URL`, `CLICKHOUSE_USER`, `CLICKHOUSE_WAIT_FOR_ASYNC_INSERT`, `CORS_ALLOWED_ORIGINS`, `CORS_DEV_ORIGINS`, `CSRF_COOKIE_DOMAIN`, `CSRF_COOKIE_NAME`, `CSRF_COOKIE_PATH`, `CSRF_COOKIE_SAME_SITE`, `CSRF_HEADER_NAME`, `CWEBP_BIN`, `CWEBP_MAX_CONCURRENCY`, `CWEBP_MAX_OUTPUT_BYTES`, `CWEBP_TIMEOUT_SECS`, `DATABASE_READ_URL`, `DATABASE_REPLICA_URL`, `DATABASE_REPLICA_URLS`, `DATABASE_URL`, `DB_AUTO_ENSURE_TABLES`, `DB_LOGGING`, `DB_PROFILER_MAX_ENTRIES`, `DB_PROFILER_N_PLUS_ONE`, `DB_PROFILER_SAMPLE_RATE`, `DB_SLOW_QUERY_MS`, `DB_SQLITE_BUSY_TIMEOUT_SECS`, `DB_SQLITE_FOREIGN_KEYS`, `DB_SQLITE_JOURNAL_MODE`, `ELASTICSEARCH_TIMEOUT_SECS`, `ETAG_MAX_BYTES`, `FEATURE_DRIVER`, `FLASH_PREVIOUS_SECRETS`, `FLASH_SECRET`, `GRPC_AUTH_TOKEN`, `GRPC_HOST`, `GRPC_PORT`, `HEALTH_CHECK_TIMEOUT_SECS`, `HTTP_CLIENT_MAX_BODY_BYTES`, `HTTP_CLIENT_MAX_REDIRECTS`, `HTTP_CLIENT_RETRY_DELAY_MS`, `HTTP_CLIENT_TIMEOUT_SECS`, `HTTP_DRAIN_TIMEOUT_SECS`, `HTTP_HEADER_READ_TIMEOUT_SECS`, `HTTP_MAX_CONCURRENT_REQUESTS`, `HTTP_MAX_CONNECTIONS`, `HTTP_PRE_DRAIN_DELAY_MS`, `HTTP_REQUEST_TIMEOUT_SECS`, `IDEMPOTENCY_MAX_BODY_BYTES`, `IDEMPOTENCY_MAX_ENTRIES`, `IDEMPOTENCY_MAX_REQUEST_BYTES`, `IDEMPOTENCY_MAX_TOTAL_BYTES`, `IDEMPOTENCY_PROCESSING_TTL_SECS`, `IDEMPOTENCY_REDIS_PREFIX`, `IDEMPOTENCY_TTL_SECS`, `INERTIA_SSR_ENABLED`, `INERTIA_SSR_MAX_BODY_BYTES`, `INERTIA_SSR_TIMEOUT_MS`, `INERTIA_SSR_URL`, `INERTIA_VERSION`, `INSPECTOR_CAPACITY`, `INSPECTOR_ENABLED`, `INSPECTOR_IGNORE_PATHS`, `INSPECTOR_PATH`, `INSPECTOR_RECORD_CONCURRENCY`, `LIMITER_DRIVER`, `LIMITER_KEY`, `LIMITER_MEMORY_MAX_ENTRIES`, `LIMITER_TABLE`, `LOG_FILE`, `LOG_FORMAT`, `LOG_LEVEL`, `LOG_ROTATE`, `MAILGUN_API_BASE`, `MAILGUN_DOMAIN`, `MAIL_API_KEY`, `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME`, `MAIL_HTTP_ENDPOINT`, `MAIL_HTTP_TIMEOUT_SECS`, `MAIL_MAX_ATTACHMENT_BYTES`, `MAIL_SMTP_TIMEOUT_SECS`, `MAINTENANCE_CACHE_MS`, `MAINTENANCE_DOWN_FILE`, `MEILISEARCH_API_KEY`, `MEILISEARCH_HOST`, `MEILISEARCH_KEY`, `MEILISEARCH_TIMEOUT_SECS`, `MEILISEARCH_URL`, `METRICS_MAX_CARDINALITY`, `METRICS_PATH`, `METRICS_PUBLIC`, `METRICS_SQL_PREFIX`, `METRICS_TOKEN`, `MIGRATIONS_TABLE`, `NDJSON_MAX_BYTES`, `NON_EXISTENT_KEY_XYZ`, `NON_EXISTENT_PORT_XYZ`, `NON_EXISTENT_REQUIRED_KEY_XYZ`, `NOTIFICATIONS_TABLE`, `OAUTH_HTTP_TIMEOUT_SECS`, `OAUTH_REQUIRE_STATE_COOKIE`, `OPENAPI_API_PREFIX`, `OPENAPI_DOCS_PATH`, `OPENAPI_ENABLED`, `OPENAPI_SCALAR_ASSET_URL`, `OPENAPI_SPEC_PATH`, `OPENAPI_SWAGGER_BUNDLE_URL`, `OPENAPI_SWAGGER_CSS_URL`, `OPENAPI_SWAGGER_PRESET_URL`, `OPENSEARCH_AWS_REGION`, `OPENSEARCH_AWS_SERVICE`, `OPENSEARCH_MAX_RETRIES`, `OPENSEARCH_TIMEOUT_SECS`, `OPS_TOKEN`, `ORM_FTS_LANGUAGE`, `ORM_MAX_PER_PAGE`, `ORM_MAX_SEARCH_CHARS`, `ORM_MAX_SEARCH_TOKENS`, `OTEL_CHANNEL_CAPACITY`, `OTEL_EXPORTER_OTLP_BATCH_SIZE`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_FLUSH_INTERVAL_MS`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, `OTEL_SERVICE_NAME`, `OUTBOX_LEASE_MS`, `PAGINATION_DEFAULT_PER_PAGE`, `PAGINATION_MAX_PER_PAGE`, `PASSKEY_CHALLENGE_TTL_SECS`, `PASSKEY_ORIGIN`, `PASSKEY_REQUIRE_UV`, `PASSKEY_RP_ID`, `PG_COPY_OUT_MAX_BYTES`, `PG_SOURCE_TABLE`, `POSTMARK_API_URL`, `PRESENCE_MAX_CHANNELS`, `PROBLEM_BASE_URI`, `PUBLIC_DIR`, `PUBLIC_URL_PREFIX`, `QUEUE_CONNECTION`, `QUEUE_DASHBOARD_TOKEN`, `QUEUE_DRIVER`, `QUEUE_FAILED_LIST_LIMIT`, `QUEUE_FAILED_TABLE`, `QUEUE_NAME`, `QUEUE_PREFIX`, `QUEUE_TABLE`, `QUEUE_VISIBILITY_TIMEOUT_SECS`, `RATE_LIMIT_DRIVER`, `RATE_LIMIT_FALLBACK_KEY`, `RATE_LIMIT_KEY`, `RATE_LIMIT_REDIS_PREFIX`, `RBAC_PERMISSIONS_TABLE`, `RBAC_ROLES_TABLE`, `RBAC_ROLE_PERMISSIONS_TABLE`, `RBAC_USERS_ID_COL`, `RBAC_USERS_ROLE_ID_COL`, `RBAC_USERS_TABLE`, `RBAC_USER_PERMISSIONS_TABLE`, `RBAC_USER_ROLES_TABLE`, `REDIS_CONNECT_TIMEOUT_SECS`, `REDIS_RESPONSE_TIMEOUT_SECS`, `REDIS_URL`, `RESEND_API_URL`, `RESERVED_SUBDOMAINS`, `RLS_SCOPE_GUC_PREFIX`, `RUST_MIGRATIONS_TABLE`, `S3_ACCESS_KEY_ID`, `S3_BUCKET`, `S3_CONNECT_TIMEOUT_SECS`, `S3_ENDPOINT`, `S3_LIST_MAX_KEYS`, `S3_LIST_MAX_PAGES`, `S3_MAX_GET_BYTES`, `S3_PATH_STYLE`, `S3_REGION`, `S3_SECRET_ACCESS_KEY`, `S3_SESSION_TOKEN`, `S3_TIMEOUT_SECS`, `SCHEDULE_DEAD_LETTERS_TABLE`, `SCHEDULE_LOCKS_TABLE`, `SCHEDULE_LOCK_DRIVER`, `SCHEDULE_LOCK_TTL_SECS`, `SCHEDULE_RUNS_TABLE`, `SEARCH_DB_MAX_CANDIDATES`, `SEARCH_DRIVER`, `SEARCH_ES_REFRESH`, `SEARCH_FTS_LANGUAGE`, `SEARCH_HTTP_POOL_IDLE`, `SEARCH_MAX_RESPONSE_BYTES`, `SEARCH_MEMORY_MAX_DOCS`, `SEARCH_TABLE`, `SEEDERS_TABLE`, `SERVICE_AUTH_TOKEN`, `SLACK_WEBHOOK_URL`, `SMTP_ALLOW_INSECURE_PLAINTEXT`, `SMTP_FROM`, `SMTP_HOST`, `SMTP_PASSWORD`, `SMTP_PORT`, `SMTP_STARTTLS`, `SMTP_USERNAME`, `SPA_API_PREFIX`, `SPA_FALLBACK_FILE`, `SPA_MAX_STATIC_BYTES`, `SQLITE_FILENAME`, `SQLITE_FLAGS`, `SQL_TRACE_MAX_ENTRIES`, `SSE_KEEP_ALIVE_SECS`, `SSE_MAX_CHANNELS`, `SSE_REPLAY_CAPACITY`, `SSE_REPLAY_MAX_BYTES`, `STORAGE_BASE_URL`, `STORAGE_DISK`, `STORAGE_MAX_STREAM_BYTES`, `STORAGE_ROOT`, `SYATHIR_BACKUP_MAX_BYTES`, `SYATHIR_LOCAL_PATH`, `SYATHIR_STRING_SCOPES`, `TELEGRAM_API_BASE`, `TRUSTED_PROXIES`, `TRUST_CLOUDFLARE_HEADERS`, `TRUST_PROXY_HEADERS`, `UPLOAD_ALLOW_OFFICE_MACROS`, `UPLOAD_ALLOW_PDF_ACTIVE_CONTENT`, `UPLOAD_MAX_FILE_SIZE`, `UPLOAD_MAX_IMAGE_HEIGHT`, `UPLOAD_MAX_IMAGE_PIXELS`, `UPLOAD_MAX_IMAGE_WIDTH`, `UPLOAD_MAX_IN_MEMORY_BYTES`, `UPLOAD_MAX_JPEG_TRAILING_BYTES`, `UPLOAD_MAX_ZIP_COMPRESSION_RATIO`, `UPLOAD_MAX_ZIP_ENTRIES`, `UPLOAD_MAX_ZIP_UNCOMPRESSED_BYTES`, `UPLOAD_MEMORY_THRESHOLD`, `UPLOAD_PDF_EOF_TAIL_BYTES`, `UPLOAD_SPOOL_DIR`, `VIEW_DIRS`, `VITE_DEV_SERVER_URL`, `WHATSAPP_API_BASE`, `WS_CLIENT_BUFFER_CAPACITY`, `WS_MAX_FRAME_BYTES`, `WS_REDIS_PREFIX`
+
+## 3. Complete File & Public Symbol Index by Crate
+
+Total production `.rs` files indexed: **446** across **9** crates.
+
+### `syathir` (11 files)
+
+- `crates/syathir/src/jobs.rs` — `enqueue`
+- `crates/syathir/src/lib.rs` — `boot`, `boot_with_config`, `boot_with_options`, `run`
+- `crates/syathir/src/prelude.rs`
+- `crates/syathir/src/testing/mod.rs` — `TestClient`, `TestResponse`, `refresh_database`, `refresh_database_embedded`, `refresh_database_url`
+- `crates/syathir/src/boot/auth_boot.rs`
+- `crates/syathir/src/boot/cli_cmds.rs`
+- `crates/syathir/src/boot/ext.rs` — `AppCoreExt`, `AppAuthExt`, `AppDatabaseExt`, `AppInertiaExt`, `AppQueueExt`, `AppNotifyExt`, `AppLimiterExt`, `AppI18nExt`, `AppTelemetryExt`, `RouteGroupAutoCrudExt` *(+1 more)*
+- `crates/syathir/src/boot/infra_boot.rs`
+- `crates/syathir/src/boot/mod.rs` — `BootOptions`, `AppBootExt`
+- `crates/syathir/src/boot/services_boot.rs`
+- `crates/syathir/src/boot/tests.rs`
+
+### `syathir-auth` (44 files)
+
+- `crates/syathir-auth/src/extract.rs` — `CurrentUser`, `AuthUser`, `RoleSpec`, `RequireRole`, `PermissionSpec`, `RequirePermission`, `PolicyRule`, `Authorized`, `MaybeUser`, `require_auth` *(+4 more)*
+- `crates/syathir-auth/src/gate.rs` — `Guard`, `GuestGuard`, `Gate`, `Policy`
+- `crates/syathir-auth/src/hasher.rs` — `Hasher`, `Argon2Hasher`, `max_password_len`, `hash_password`, `verify_password`, `hash_password_async`, `verify_password_async`
+- `crates/syathir-auth/src/jwks.rs` — `JwksKey`, `JwksSet`
+- `crates/syathir-auth/src/lib.rs` — `PasswordResetSender`, `Auth`, `validate_app_key`
+- `crates/syathir-auth/src/provider.rs` — `Credentials`, `UserRecord`, `UserProvider`, `constant_time_compare`, `MemoryUserProvider`, `DatabaseUserProvider`
+- `crates/syathir-auth/src/reset.rs` — `generate_reset_token_bound`, `verify_reset_token_bound`, `extract_token_email`, `generate_reset_token`, `verify_reset_token`
+- `crates/syathir-auth/src/session.rs` — `build_session_cookie_with_config`, `build_clear_session_cookie_with_config`, `build_session_cookie`, `build_clear_session_cookie`, `build_session_hint_cookie_with_config`, `build_clear_session_hint_cookie_with_config`, `build_session_hint_cookie`, `build_clear_session_hint_cookie`, `extract_session_token_with_name`, `extract_session_token`
+- `crates/syathir-auth/src/tests.rs`
+- `crates/syathir-auth/src/throttle.rs` — `ThrottleConfig`, `ThrottleStore`, `MemoryThrottleStore`, `DatabaseThrottleStore`, `RedisThrottleStore`, `LoginThrottler`
+- `crates/syathir-auth/src/user.rs` — `User`, `Authorizable`
+- `crates/syathir-auth/src/routes/mod.rs` — `router`, `OAuthMetadata`, `jwks_handler`, `oauth_metadata`, `IntrospectRequest`, `LoginRequest`, `ForgotPasswordRequest`, `ResetPasswordRequest`
+- `crates/syathir-auth/src/routes/tests.rs`
+- `crates/syathir-auth/src/routes/handlers/account.rs` — `forgot_password`, `reset_password`, `RegisterRequest`, `register`, `ChangePasswordRequest`, `change_password`
+- `crates/syathir-auth/src/routes/handlers/mod.rs`
+- `crates/syathir-auth/src/routes/handlers/refresh.rs` — `RefreshRequest`, `refresh_token`
+- `crates/syathir-auth/src/routes/handlers/session.rs` — `login`, `me`, `list_sessions`, `revoke_session`, `revoke_other_sessions`, `introspect`, `logout`, `logout_all`
+- `crates/syathir-auth/src/routes/security_handlers/mod.rs`
+- `crates/syathir-auth/src/routes/security_handlers/oauth.rs` — `oauth_authorize`, `OAuthCallbackRequest`, `oauth_callback`
+- `crates/syathir-auth/src/routes/security_handlers/passkey.rs` — `PasskeyRegisterStartRequest`, `passkey_register_start`, `PasskeyRegisterFinishRequest`, `passkey_register_finish`, `PasskeyLoginStartRequest`, `passkey_login_start`, `PasskeyLoginFinishRequest`, `passkey_login_finish`
+- `crates/syathir-auth/src/routes/security_handlers/totp.rs` — `TotpVerifyRequest`, `totp_setup`, `totp_verify`, `TotpDisableRequest`, `totp_disable`
+- `crates/syathir-auth/src/routes/security_handlers/verify.rs` — `VerifyEmailRequest`, `verify_email`
+- `crates/syathir-auth/src/passkey/mod.rs` — `CredParam`, `RelyingParty`, `PasskeyUser`, `AuthenticatorSelection`, `PasskeyRegistrationChallenge`, `AllowedCredential`, `PasskeyAuthenticationChallenge`, `StoredPasskeyCredential`, `verify_webauthn_assertion`, `verify_attestation_statement` *(+5 more)*
+- `crates/syathir-auth/src/passkey/tests.rs`
+- `crates/syathir-auth/src/oauth/mod.rs` — `SocialUser`, `SocialProvider`, `OAuth`
+- `crates/syathir-auth/src/oauth/oidc.rs`
+- `crates/syathir-auth/src/oauth/providers.rs` — `extract_profile_id`
+- `crates/syathir-auth/src/oauth/state_store.rs` — `OAuthStateStore`
+- `crates/syathir-auth/src/oauth/tests.rs`
+- `crates/syathir-auth/src/rbac/mod.rs` — `RbacPolicy`, `AbacContext`, `AbacRule`, `CaslMappingConfig`, `CaslRule`, `RbacRouteRule`, `RbacRegistry`, `EffectivePermissions`
+- `crates/syathir-auth/src/rbac/seeder.rs` — `RbacSeedReport`, `RbacSeeder`
+- `crates/syathir-auth/src/rbac/tests.rs`
+- `crates/syathir-auth/src/rbac/store/mod.rs` — `RbacTables`, `DatabaseRbacStore`
+- `crates/syathir-auth/src/rbac/store/mutations.rs`
+- `crates/syathir-auth/src/rbac/store/queries.rs`
+- `crates/syathir-auth/src/totp/mod.rs` — `Totp`, `RecoveryCodeSet`
+- `crates/syathir-auth/src/totp/store.rs` — `UserTotpState`, `TotpStore`, `MemoryTotpStore`, `DatabaseTotpStore`
+- `crates/syathir-auth/src/totp/tests.rs`
+- `crates/syathir-auth/src/token/mod.rs` — `try_generate_secure_token`, `generate_secure_token`, `hash_token`, `TokenStore`, `MemoryTokenStore`, `DatabaseTokenStore`, `RedisTokenStore`
+- `crates/syathir-auth/src/token/refresh.rs` — `TokenPair`, `RefreshTokenStore`
+- `crates/syathir-auth/src/enterprise/mod.rs` — `DeviceSession`, `SessionRegistryStore`, `MemorySessionRegistryStore`
+- `crates/syathir-auth/src/enterprise/stores.rs` — `DatabaseSessionRegistryStore`, `RedisSessionRegistryStore`
+- `crates/syathir-auth/src/enterprise/tests.rs`
+- `crates/syathir-auth/src/enterprise/tokens.rs` — `SessionRegistry`, `ImpersonationContext`, `ImpersonationAuditEvent`, `generate_magic_link_token`, `verify_magic_link_token`, `verify_and_consume_magic_link_token`, `generate_email_verification_token`, `verify_email_verification_token`, `verify_and_consume_email_verification_token`, `PurposeTokenStore` *(+5 more)*
+
+### `syathir-cli` (80 files)
+
+- `crates/syathir-cli/src/backup.rs` — `encrypt_backup_bytes`, `decrypt_backup_bytes`, `enforce_retention`, `run_backup`, `run_restore`
+- `crates/syathir-cli/src/docs_server.rs` — `DocItem`, `get_default_docs`, `collect_all_docs`, `render_docs_shell`, `start_docs_server`
+- `crates/syathir-cli/src/env_crypto.rs` — `derive_cipher_key`, `encrypt_string`, `decrypt_string`, `encrypt_env_file`, `decrypt_env_file`
+- `crates/syathir-cli/src/lib.rs` — `run`
+- `crates/syathir-cli/src/lsp.rs` — `run_lsp_server`, `compute_diagnostics_for_text`, `compute_hover_info`, `compute_document_symbols`
+- `crates/syathir-cli/src/main.rs`
+- `crates/syathir-cli/src/repl.rs` — `run_repl`
+- `crates/syathir-cli/src/routes.rs` — `RouteEntry`, `scan_routes`, `print_route_table`
+- `crates/syathir-cli/src/tests.rs` — `CreateInvoiceRequest`, `InvoiceDto`, `BillingContract`, `void_invoice`, `helper`, `track_shipment`, `ChargeRequest`, `ChargeReply`, `charge`
+- `crates/syathir-cli/src/wizard.rs` — `WizardConfig`, `prompt_wizard`
+- `crates/syathir-cli/src/bin/cargo-syathir.rs`
+- `crates/syathir-cli/src/schema/ast.rs` — `Position`, `Span`, `Spanned`, `ScopeDef`, `EnumDef`, `Schema`, `ManyToManyDef`, `ModelDef`, `FieldDef`, `FieldType` *(+3 more)*
+- `crates/syathir-cli/src/schema/diff.rs` — `SchemaDiff`, `ModelDiff`, `FieldAlterDiff`, `IndexDiff`, `diff_schemas`
+- `crates/syathir-cli/src/schema/drift.rs` — `LiveColumn`, `ColumnMismatch`, `DriftReport`, `pg_type_family`, `live_type_family`, `detect_schema_drift`, `introspect_postgres_columns`
+- `crates/syathir-cli/src/schema/error.rs` — `Severity`, `DiagnosticLabel`, `Diagnostic`
+- `crates/syathir-cli/src/schema/ir.rs` — `Scope`, `Enum`, `Schema`, `Model`, `Field`, `ResolvedType`, `ResolvedDefault`, `ResolvedForeignKey`
+- `crates/syathir-cli/src/schema/lexer.rs` — `TokenKind`, `Token`, `Lexer`
+- `crates/syathir-cli/src/schema/mod.rs` — `GeneratorOptions`, `check_schema`, `generate_from_schema`, `is_svelte_project`, `is_react_project`, `is_flutter_project`, `export_openapi_spec`, `generate_migration_diff`
+- `crates/syathir-cli/src/schema/parser.rs` — `Parser`, `parse_str`
+- `crates/syathir-cli/src/schema/stubs.rs` — `StubManager`
+- `crates/syathir-cli/src/schema/symbols.rs` — `ModelId`, `FieldId`, `FieldSymbol`, `EnumSymbol`, `ModelSymbol`, `SymbolTable`
+- `crates/syathir-cli/src/schema/codegen/admin.rs` — `generate_admin_panel`, `AdminController`
+- `crates/syathir-cli/src/schema/codegen/factory.rs` — `generate_factory_rs`
+- `crates/syathir-cli/src/schema/codegen/flutter.rs` — `generate_dart_enum`, `generate_dart_model`, `generate_dart_service`, `generate_flutter_screen`, `generate_dart_api_client`, `generate_dart_token_storage`, `generate_dart_auth_state`
+- `crates/syathir-cli/src/schema/codegen/migration.rs` — `has_executable_ddl`, `generate_diff_migration_sql`
+- `crates/syathir-cli/src/schema/codegen/mod.rs`
+- `crates/syathir-cli/src/schema/codegen/openapi.rs` — `generate_openapi_spec`, `generate_openapi_spec_with_prefix`
+- `crates/syathir-cli/src/schema/codegen/openapi_ts.rs` — `ts_type`, `generate_ts_from_openapi`
+- `crates/syathir-cli/src/schema/codegen/react.rs` — `generate_react_index`, `generate_react_show`, `generate_react_form`
+- `crates/syathir-cli/src/schema/codegen/rust.rs` — `render_enum_block`, `generate_enum_rs`, `generate_model_rs`, `generate_create_request_rs`, `generate_update_request_rs`, `generate_combined_requests_rs`, `generate_resource_rs`, `generate_repository_rs`, `generate_controller_rs`, `generate_module_rs` *(+1 more)*
+- `crates/syathir-cli/src/schema/codegen/sql.rs` — `SqlDialect`, `SqliteDialect`, `MySqlDialect`, `PostgresDialect`, `generate_migration_sql`, `generate_migration_sql_with_models`, `resolve_pk_col_and_sql_type`, `rls_cast_for_type`, `build_rls_policy_expr`, `generate_column_def` *(+3 more)*
+- `crates/syathir-cli/src/schema/codegen/svelte.rs` — `generate_svelte_index`, `generate_svelte_show`, `generate_svelte_form`
+- `crates/syathir-cli/src/schema/codegen/vue.rs` — `generate_ts_types`, `generate_vue_index`, `generate_vue_show`, `generate_vue_form`
+- `crates/syathir-cli/src/schema/sql_audit/mod.rs` — `MigrationCatalog`, `validate_sql_drift_and_handlers`, `parse_migrations_dir`
+- `crates/syathir-cli/src/schema/sql_audit/sql_refs.rs`
+- `crates/syathir-cli/src/schema/sql_audit/tests.rs` — `find_bad`, `create`, `webhook_ok`
+- `crates/syathir-cli/src/schema/sql_audit/lexers/mod.rs`
+- `crates/syathir-cli/src/schema/sql_audit/lexers/rust.rs`
+- `crates/syathir-cli/src/schema/sql_audit/lexers/sql.rs`
+- `crates/syathir-cli/src/schema/validate/ir_builder.rs`
+- `crates/syathir-cli/src/schema/validate/mod.rs` — `SemanticResolver`, `validate_schema`
+- `crates/syathir-cli/src/schema/tests/diff.rs`
+- `crates/syathir-cli/src/schema/tests/factory.rs`
+- `crates/syathir-cli/src/schema/tests/lexer.rs`
+- `crates/syathir-cli/src/schema/tests/matrix.rs`
+- `crates/syathir-cli/src/schema/tests/mod.rs`
+- `crates/syathir-cli/src/schema/tests/openapi.rs`
+- `crates/syathir-cli/src/schema/tests/parser.rs`
+- `crates/syathir-cli/src/schema/tests/rust.rs`
+- `crates/syathir-cli/src/schema/tests/sql.rs`
+- `crates/syathir-cli/src/schema/tests/validate.rs`
+- `crates/syathir-cli/src/schema/tests/vue.rs`
+- `crates/syathir-cli/src/scaffold/frontend.rs`
+- `crates/syathir-cli/src/scaffold/mod.rs` — `new_app`, `Config`, `routes`
+- `crates/syathir-cli/src/scaffold/ui_kit.rs`
+- `crates/syathir-cli/src/scaffold/vue_kit.rs`
+- `crates/syathir-cli/src/cli/mod.rs`
+- `crates/syathir-cli/src/cli/tests.rs`
+- `crates/syathir-cli/src/check/boundary.rs`
+- `crates/syathir-cli/src/check/mod.rs` — `DiagnosticReport`, `CheckConfig`, `run_preflight_check`
+- `crates/syathir-cli/src/check/rules.rs`
+- `crates/syathir-cli/src/check/tests.rs` — `doc_url`
+- `crates/syathir-cli/src/commands/deploy.rs`
+- `crates/syathir-cli/src/commands/doctor.rs` — `CheckStatus`, `DoctorCheck`, `DoctorReport`, `run_doctor`
+- `crates/syathir-cli/src/commands/e2e.rs`
+- `crates/syathir-cli/src/commands/mod.rs`
+- `crates/syathir-cli/src/commands/queue_ops.rs`
+- `crates/syathir-cli/src/commands/schema_ops.rs`
+- `crates/syathir-cli/src/commands/generators/layers.rs` — `index`
+- `crates/syathir-cli/src/commands/generators/mod.rs`
+- `crates/syathir-cli/src/commands/generators/module.rs` — `status`
+- `crates/syathir-cli/src/commands/generators/split/contract.rs`
+- `crates/syathir-cli/src/commands/generators/split/mod.rs`
+- `crates/syathir-cli/src/commands/generators/split/templates.rs` — `PropagatedContext`, `extract_context`, `CallContext`, `build_grpc_metadata`, `inject_grpc_metadata`
+- `crates/syathir-cli/src/commands/runtime/db.rs`
+- `crates/syathir-cli/src/commands/runtime/dev.rs`
+- `crates/syathir-cli/src/commands/runtime/env.rs`
+- `crates/syathir-cli/src/commands/runtime/mod.rs`
+- `crates/syathir-cli/src/commands/runtime/ops.rs`
+- `crates/syathir-cli/src/commands/runtime/tests.rs`
+
+### `syathir-core` (20 files)
+
+- `crates/syathir-core/src/config_loader.rs` — `parse_layered_toml`, `load_layered_config_files`
+- `crates/syathir-core/src/container.rs` — `ServiceContainer`
+- `crates/syathir-core/src/contract.rs` — `DomainEvent`
+- `crates/syathir-core/src/correlation.rs` — `RequestCorrelation`, `scope_request_correlation`, `current_request_correlation`, `set_correlation_user`, `set_correlation_tenant_scope`, `record_request_sql_trace`, `take_request_sql_trace`, `SqlObservation`, `register_sql_observer`, `notify_sql_observers`
+- `crates/syathir-core/src/crypto.rs` — `KeyDomain`, `decode_key_material`, `derive_domain_key`, `derive_domain_key_hex`, `DomainKeyRing`, `resolve_domain_secret_hex`, `hkdf_sha256_extract`, `hkdf_sha256_expand`, `hmac_sha256`
+- `crates/syathir-core/src/error.rs` — `SyathirError`
+- `crates/syathir-core/src/lib.rs` — `problem_base_uri`, `problem_type_uri`, `escape_html`, `now_ms`, `current_timestamp_ms`, `crc32_ieee`, `is_production`, `is_production_like`, `BackgroundTasks`, `AppState` *(+1 more)*
+- `crates/syathir-core/src/proxy.rs` — `default_trusted_proxies`, `cidr_matches`, `is_trusted_proxy`, `parse_rfc7239_forwarded`, `parse_rfc7239_forwarded_strict`, `extract_client_ip_from_headers`, `extract_client_ip_with_cf_proxies`, `extract_client_ip_with_cf`, `is_private_or_reserved_ip`, `parse_and_validate_outbound_host` *(+7 more)*
+- `crates/syathir-core/src/scope.rs` — `VerifiedIdentity`, `AuthEvaluated`, `IsolationScopes`
+- `crates/syathir-core/src/uuid_v7.rs` — `UuidV7`
+- `crates/syathir-core/src/w3c.rs` — `W3cTraceContext`, `W3cBaggage`, `ActiveTrace`, `with_trace_context`, `current_trace_context`, `current_trace_headers`
+- `crates/syathir-core/src/upload/documents.rs` — `validate_pdf_structure`, `validate_zip_ooxml_structure`
+- `crates/syathir-core/src/upload/images.rs` — `validate_png_structure`, `validate_jpeg_structure`, `validate_webp_structure`, `validate_gif_structure`, `validate_bmp_structure`
+- `crates/syathir-core/src/upload/mod.rs` — `MagicKind`, `UploadScanOptions`, `detect_magic_bytes`, `validate_magic_structure`
+- `crates/syathir-core/src/upload/tests.rs`
+- `crates/syathir-core/src/config/data.rs` — `DatabaseConfig`, `QueueConfig`, `StorageConfig`, `CacheConfig`, `SearchConfig`
+- `crates/syathir-core/src/config/defaults.rs`
+- `crates/syathir-core/src/config/mod.rs` — `Env`, `is_production_like`, `sql_trace_max_entries`, `parse_trusted_proxies_from_env`, `load_dotenv_into_process`, `env_or`, `env_parse`, `env_required`, `env_bool`, `resolve_app_secret_with` *(+2 more)*
+- `crates/syathir-core/src/config/server.rs` — `ServerConfig`, `LimiterConfig`, `CorsConfig`, `SecurityConfig`
+- `crates/syathir-core/src/config/services.rs` — `AuthConfig`, `MailConfig`, `I18nConfig`, `NotificationsConfig`
+
+### `syathir-http` (115 files)
+
+- `crates/syathir-http/src/cache_control.rs` — `CacheControl`, `WithCacheControl`, `swr_cache_control_middleware`
+- `crates/syathir-http/src/cache_status.rs` — `CacheStatus`, `WithCacheStatus`
+- `crates/syathir-http/src/client_cert.rs` — `ClientCert`, `RequireClientCert`, `MaybeClientCert`
+- `crates/syathir-http/src/client_hints.rs` — `ClientHints`, `client_hints_middleware`
+- `crates/syathir-http/src/contract.rs` — `Contract`, `ServiceContract`, `ContractRejection`
+- `crates/syathir-http/src/csrf.rs` — `CsrfConfig`, `CsrfToken`, `CsrfProtection`, `csrf_middleware`
+- `crates/syathir-http/src/drain.rs` — `ConnectionDrainState`, `connection_drain_middleware`
+- `crates/syathir-http/src/early_data.rs` — `EarlyData`, `early_data_middleware`
+- `crates/syathir-http/src/embedded.rs` — `EmbeddedAssets`
+- `crates/syathir-http/src/etag.rs` — `compute_etag`, `matches_if_none_match`, `etag_middleware`
+- `crates/syathir-http/src/graphql.rs` — `GraphQlConfig`, `apply_graphql_limits`, `graphql_router`
+- `crates/syathir-http/src/grpc.rs` — `GrpcServerConfig`, `extract_grpc_traceparent`, `extract_grpc_scopes`, `serve_grpc_with_tasks`
+- `crates/syathir-http/src/health.rs` — `HealthStatus`, `ComponentHealth`, `HealthCheckRegistry`, `HealthReport`, `comprehensive_health_handler`, `liveness_probe_handler`, `readiness_probe_handler`
+- `crates/syathir-http/src/http_signatures.rs` — `SignatureReplayGuard`, `HttpMessageSigner`
+- `crates/syathir-http/src/lib.rs`
+- `crates/syathir-http/src/maintenance.rs` — `MaintenancePayload`, `MaintenanceConfig`, `maintenance_middleware`
+- `crates/syathir-http/src/middleware.rs` — `log_request`, `security_headers_middleware`
+- `crates/syathir-http/src/openapi_ui.rs` — `OpenApiSchema`, `OpenApiParamIn`, `OpenApiParam`, `OpenApiResponse`, `OpenApiOperation`, `OpenApiBuilder`, `render_scalar_html`, `render_scalar_html_with_asset`, `render_scalar_html_with_asset_and_integrity`, `render_swagger_html` *(+2 more)*
+- `crates/syathir-http/src/ops.rs` — `OpsConfig`, `is_sensitive_env_key`, `ops_router`
+- `crates/syathir-http/src/ops_ui.rs` — `OpsDashboardSnapshot`, `OpsCircuitItem`, `OpsFlagItem`, `OpsDashboardProvider`, `OpsDashboardConfig`, `ops_dashboard_router`
+- `crates/syathir-http/src/problem.rs` — `InvalidParam`, `ProblemDetails`
+- `crates/syathir-http/src/proxy_status.rs` — `ProxyStatusError`, `ProxyStatus`, `WithProxyStatus`
+- `crates/syathir-http/src/range.rs` — `DispositionType`, `ContentDisposition`, `ByteRange`, `FileResponse`, `serve_file_with_range`
+- `crates/syathir-http/src/reporting.rs` — `BrowserReport`, `BrowserReportSink`, `browser_reports_handler`
+- `crates/syathir-http/src/resource.rs` — `ResourceObject`, `Resource`
+- `crates/syathir-http/src/response.rs` — `ok`, `created`, `no_content`, `bad_request`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `unprocessable`, `internal_error` *(+7 more)*
+- `crates/syathir-http/src/robots.rs` — `RobotsGroup`, `RobotsConfig`, `robots_txt_router`, `SitemapUrl`, `render_sitemap_xml`, `sitemap_xml_router`
+- `crates/syathir-http/src/routing.rs` — `encode_path_segment`, `RouteEntry`, `RouteGroup`, `GrantedPermissions`
+- `crates/syathir-http/src/security.rs` — `ValidatedUpload`, `validate_upload_bytes`, `safe_upload_headers`
+- `crates/syathir-http/src/security_txt.rs` — `SecurityTxtConfig`, `security_txt_router`
+- `crates/syathir-http/src/server_timing.rs` — `ServerTimingMetric`, `ServerTiming`, `server_timing_middleware`
+- `crates/syathir-http/src/structured_fields.rs` — `SfItem`, `SfValue`, `SfDictionary`, `SfList`, `SfParser`
+- `crates/syathir-http/src/versioning.rs` — `ApiVersion`, `ApiVersionStrategy`, `ApiVersionConfig`, `api_version_middleware`
+- `crates/syathir-http/src/module/mod.rs` — `AppContracts`, `Module`, `validate_dependencies`, `order_modules_by_dependencies`, `ModuleMigrations`, `try_mount`, `try_mount_all`, `mount`, `mount_all`, `AppModules`
+- `crates/syathir-http/src/pagination/mod.rs`
+- `crates/syathir-http/src/pagination/params.rs` — `SortDirection`, `PaginationParams`
+- `crates/syathir-http/src/pagination/response.rs` — `PaginationMeta`, `PaginatedResponse`
+- `crates/syathir-http/src/idempotency/memory.rs`
+- `crates/syathir-http/src/idempotency/middleware.rs` — `idempotency_middleware`
+- `crates/syathir-http/src/idempotency/mod.rs` — `AppBodyLimit`, `IdempotencyRecord`, `StoredRecord`, `IdempotencyLookup`, `IdempotencyBackend`, `IdempotencyStore`
+- `crates/syathir-http/src/idempotency/redis.rs` — `RedisIdempotencyBackend`
+- `crates/syathir-http/src/idempotency/tests.rs`
+- `crates/syathir-http/src/sign/mod.rs` — `UrlSigner`, `RequestScheme`, `ValidSignature`, `signed_middleware`
+- `crates/syathir-http/src/sign/webhook/mod.rs` — `WebhookVerifier`, `WebhookReplayGuard`, `StandardWebhookConfig`, `verify_standard_webhook_middleware`
+- `crates/syathir-http/src/sign/webhook/tests.rs`
+- `crates/syathir-http/src/export/csv.rs` — `CsvBuilder`, `csv_response`, `CsvStream`, `csv_stream`
+- `crates/syathir-http/src/export/document.rs` — `XlsxCell`, `XlsxBuilder`, `xlsx_response`, `PageSize`, `PrintDocument`
+- `crates/syathir-http/src/export/mod.rs`
+- `crates/syathir-http/src/export/ndjson.rs` — `NdjsonStream`, `ndjson`, `Ndjson`
+- `crates/syathir-http/src/export/pdf/gotenberg.rs` — `GotenbergPdfRenderer`
+- `crates/syathir-http/src/export/pdf/images.rs`
+- `crates/syathir-http/src/export/pdf/mod.rs` — `PdfPageSize`, `PdfDocument`, `pdf_response`
+- `crates/syathir-http/src/export/pdf/tests.rs`
+- `crates/syathir-http/src/export/pdf/writer.rs`
+- `crates/syathir-http/src/view/mod.rs` — `View`, `ViewEngine`, `render`, `view`
+- `crates/syathir-http/src/view/template.rs` — `render_template`
+- `crates/syathir-http/src/view/tests.rs`
+- `crates/syathir-http/src/import/csv.rs` — `CsvImportOptions`, `CsvSheet`, `parse_csv_bytes`, `parse_csv`
+- `crates/syathir-http/src/import/mod.rs`
+- `crates/syathir-http/src/import/xlsx.rs` — `XlsxImportOptions`, `XlsxSheet`, `XlsxWorkbook`, `parse_xlsx_async`, `parse_xlsx`
+- `crates/syathir-http/src/inertia/config.rs` — `InertiaConfig`, `resolve_vite_assets`, `render_tags_from_manifest`, `default_root_template`
+- `crates/syathir-http/src/inertia/error.rs` — `InertiaError`
+- `crates/syathir-http/src/inertia/extractor.rs` — `InertiaSharedProps`, `Inertia`
+- `crates/syathir-http/src/inertia/flash.rs` — `FlashPayload`, `encode_flash_cookie`, `decode_flash_cookie`, `decode_flash_cookie_with_ring`, `build_clear_flash_cookie`
+- `crates/syathir-http/src/inertia/headers.rs`
+- `crates/syathir-http/src/inertia/mod.rs`
+- `crates/syathir-http/src/inertia/page.rs` — `InertiaPage`
+- `crates/syathir-http/src/inertia/redirect.rs`
+- `crates/syathir-http/src/inertia/response.rs` — `SsrResponse`, `InertiaResponse`
+- `crates/syathir-http/src/limiter/driver.rs` — `RateLimitStatus`, `LimiterDriver`
+- `crates/syathir-http/src/limiter/manager.rs` — `Limiter`, `make_ip_extractor`, `RateLimitTier`, `TieredLimiter`
+- `crates/syathir-http/src/limiter/middleware.rs` — `rate_limit_middleware`, `tiered_rate_limit_middleware`
+- `crates/syathir-http/src/limiter/mod.rs`
+- `crates/syathir-http/src/limiter/drivers/memory.rs` — `MemoryLimiter`
+- `crates/syathir-http/src/limiter/drivers/mod.rs`
+- `crates/syathir-http/src/limiter/drivers/redis.rs` — `RedisLimiter`
+- `crates/syathir-http/src/barcode/code128.rs` — `BarcodeKind`, `Barcode`
+- `crates/syathir-http/src/barcode/mod.rs` — `svg_response`, `png_response`
+- `crates/syathir-http/src/barcode/qr.rs` — `EcLevel`, `QrCode`
+- `crates/syathir-http/src/validation/extractors.rs` — `Validated`, `ValidatedJson`, `ValidatedQuery`, `ValidatedForm`, `ValidatedPath`, `PathId`
+- `crates/syathir-http/src/validation/form_request.rs` — `FormRequest`, `FormReq`, `FormRequestRejection`
+- `crates/syathir-http/src/validation/mod.rs` — `ValidationRejection`, `field_errors`, `validate_positive_id`, `validate_finite_f64`, `validate_non_negative_f64`, `validate_positive_f64`, `validate_regex_once`, `ValidationBag`
+- `crates/syathir-http/src/validation/password.rs` — `Password`
+- `crates/syathir-http/src/client/circuit_breaker.rs` — `CircuitState`, `CircuitBreaker`
+- `crates/syathir-http/src/client/mod.rs` — `HttpClientError`, `RecordedRequest`, `HttpResponse`, `HttpFake`, `HttpClient`, `RequestBuilder`, `Http`
+- `crates/syathir-http/src/client/tests.rs`
+- `crates/syathir-http/src/app/mod.rs` — `App`
+- `crates/syathir-http/src/app/routing.rs`
+- `crates/syathir-http/src/app/server.rs` — `serve_router`, `serve_router_with_drain`, `serve_router_on`, `serve_router_on_with_drain`, `origin_matches_pattern`, `static_mime_for_ext`
+- `crates/syathir-http/src/realtime/broadcast.rs` — `BroadcastMessage`, `ClusterEnvelope`, `ChannelAuthorizer`, `CallbackChannelAuthorizer`, `BroadcastClusterDriver`, `RedisBroadcastClusterDriver`, `BroadcastHub`, `sse_channel_handler`, `authorized_sse_channel_handler`, `BroadcastAuthRequest` *(+2 more)*
+- `crates/syathir-http/src/realtime/mod.rs`
+- `crates/syathir-http/src/realtime/presence.rs` — `PresenceMember`, `PresenceDiff`, `PresenceTracker`
+- `crates/syathir-http/src/realtime/protocol.rs` — `RealtimeCommand`, `RealtimeServerFrame`, `RealtimeSession`, `serve_realtime_axum_ws`, `realtime_ws_upgrade`, `serve_realtime_ws_stream`
+- `crates/syathir-http/src/realtime/sse.rs` — `LastEventId`, `SseEvent`, `SseStream`, `sse`, `SseReplayBuffer`, `sse_with_replay`, `mpsc_sse_response`, `collect_sse_bytes`
+- `crates/syathir-http/src/realtime/ws/codec.rs` — `encode_frame`, `decode_frame`, `decode_frame_with_max`, `decode_client_frame`, `read_frame`, `read_frame_with_max`, `read_client_message`, `MessageAssembler`, `write_frame`
+- `crates/syathir-http/src/realtime/ws/handshake.rs` — `compute_accept_key`, `validate_handshake`, `validate_origin_with_allowlist`, `validate_origin_with_allowlist_and_trust`, `validate_handshake_with_origins`
+- `crates/syathir-http/src/realtime/ws/mod.rs` — `max_ws_frame_bytes`, `Message`, `WsError`, `WebSocketHub`
+- `crates/syathir-http/src/acme/mod.rs` — `AcmeConfig`, `resolve_acme_cache_dir`, `AcmeChallengeStore`, `acme_challenge_router`
+- `crates/syathir-http/src/i18n/format.rs` — `format_int`, `format_number`, `CurrencySpec`, `format_currency_with`, `format_currency`
+- `crates/syathir-http/src/i18n/locale.rs` — `Locale`, `parse_accept_language`
+- `crates/syathir-http/src/i18n/mod.rs` — `locale_middleware`
+- `crates/syathir-http/src/i18n/translator.rs` — `Translator`
+- `crates/syathir-http/src/telemetry/handler.rs` — `metrics_handler`, `metrics_middleware`
+- `crates/syathir-http/src/telemetry/inspector.rs` — `InspectorEntry`, `InspectorSummary`, `InspectorConfig`, `Inspector`, `current_memory_rss`, `inspector_middleware`, `EntriesQuery`, `EntriesResponse`, `inspector_api_entries`, `inspector_api_clear` *(+4 more)*
+- `crates/syathir-http/src/telemetry/metrics.rs` — `MetricsConfig`, `MetricsRegistry`
+- `crates/syathir-http/src/telemetry/mod.rs`
+- `crates/syathir-http/src/telemetry/otlp.rs` — `OtlpConfig`, `parse_otlp_headers`, `OtlpSpanData`, `build_otlp_json_payload`, `OtlpSpanBuffer`, `OtlpLayer`, `OtlpExporterHandle`
+- `crates/syathir-http/src/telemetry/request_id.rs` — `RequestId`, `request_id_middleware`
+- `crates/syathir-http/src/telemetry/subscriber.rs` — `LogFormat`, `TelemetryConfig`, `dropped_log_events`, `otlp_handle`, `flush_otlp`, `init_subscriber`
+- `crates/syathir-http/src/scope/context.rs` — `ScopeContext`, `OptionalScopeContext`
+- `crates/syathir-http/src/scope/headers.rs` — `ServiceMeshScope`, `TrustedScopeHeaders`, `trusted_headers_scope_middleware`
+- `crates/syathir-http/src/scope/marker.rs` — `ScopeMarker`, `TenantScope`, `LocationScope`, `OrganizationScope`, `BranchScope`, `WorkspaceScope`
+- `crates/syathir-http/src/scope/mod.rs`
+- `crates/syathir-http/src/scope/query.rs` — `QueryScope`, `query_scope_middleware`
+- `crates/syathir-http/src/scope/subdomain.rs` — `SubdomainTenancyConfig`, `subdomain_scope_middleware`, `subdomain_scope_middleware_for`, `SubdomainScope`
+
+### `syathir-macros` (4 files)
+
+- `crates/syathir-macros/src/api_resource.rs`
+- `crates/syathir-macros/src/lib.rs` — `main`, `job`, `derive_api_resource`, `derive_record`, `derive_from_row`, `derive_from_query_result`, `derive_openapi_schema`, `controller`
+- `crates/syathir-macros/src/openapi.rs`
+- `crates/syathir-macros/src/record.rs`
+
+### `syathir-orm` (62 files)
+
+- `crates/syathir-orm/src/audit.rs` — `AuditLog`, `Auditable`, `AuditLogger`, `AuditEntry`
+- `crates/syathir-orm/src/crypto.rs` — `encrypt_field`, `encrypt_field_with_aad`, `decrypt_field`, `decrypt_field_with_aad`, `decrypt_field_with_aad_or_legacy`, `decrypt_field_with_aad_strict`, `EncryptionKeyring`, `is_encrypted_field`, `blind_index`
+- `crates/syathir-orm/src/cursor.rs` — `CursorQuery`, `CursorPoint`, `CursorPage`, `CursorDirection`, `build_materialized_prefix_ids_sql`, `build_prefix_ids_sql_for_backend`, `escape_like_prefix`
+- `crates/syathir-orm/src/ddl_ext.rs` — `create_materialized_view_sql`, `refresh_materialized_view_sql`, `drop_materialized_view_sql`, `refresh_materialized_view`, `create_range_partition_table_sql`, `create_range_partition_sql`, `drop_partition_sql`, `create_range_partition`, `drop_partition`, `MigrationWarning` *(+1 more)*
+- `crates/syathir-orm/src/lib.rs` — `Model`, `Factory`, `MemoryStore`, `redact_database_url`, `migrate`, `rollback`, `migration_status`, `validate_sql_ident`
+- `crates/syathir-orm/src/pg_ext.rs` — `build_copy_from_stdin_sql`, `pg_copy_csv_in`, `pg_notify`, `PgNotification`, `PgEventListener`, `build_copy_to_stdout_sql`, `pg_copy_csv_out`, `pg_lock_key`, `PgAdvisoryLockGuard`, `acquire_pg_advisory_lock` *(+4 more)*
+- `crates/syathir-orm/src/profiler.rs` — `QueryRecord`, `NPlusOneAlert`, `ProfilerReport`, `QueryProfiler`, `global_query_profiler`, `set_global_query_profiler`, `normalize_sql_shape`
+- `crates/syathir-orm/src/row_ext.rs` — `RowExt`
+- `crates/syathir-orm/src/rules.rs` — `DbRule`
+- `crates/syathir-orm/src/scoped.rs` — `ScopedDb`, `ScopedTx`, `StringScopeColumns`
+- `crates/syathir-orm/src/soft_delete.rs` — `SoftDeletable`, `SoftDeleteQuery`
+- `crates/syathir-orm/src/sql.rs` — `IntoParam`, `IntoParams`, `SqlBuilder`, `Tx`, `SqlExt`
+- `crates/syathir-orm/src/db/manager.rs` — `Backend`, `sql_placeholder`, `rewrite_placeholders`, `DbManager`, `is_retryable_tx_error`
+- `crates/syathir-orm/src/db/mod.rs` — `Db`
+- `crates/syathir-orm/src/db/options.rs` — `DbOptions`, `IsolationLevel`, `TxOptions`
+- `crates/syathir-orm/src/schema/migrator.rs` — `Migration`, `RustMigrator`
+- `crates/syathir-orm/src/schema/mod.rs` — `ColumnDef`, `Blueprint`
+- `crates/syathir-orm/src/schema/statement.rs` — `SchemaStatement`, `Schema`
+- `crates/syathir-orm/src/seeder/factory.rs` — `Factory`, `FactoryBuilder`, `FactoryInsert`
+- `crates/syathir-orm/src/seeder/faker.rs` — `FakerLocale`, `Faker`, `name`, `first_name`, `last_name`, `email`, `username`, `phone`, `company`, `job_title` *(+8 more)*
+- `crates/syathir-orm/src/seeder/fixtures.rs` — `FixtureReport`, `FixtureTable`, `FixtureLoader`
+- `crates/syathir-orm/src/seeder/mod.rs` — `Seeder`
+- `crates/syathir-orm/src/seeder/registry.rs` — `DatabaseSeeder`
+- `crates/syathir-orm/src/decimal/mod.rs` — `RoundingMode`, `Decimal`
+- `crates/syathir-orm/src/decimal/tests.rs`
+- `crates/syathir-orm/src/migrate/lock.rs`
+- `crates/syathir-orm/src/migrate/mod.rs` — `env_flag`, `boot_sqlite`, `default_migrator`, `boot_database_url`, `boot_database`, `resolve_database_url`, `build_sqlite_url_with_flags`, `build_sqlite_url`
+- `crates/syathir-orm/src/migrate/runner.rs` — `Migrator`, `MigrationFile`, `MigrationStatus`
+- `crates/syathir-orm/src/migrate/seeder.rs` — `SqlSeeder`, `default_seeder`
+- `crates/syathir-orm/src/migrate/tests.rs`
+- `crates/syathir-orm/src/record/column.rs` — `CompatibleParam`, `Column`
+- `crates/syathir-orm/src/record/eager.rs` — `RelationKind`, `RelationSpec`, `EagerSchema`, `ManyToManyConfig`, `resolve_eager_relations`
+- `crates/syathir-orm/src/record/mod.rs` — `Record`
+- `crates/syathir-orm/src/record/pivot.rs` — `SyncReport`, `Pivot`
+- `crates/syathir-orm/src/record/support.rs` — `FromRow`, `FromRowValue`, `preload_has_many`, `preload_belongs_to`, `preload_many_to_many`, `preload_morph_many`
+- `crates/syathir-orm/src/record/model_query/exec.rs`
+- `crates/syathir-orm/src/record/model_query/mod.rs` — `ModelQuery`
+- `crates/syathir-orm/src/record/model_query/tests.rs`
+- `crates/syathir-orm/src/query_builder/clauses.rs`
+- `crates/syathir-orm/src/query_builder/exec.rs`
+- `crates/syathir-orm/src/query_builder/exec_insert.rs`
+- `crates/syathir-orm/src/query_builder/exec_update.rs`
+- `crates/syathir-orm/src/query_builder/mod.rs` — `QueryConn`, `DbExec`, `GlobalScope`, `QueryBuilder`
+- `crates/syathir-orm/src/query_builder/sql_gen.rs`
+- `crates/syathir-orm/src/query_builder/tests.rs`
+- `crates/syathir-orm/src/query_builder/types.rs` — `max_per_page_limit`, `max_search_chars`, `max_search_tokens`, `Page`, `SimplePage`, `KeysetPage`
+- `crates/syathir-orm/src/query_builder/where_group.rs` — `WhereGroup`
+- `crates/syathir-orm/src/query_builder/where_ops.rs`
+- `crates/syathir-orm/src/clickhouse/client.rs` — `ClickHouseClient`, `is_valid_sql_ident`
+- `crates/syathir-orm/src/clickhouse/config.rs` — `ClickHouseConfig`
+- `crates/syathir-orm/src/clickhouse/ddl.rs` — `ClickHouseEngine`, `ClickHouseTableBuilder`, `ClickHouseDdl`
+- `crates/syathir-orm/src/clickhouse/migrate.rs` — `ClickHouseMigration`, `ClickHouseMigrator`
+- `crates/syathir-orm/src/clickhouse/mod.rs`
+- `crates/syathir-orm/src/clickhouse/query.rs` — `IntoClickHouseParam`, `ClickHouseQuery`
+- `crates/syathir-orm/src/driver/connection.rs` — `ConnectionTrait`, `TransactionTrait`, `DatabaseConnection`, `MySqlNamedLockGuard`, `DatabaseTransaction`
+- `crates/syathir-orm/src/driver/decode.rs`
+- `crates/syathir-orm/src/driver/mod.rs` — `DatabaseBackend`, `DbErr`, `Value`, `Statement`, `ExecResult`, `QueryResult`, `TryGetable`, `FromQueryResult`
+- `crates/syathir-orm/src/driver/tests.rs`
+- `crates/syathir-orm/src/replicated/db.rs` — `ReplicatedDb`
+- `crates/syathir-orm/src/replicated/mod.rs`
+- `crates/syathir-orm/src/replicated/router.rs` — `QueryIntent`, `classify_statement`
+- `crates/syathir-orm/src/replicated/traits.rs`
+
+### `syathir-redis` (1 files)
+
+- `crates/syathir-redis/src/lib.rs` — `SharedRedisConn`
+
+### `syathir-services` (109 files)
+
+- `crates/syathir-services/src/alerts.rs` — `AlertSeverity`, `AlertSource`, `AlertKind`, `AlertEvent`, `AlertEventParams`, `ScheduleAlertSink`, `TracingAlertSink`, `InMemoryAlertSink`, `CallbackAlertSink`, `WebhookAlertSink`
+- `crates/syathir-services/src/audit_sink.rs` — `AuditFileSink`
+- `crates/syathir-services/src/circuit_breaker.rs` — `ServiceCircuitState`, `CircuitBreakerConfig`, `CircuitBreakerSnapshot`, `ServiceCircuitBreaker`, `CircuitBreakerRegistry`
+- `crates/syathir-services/src/entitlement.rs` — `QuotaLimit`, `Plan`, `UsageReport`, `EntitlementStore`, `MemoryEntitlementStore`, `EntitlementManager`, `PaymentEventKind`, `PaymentEvent`, `PaymentWebhookVerifier`
+- `crates/syathir-services/src/lib.rs`
+- `crates/syathir-services/src/lock.rs` — `LockBackend`, `MemoryLockBackend`, `ScheduleLockAdapter`, `LockGuard`, `DistributedLock`
+- `crates/syathir-services/src/retention.rs` — `RetentionRule`, `RetentionReport`, `RetentionRunner`
+- `crates/syathir-services/src/retry.rs` — `BackoffStrategy`, `RetryCondition`, `RetryPolicy`
+- `crates/syathir-services/src/state_machine.rs` — `TransitionAudit`, `StateMachine`, `ApprovalStep`, `ApprovalStatus`, `ApprovalDecision`, `ApprovalAuditEntry`, `ApprovalChain`
+- `crates/syathir-services/src/notify/fake.rs` — `NotifierFake`
+- `crates/syathir-services/src/notify/mod.rs`
+- `crates/syathir-services/src/notify/notification.rs` — `Notifiable`, `Notification`, `Channel`, `DatabaseNotification`, `RawMail`
+- `crates/syathir-services/src/notify/notifier.rs` — `Notifier`
+- `crates/syathir-services/src/notify/channels/broadcast.rs` — `BroadcastPublisher`, `BroadcastChannel`
+- `crates/syathir-services/src/notify/channels/messaging.rs` — `TelegramChannel`, `WhatsAppChannel`, `SlackChannel`
+- `crates/syathir-services/src/notify/channels/mod.rs` — `DatabaseChannel`, `MemoryDatabase`, `LogDatabase`, `SqlDatabaseChannel`
+- `crates/syathir-services/src/notify/channels/webhook.rs` — `WebhookChannel`, `CustomChannel`, `MemoryWebhookChannel`, `LogWebhookChannel`, `WebhookDeliveryResult`, `HttpWebhookChannel`
+- `crates/syathir-services/src/queue/batch.rs` — `BatchHandle`, `JobBatch`, `JobChain`
+- `crates/syathir-services/src/queue/crypto.rs` — `resolve_queue_ring`, `resolve_queue_secret`, `is_encrypted_payload`, `encrypt_payload_with_aad`, `decrypt_payload_with_aad`, `decrypt_payload_with_aad_strict`, `encrypt_payload_with_secret`, `decrypt_payload_with_secret`, `encrypt_payload`, `decrypt_payload_strict` *(+1 more)*
+- `crates/syathir-services/src/queue/fake.rs` — `DispatchedJob`, `QueueFake`
+- `crates/syathir-services/src/queue/job.rs` — `JobMetadata`, `calculate_backoff_ms`, `Dispatcher`, `default_base_backoff_ms`, `JobPayload`, `resolve_push_trace`, `JobDispatchExt`, `JobRegistry`, `DistributedJob`
+- `crates/syathir-services/src/queue/middleware.rs` — `WithoutOverlapping`, `ThrottlesExceptions`
+- `crates/syathir-services/src/queue/mod.rs`
+- `crates/syathir-services/src/queue/tests.rs`
+- `crates/syathir-services/src/queue/traits.rs` — `Job`, `QueueStats`, `Queue`, `FailedJob`
+- `crates/syathir-services/src/queue/ui.rs` — `ThroughputPoint`, `QueueDashboardState`, `queue_dashboard_routes`, `render_throughput_sparkline_svg`, `render_queue_dashboard_html_full`
+- `crates/syathir-services/src/queue/drivers/memory.rs` — `MemoryQueue`
+- `crates/syathir-services/src/queue/drivers/mod.rs`
+- `crates/syathir-services/src/queue/drivers/redis/lua.rs`
+- `crates/syathir-services/src/queue/drivers/redis/mod.rs` — `RedisQueue`
+- `crates/syathir-services/src/queue/drivers/redis/ops.rs`
+- `crates/syathir-services/src/queue/drivers/redis/tests.rs`
+- `crates/syathir-services/src/queue/drivers/database/failed.rs`
+- `crates/syathir-services/src/queue/drivers/database/mod.rs` — `DatabaseQueue`
+- `crates/syathir-services/src/queue/drivers/database/ops.rs`
+- `crates/syathir-services/src/queue/drivers/database/queue_impl.rs`
+- `crates/syathir-services/src/queue/worker/mod.rs` — `signal_queue_restart`, `restart_requested_since`, `signal_queue_pause`, `signal_queue_resume`, `is_queue_paused`, `current_process_memory_bytes`, `Worker`
+- `crates/syathir-services/src/queue/worker/supervisor.rs` — `WorkerPoolConfig`, `PoolSnapshot`, `SupervisorRegistry`, `WorkerSupervisor`
+- `crates/syathir-services/src/queue/worker/tests.rs`
+- `crates/syathir-services/src/mail/fake.rs` — `MailFake`
+- `crates/syathir-services/src/mail/http_driver.rs` — `HttpMailProvider`, `HttpMailer`
+- `crates/syathir-services/src/mail/mod.rs` — `Attachment`, `guess_mime_type`, `Message`, `Mailable`, `Mailer`, `Mail`, `PendingMail`, `SendQueuedMailJob`, `register_mail_jobs`, `LogMailer` *(+3 more)*
+- `crates/syathir-services/src/mail/template.rs` — `MailTemplate`
+- `crates/syathir-services/src/mail/tests.rs`
+- `crates/syathir-services/src/schedule/cron_expr.rs`
+- `crates/syathir-services/src/schedule/exec.rs`
+- `crates/syathir-services/src/schedule/locks.rs` — `ScheduleLockDriver`, `InMemoryScheduleLockDriver`, `RedisScheduleLockDriver`, `DatabaseScheduleLockDriver`
+- `crates/syathir-services/src/schedule/mod.rs` — `Trigger`, `Task`
+- `crates/syathir-services/src/schedule/runner.rs` — `job`, `Schedule`, `daily`, `daily_at`, `hourly`, `every_minute`, `weekly`, `monthly`, `weekdays`, `weekends`
+- `crates/syathir-services/src/schedule/store.rs` — `ScheduleRunStatus`, `ScheduleRunRecord`, `ScheduleDeadLetter`, `ScheduleStore`, `InMemoryScheduleStore`, `DatabaseScheduleStore`
+- `crates/syathir-services/src/schedule/tests.rs`
+- `crates/syathir-services/src/search/document.rs` — `Searchable`, `SearchDocument`
+- `crates/syathir-services/src/search/engine.rs` — `SearchEngine`
+- `crates/syathir-services/src/search/fake.rs` — `SearchFake`
+- `crates/syathir-services/src/search/jobs.rs` — `set_queue_search`, `register_search_jobs`, `IndexDocumentsJob`, `DeleteDocumentsJob`, `FlushIndexJob`
+- `crates/syathir-services/src/search/manager.rs` — `Search`
+- `crates/syathir-services/src/search/mod.rs`
+- `crates/syathir-services/src/search/query.rs` — `SearchQuery`, `RawSearchResult`, `SearchHit`, `SearchResult`
+- `crates/syathir-services/src/search/engines/database.rs` — `DatabaseEngine`
+- `crates/syathir-services/src/search/engines/elasticsearch.rs` — `ElasticsearchAuth`, `ElasticsearchEngine`
+- `crates/syathir-services/src/search/engines/meilisearch.rs` — `MeilisearchEngine`
+- `crates/syathir-services/src/search/engines/memory.rs` — `MemoryEngine`
+- `crates/syathir-services/src/search/engines/mod.rs`
+- `crates/syathir-services/src/search/engines/opensearch/mod.rs` — `OpenSearchAuth`, `OpenSearchEngine`
+- `crates/syathir-services/src/search/engines/opensearch/sigv4.rs`
+- `crates/syathir-services/src/search/engines/opensearch/tests.rs`
+- `crates/syathir-services/src/search/engines/opensearch/trait_impl.rs`
+- `crates/syathir-services/src/event/bus.rs` — `EventBus`, `WeakEventBus`
+- `crates/syathir-services/src/event/cloudevents.rs` — `CloudEvent`
+- `crates/syathir-services/src/event/fake.rs` — `EventFake`
+- `crates/syathir-services/src/event/listener.rs` — `Listener`
+- `crates/syathir-services/src/event/mod.rs`
+- `crates/syathir-services/src/event/outbox.rs` — `OutboxMessage`, `OutboxDispatchReport`, `OutboxRelayConfig`, `OutboxRelay`, `DatabaseOutbox`
+- `crates/syathir-services/src/event/queued.rs` — `ShouldQueue`, `QueuedEventJob`, `set_queued_event_dispatcher`, `register_event_jobs`
+- `crates/syathir-services/src/limiter/mod.rs`
+- `crates/syathir-services/src/limiter/drivers/database.rs` — `DatabaseLimiter`
+- `crates/syathir-services/src/limiter/drivers/mod.rs`
+- `crates/syathir-services/src/storage/encrypted.rs` — `EncryptedDisk`
+- `crates/syathir-services/src/storage/fake.rs` — `StorageFake`
+- `crates/syathir-services/src/storage/mod.rs` — `Driver`, `resolve_storage_ring`, `resolve_storage_secret`, `compute_hmac_signature`, `compute_hmac_upload_signature`, `verify_temporary_url`, `verify_temporary_upload_url`, `LocalDisk`, `MemoryDisk`, `Disk` *(+1 more)*
+- `crates/syathir-services/src/storage/multipart.rs` — `UploadConfig`, `MultipartForm`
+- `crates/syathir-services/src/storage/policy.rs` — `ImageWebpMode`, `DetectedKind`, `detect_magic_kind`, `StoredObject`, `SecureUpload`
+- `crates/syathir-services/src/storage/tests.rs`
+- `crates/syathir-services/src/storage/upload.rs` — `FileStorage`, `UploadedFile`
+- `crates/syathir-services/src/storage/s3/mod.rs` — `S3Config`, `S3Driver`
+- `crates/syathir-services/src/storage/s3/sigv4.rs`
+- `crates/syathir-services/src/storage/s3/tests.rs`
+- `crates/syathir-services/src/storage/s3/xml.rs`
+- `crates/syathir-services/src/storage/image_ops/codec.rs`
+- `crates/syathir-services/src/storage/image_ops/mod.rs` — `WatermarkPosition`, `ImageEditor`
+- `crates/syathir-services/src/storage/image_ops/tests.rs`
+- `crates/syathir-services/src/workflow/locks.rs` — `WorkflowLockDriver`, `CacheWorkflowLock`
+- `crates/syathir-services/src/workflow/mod.rs` — `WorkflowStatus`, `SignalWaitResult`, `WorkflowState`, `WorkflowOutcome`
+- `crates/syathir-services/src/workflow/runner.rs` — `WorkflowContext`, `WorkflowRunner`
+- `crates/syathir-services/src/workflow/store.rs` — `WorkflowStore`, `MemoryWorkflowStore`, `DatabaseWorkflowStore`
+- `crates/syathir-services/src/workflow/tests.rs`
+- `crates/syathir-services/src/feature/mod.rs` — `FeatureDriver`, `MemoryFeatureDriver`, `RedisFeatureDriver`, `DatabaseFeatureDriver`, `FeatureManager`, `FeatureFake`, `Feature`
+- `crates/syathir-services/src/cache/driver.rs` — `CacheDriver`
+- `crates/syathir-services/src/cache/entry.rs` — `CacheEntry`
+- `crates/syathir-services/src/cache/fake.rs` — `CacheFake`
+- `crates/syathir-services/src/cache/lock.rs` — `Lock`
+- `crates/syathir-services/src/cache/manager.rs` — `Cache`
+- `crates/syathir-services/src/cache/mod.rs`
+- `crates/syathir-services/src/cache/singleflight.rs` — `SingleFlight`
+- `crates/syathir-services/src/cache/tagged.rs` — `TaggedCache`
+- `crates/syathir-services/src/cache/drivers/database.rs` — `DatabaseDriver`
+- `crates/syathir-services/src/cache/drivers/memory.rs` — `MemoryDriver`
+- `crates/syathir-services/src/cache/drivers/mod.rs`
+- `crates/syathir-services/src/cache/drivers/redis.rs` — `RedisDriver`

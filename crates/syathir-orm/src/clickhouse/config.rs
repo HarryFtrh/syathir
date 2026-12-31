@@ -1,8 +1,17 @@
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+fn serialize_redacted_url<S: serde::Serializer>(
+    url: &str,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.serialize_str(&crate::redact_database_url(url))
+}
+
+/// Configuration options for `ClickHouseConfig` in config.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ClickHouseConfig {
+    #[serde(serialize_with = "serialize_redacted_url")]
     pub url: String,
     pub database: String,
     pub user: Option<String>,

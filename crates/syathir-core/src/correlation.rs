@@ -3,6 +3,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
+/// `RequestCorrelation` type for correlation.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RequestCorrelation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,6 +69,7 @@ pub fn take_request_sql_trace() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// `SqlObservation` type for correlation.
 #[derive(Debug, Clone)]
 pub struct SqlObservation {
     pub sql: String,

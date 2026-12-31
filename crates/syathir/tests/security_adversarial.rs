@@ -306,8 +306,7 @@ fn http_byte_range_from_to_inverted_must_not_allow_underflow() {
     let resolved = r.resolve(100);
     assert!(
         resolved.is_none(),
-        "BYTE RANGE INVARIANT VIOLATION: ByteRange::FromTo(10, 5).resolve(100) returned {:?} (causes slice panic!)",
-        resolved
+        "BYTE RANGE INVARIANT VIOLATION: ByteRange::FromTo(10, 5).resolve(100) returned {resolved:?} (causes slice panic!)"
     );
 }
 
@@ -316,7 +315,10 @@ fn http_structured_fields_rfc8941_duplicate_key_and_trailing_garbage() {
     let dict = SfParser::new("a=1, a=2")
         .parse_dictionary()
         .expect("parse duplicate dict keys");
-    let serialized = dict.get("a").map(|v| v.serialize()).unwrap_or_default();
+    let serialized = dict
+        .get("a")
+        .map(syathir::SfValue::serialize)
+        .unwrap_or_default();
     assert_eq!(
         serialized, "2",
         "RFC 8941 DIFFERENTIAL: duplicate dict key `a=1, a=2` returned `{serialized}` instead of last-wins `2`!"
@@ -632,5 +634,144 @@ async fn c5_select_window_rejects_sql_injection_payloads() {
     assert!(
         bad2.is_err(),
         "C-5: select_window must reject stacked SQL statements"
+    );
+}
+
+#[tokio::test]
+async fn orm_whitespace_padded_scope_col_and_union_rejected() {
+    use syathir::orm::IntoParam;
+    let db = Db::memory().await.unwrap();
+    db.exec(
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, status TEXT NOT NULL)",
+        (),
+    )
+    .await
+    .unwrap();
+    db.exec(
+        "INSERT INTO orders (id, tenant_id, status) VALUES (1, 1, 'open'), (2, 2, 'secret')",
+        (),
+    )
+    .await
+    .unwrap();
+
+    let t1 = db.for_tenant("1").unwrap();
+
+    // Whitespace-padded locked scope column must NOT bypass cross-tenant UPDATE guard
+    let bad_update = t1
+        .table("orders")
+        .where_eq("id", 1_i64)
+        .update(&[(" tenant_id ", 2_i64.into_param())])
+        .await;
+    assert!(
+        bad_update.is_err(),
+        "Whitespace-padded scope column must be rejected on UPDATE"
+    );
+
+    // Whitespace-padded locked scope column must NOT bypass cross-tenant INSERT guard
+    let bad_insert = t1
+        .table("orders")
+        .insert(&[
+            (" tenant_id ", 2_i64.into_param()),
+            ("status", "hijacked".into_param()),
+        ])
+        .await;
+    assert!(
+        bad_insert.is_err(),
+        "Whitespace-padded scope column must be rejected on INSERT"
+    );
+
+    // Whitespace-padded locked scope column must NOT bypass increment guard
+    let bad_inc = t1
+        .table("orders")
+        .where_eq("id", 1_i64)
+        .increment(" tenant_id ", 1)
+        .await;
+    assert!(
+        bad_inc.is_err(),
+        "Whitespace-padded scope column must be rejected on increment"
+    );
+
+    // UNION must NOT bypass mandatory locked global scopes
+    let bad_union = t1
+        .table("orders")
+        .union_all("SELECT id, tenant_id, status FROM orders", vec![])
+        .rows()
+        .await;
+    assert!(
+        bad_union.is_err(),
+        "UNION/UNION ALL must be rejected when locked tenant scopes are active"
+    );
+}
+
+#[tokio::test]
+async fn auth_default_role_ddl_injection_and_cookie_crlf_rejected() {
+    let db = Db::memory().await.unwrap();
+    let bad_provider = syathir::auth::DatabaseUserProvider::from_db(&db)
+        .with_default_role("user\\'; DROP TABLE users; --");
+    assert!(
+        bad_provider.ensure_table().await.is_err(),
+        "DatabaseUserProvider::ensure_table must reject invalid default_role characters"
+    );
+
+    let mut cfg = syathir::core::config::AuthConfig::default();
+    cfg.cookie_path = "/; HttpOnly\r\nSet-Cookie: evil=1".to_string();
+    let header = syathir::auth::session::build_session_cookie_with_config(
+        &cfg,
+        "tok\r\nInjected: bad; Path=/evil",
+        Some(3600),
+        true,
+    );
+    assert!(!header.contains('\r') && !header.contains('\n'));
+    assert!(
+        !header.split("; ").any(|part| part == "Path=/evil"),
+        "Injected semicolon attribute must not create a separate Path=/evil directive: {header}"
+    );
+    assert_eq!(
+        header
+            .split("; ")
+            .filter(|part| part.starts_with("Path="))
+            .count(),
+        1,
+        "Set-Cookie header must contain exactly one Path attribute: {header}"
+    );
+}
+
+#[test]
+fn auth_passkey_assertion_requires_user_presence_flag() {
+    let mut auth_data = vec![0u8; 37];
+    auth_data[32] = 0x00; // UP bit unset
+    let res = syathir::auth::passkey::verify_webauthn_assertion(
+        &[0u8; 32], -8, &auth_data, b"{}", &[0u8; 64],
+    );
+    assert!(
+        res.is_err(),
+        "verify_webauthn_assertion must reject authenticatorData with UP flag unset"
+    );
+}
+
+#[tokio::test]
+async fn storage_move_self_is_noop_and_mixed_mime_enforces_magic_bytes() {
+    let disk = MemoryDisk::default();
+    disk.put("docs/report.txt", b"hello-world").await.unwrap();
+    disk.move_file("docs/report.txt", "docs/report.txt")
+        .await
+        .unwrap();
+    assert_eq!(
+        disk.get("docs/report.txt").await.unwrap(),
+        b"hello-world",
+        "Driver::move_file with from == to must be a safe no-op, not delete the file"
+    );
+
+    // Mixing text/plain with image/png must STILL enforce magic-byte verification when client claims image/png
+    let uploaded = syathir::storage::UploadedFile::new(
+        "file",
+        "evil.png",
+        Some("image/png".to_string()),
+        b"<script>alert(1)</script>".to_vec(),
+    );
+    let res = uploaded.validate_mime_types(&["text/plain", "image/png"]);
+    assert!(
+        res.is_err(),
+        "Spoofed HTML claiming image/png must be rejected even when text/plain is also allowed"
     );
 }

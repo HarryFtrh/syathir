@@ -633,18 +633,33 @@ pub fn generate_migration_diff(
         _ => Box::new(SqliteDialect),
     };
 
+    let name =
+        migration_name.map_or_else(|| "schema_evolution".to_string(), codegen::rust::to_snake);
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        bail!(
+            "Invalid migration name `{name}`: only ASCII alphanumeric, `_`, and `-` characters are allowed"
+        );
+    }
+    let sql =
+        codegen::migration::generate_diff_migration_sql(&schema_diff, &name, dialect.as_ref());
+
+    if !codegen::migration::has_executable_ddl(&sql) {
+        bail!(
+            "Schema changes were detected compared to `.syathir.lock`, but no executable DDL statements could be generated for dialect `{}` (refusing to write an empty migration or advance `.syathir.lock`).",
+            dialect.name()
+        );
+    }
+
     let migrations_dir = project_root.join("db/migrations");
     fs::create_dir_all(&migrations_dir)?;
 
-    let name = migration_name
-        .map(codegen::rust::to_snake)
-        .unwrap_or_else(|| "schema_evolution".to_string());
     let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
     let file_name = format!("{stamp}_{name}.sql");
     let file_path = migrations_dir.join(&file_name);
-
-    let sql =
-        codegen::migration::generate_diff_migration_sql(&schema_diff, &name, dialect.as_ref());
 
     fs::write(&file_path, sql)?;
 

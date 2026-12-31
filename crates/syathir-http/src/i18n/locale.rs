@@ -1,5 +1,6 @@
 use std::fmt::Display;
 
+/// `Locale` type for locale.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Locale(pub String);
 

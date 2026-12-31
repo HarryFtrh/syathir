@@ -126,35 +126,45 @@ impl RbacSeeder {
     pub async fn sync(&self, store: &DatabaseRbacStore) -> syathir_core::Result<RbacSeedReport> {
         let mut report = RbacSeedReport::default();
 
-        let mut role_ids: BTreeMap<String, i64> = BTreeMap::new();
-        for role in &self.roles {
-            let id = store
-                .upsert_role(
-                    &role.code,
-                    &role.name,
-                    role.description.as_deref(),
-                    role.is_system,
+        let role_batch: Vec<(&str, &str, Option<&str>, bool)> = self
+            .roles
+            .iter()
+            .map(|r| {
+                (
+                    r.code.as_str(),
+                    r.name.as_str(),
+                    r.description.as_deref(),
+                    r.is_system,
                 )
-                .await?;
-            role_ids.insert(role.code.clone(), id);
-            report.roles_synced += 1;
+            })
+            .collect();
+        let mut role_ids = store.upsert_roles_batch(&role_batch).await?;
+        report.roles_synced = self.roles.len();
+
+        let missing_grant_roles: Vec<(&str, &str, Option<&str>, bool)> = self
+            .grants
+            .keys()
+            .filter(|code| !role_ids.contains_key(code.as_str()))
+            .map(|code| (code.as_str(), code.as_str(), None, false))
+            .collect();
+        if !missing_grant_roles.is_empty() {
+            let extra_ids = store.upsert_roles_batch(&missing_grant_roles).await?;
+            role_ids.extend(extra_ids);
         }
 
-        for perm in &self.permissions {
-            store
-                .upsert_permission(&perm.code, &perm.module, perm.description.as_deref())
-                .await?;
-            report.permissions_synced += 1;
-        }
+        let perm_batch: Vec<(&str, &str, Option<&str>)> = self
+            .permissions
+            .iter()
+            .map(|p| (p.code.as_str(), p.module.as_str(), p.description.as_deref()))
+            .collect();
+        store.upsert_permissions_batch(&perm_batch).await?;
+        report.permissions_synced = self.permissions.len();
 
         for (role_code, perm_codes) in &self.grants {
-            let role_id = if let Some(&id) = role_ids.get(role_code) {
-                id
-            } else {
-                store.upsert_role(role_code, role_code, None, false).await?
-            };
-            store.set_role_permissions(role_id, perm_codes).await?;
-            report.role_grants_synced += perm_codes.len();
+            if let Some(&role_id) = role_ids.get(role_code) {
+                store.set_role_permissions(role_id, perm_codes).await?;
+                report.role_grants_synced += perm_codes.len();
+            }
         }
 
         Ok(report)

@@ -2,32 +2,57 @@ use axum::http::HeaderMap;
 
 pub const SESSION_COOKIE_NAME: &str = syathir_core::config::DEFAULT_SESSION_COOKIE_NAME;
 
-pub fn build_session_cookie_with_config(
-    config: &syathir_core::config::AuthConfig,
-    token: &str,
-    max_age_secs: Option<u64>,
-    secure: bool,
-) -> String {
-    let mut parts = vec![
-        format!("{}={token}", config.cookie_name),
-        format!("Path={}", config.cookie_path),
-        "HttpOnly".to_string(),
-        format!("SameSite={}", config.cookie_same_site),
-    ];
+fn sanitize_cookie_part(input: &str) -> String {
+    input
+        .chars()
+        .filter(|&c| !c.is_ascii_control() && c != ';')
+        .collect()
+}
 
-    if let Some(domain) = &config.cookie_domain {
-        parts.push(format!("Domain={domain}"));
+fn build_cookie_header(
+    config: &syathir_core::config::AuthConfig,
+    cookie_name: &str,
+    value: &str,
+    max_age_secs: Option<u64>,
+    http_only: bool,
+    force_secure: bool,
+) -> String {
+    let clean_name = sanitize_cookie_part(cookie_name);
+    let clean_value = sanitize_cookie_part(value);
+    let is_host_prefix = clean_name.starts_with("__Host-");
+    let path = if is_host_prefix {
+        "/".to_string()
+    } else {
+        sanitize_cookie_part(config.cookie_path.as_str())
+    };
+    let clean_same_site = sanitize_cookie_part(&config.cookie_same_site);
+    let mut parts = vec![
+        format!("{clean_name}={clean_value}"),
+        format!("Path={path}"),
+    ];
+    if http_only {
+        parts.push("HttpOnly".to_string());
+    }
+    parts.push(format!("SameSite={clean_same_site}"));
+
+    if !is_host_prefix {
+        if let Some(domain) = &config.cookie_domain {
+            let clean_domain = sanitize_cookie_part(domain);
+            if !clean_domain.is_empty() {
+                parts.push(format!("Domain={clean_domain}"));
+            }
+        }
     }
 
     if let Some(max_age) = max_age_secs {
         parts.push(format!("Max-Age={max_age}"));
     }
 
-    if secure
+    if force_secure
         || syathir_core::is_production_like()
-        || config.cookie_same_site.eq_ignore_ascii_case("none")
-        || config.cookie_name.starts_with("__Host-")
-        || config.cookie_name.starts_with("__Secure-")
+        || clean_same_site.eq_ignore_ascii_case("none")
+        || is_host_prefix
+        || clean_name.starts_with("__Secure-")
     {
         parts.push("Secure".to_string());
     }
@@ -35,28 +60,24 @@ pub fn build_session_cookie_with_config(
     parts.join("; ")
 }
 
+pub fn build_session_cookie_with_config(
+    config: &syathir_core::config::AuthConfig,
+    token: &str,
+    max_age_secs: Option<u64>,
+    secure: bool,
+) -> String {
+    build_cookie_header(
+        config,
+        &config.cookie_name,
+        token,
+        max_age_secs,
+        true,
+        secure,
+    )
+}
+
 pub fn build_clear_session_cookie_with_config(config: &syathir_core::config::AuthConfig) -> String {
-    let mut parts = vec![
-        format!("{}=", config.cookie_name),
-        format!("Path={}", config.cookie_path),
-        "HttpOnly".to_string(),
-        format!("SameSite={}", config.cookie_same_site),
-        "Max-Age=0".to_string(),
-    ];
-
-    if let Some(domain) = &config.cookie_domain {
-        parts.push(format!("Domain={domain}"));
-    }
-
-    if syathir_core::is_production_like()
-        || config.cookie_same_site.eq_ignore_ascii_case("none")
-        || config.cookie_name.starts_with("__Host-")
-        || config.cookie_name.starts_with("__Secure-")
-    {
-        parts.push("Secure".to_string());
-    }
-
-    parts.join("; ")
+    build_cookie_header(config, &config.cookie_name, "", Some(0), true, false)
 }
 
 pub fn build_session_cookie(token: &str, max_age_secs: Option<u64>, secure: bool) -> String {
@@ -77,49 +98,14 @@ pub fn build_session_hint_cookie_with_config(
     max_age_secs: Option<u64>,
     secure: bool,
 ) -> String {
-    let mut parts = vec![
-        format!("{cookie_name}=1"),
-        format!("Path={}", config.cookie_path),
-        format!("SameSite={}", config.cookie_same_site),
-    ];
-    if let Some(domain) = &config.cookie_domain {
-        parts.push(format!("Domain={domain}"));
-    }
-    if let Some(max_age) = max_age_secs {
-        parts.push(format!("Max-Age={max_age}"));
-    }
-    if secure
-        || syathir_core::is_production_like()
-        || config.cookie_same_site.eq_ignore_ascii_case("none")
-        || cookie_name.starts_with("__Host-")
-        || cookie_name.starts_with("__Secure-")
-    {
-        parts.push("Secure".to_string());
-    }
-    parts.join("; ")
+    build_cookie_header(config, cookie_name, "1", max_age_secs, false, secure)
 }
 
 pub fn build_clear_session_hint_cookie_with_config(
     config: &syathir_core::config::AuthConfig,
     cookie_name: &str,
 ) -> String {
-    let mut parts = vec![
-        format!("{cookie_name}="),
-        format!("Path={}", config.cookie_path),
-        format!("SameSite={}", config.cookie_same_site),
-        "Max-Age=0".to_string(),
-    ];
-    if let Some(domain) = &config.cookie_domain {
-        parts.push(format!("Domain={domain}"));
-    }
-    if syathir_core::is_production_like()
-        || config.cookie_same_site.eq_ignore_ascii_case("none")
-        || cookie_name.starts_with("__Host-")
-        || cookie_name.starts_with("__Secure-")
-    {
-        parts.push("Secure".to_string());
-    }
-    parts.join("; ")
+    build_cookie_header(config, cookie_name, "", Some(0), false, false)
 }
 
 pub fn build_session_hint_cookie(
@@ -176,7 +162,7 @@ mod tests {
     fn cookie_generation_and_clearing() {
         let _lock = crate::test_env::LOCK
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _g_cookie = crate::test_env::EnvGuard::remove("AUTH_COOKIE_NAME");
         let _g_env = crate::test_env::EnvGuard::set("APP_ENV", "local");
         let cookie = build_session_cookie("tok123", Some(86400), false);
@@ -202,7 +188,7 @@ mod tests {
     fn cookie_extraction() {
         let _lock = crate::test_env::LOCK
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _g_cookie = crate::test_env::EnvGuard::remove("AUTH_COOKIE_NAME");
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -220,7 +206,7 @@ mod tests {
     fn cookie_helpers_honor_auth_cookie_name_env() {
         let _lock = crate::test_env::LOCK
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _g_cookie = crate::test_env::EnvGuard::set("AUTH_COOKIE_NAME", "env_test_sess");
         let _g_path = crate::test_env::EnvGuard::set("AUTH_COOKIE_PATH", "/api");
         let _g_env = crate::test_env::EnvGuard::set("APP_ENV", "local");

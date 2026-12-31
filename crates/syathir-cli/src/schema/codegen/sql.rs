@@ -276,10 +276,25 @@ pub(super) fn build_create_table_ddl(
                     }
                 })
                 .unwrap_or_default();
-            elements.push(format!(
-                "    FOREIGN KEY ({}) REFERENCES {}({}){on_del}",
-                field.name, target_table, fk.target_field_name
-            ));
+            if dialect.name() == "mysql" {
+                elements.push(format!(
+                    "    CONSTRAINT fk_{table_name}_{} FOREIGN KEY ({}) REFERENCES {}({}){on_del}",
+                    field.name, field.name, target_table, fk.target_field_name
+                ));
+            } else {
+                elements.push(format!(
+                    "    FOREIGN KEY ({}) REFERENCES {}({}){on_del}",
+                    field.name, target_table, fk.target_field_name
+                ));
+            }
+        }
+        if dialect.name() == "mysql" {
+            if let Some(check_expr) = &field.check_expr {
+                elements.push(format!(
+                    "    CONSTRAINT chk_{table_name}_{} CHECK ({check_expr})",
+                    field.name
+                ));
+            }
         }
     }
     if is_composite {
@@ -289,11 +304,25 @@ pub(super) fn build_create_table_ddl(
         ));
     }
     for u_cols in &model.composite_uniques {
-        elements.push(format!("    UNIQUE ({})", u_cols.join(", ")));
+        if dialect.name() == "mysql" {
+            let uq_name = format!("uq_{table_name}_{}", u_cols.join("_"));
+            elements.push(format!(
+                "    UNIQUE INDEX {uq_name} ({})",
+                u_cols.join(", ")
+            ));
+        } else {
+            elements.push(format!("    UNIQUE ({})", u_cols.join(", ")));
+        }
     }
     if dialect.name() == "mysql" {
         for field in &model.fields {
-            if field.is_indexed {
+            let is_pk_field = model.primary_keys.contains(&field.name) || field.is_primary;
+            if field.is_unique && !is_pk_field {
+                elements.push(format!(
+                    "    UNIQUE INDEX idx_{table_name}_{} ({})",
+                    field.name, field.name
+                ));
+            } else if field.is_indexed && !is_pk_field {
                 elements.push(format!(
                     "    INDEX idx_{table_name}_{} ({})",
                     field.name, field.name
@@ -334,48 +363,70 @@ pub(super) fn build_m2m_pivot_ddls(
             let target_col = format!("{}_id", super::rust::to_snake(&m2m.target_model));
             let target_table = to_snake_plural(&m2m.target_model);
             let target_model = all_models.iter().find(|m| m.name == m2m.target_model);
-            let (target_pk, target_sql_ty) = target_model
-                .map(|tm| resolve_pk_col_and_sql_type(tm, dialect))
-                .unwrap_or_else(|| ("id".to_string(), default_id_ty.clone()));
+            let (target_pk, target_sql_ty) = target_model.map_or_else(|| ("id".to_string(), default_id_ty.clone()), |tm| resolve_pk_col_and_sql_type(tm, dialect));
 
             let is_scoped =
-                model.is_scoped() || target_model.is_some_and(|tm| tm.is_scoped());
-            let tenant_spec = if is_scoped {
-                fn find_scope_field(m: &Model) -> Option<&Field> {
-                    m.scoped_fields().into_iter().next().or_else(|| {
-                        ["tenant_id", "org_id", "account_id"]
-                            .into_iter()
-                            .find_map(|name| m.fields.iter().find(|f| f.name == name))
-                    })
+                model.is_scoped() || target_model.is_some_and(super::super::ir::Model::is_scoped);
+            let scope_specs: Vec<(String, String, &'static str, String)> = if is_scoped {
+                let mut specs: Vec<(String, String, &'static str, String)> = Vec::new();
+                let mut seen_cols = std::collections::HashSet::new();
+                for m in [Some(model), target_model].into_iter().flatten() {
+                    for sf in m.scoped_fields() {
+                        if seen_cols.insert(sf.name.clone()) {
+                            specs.push((
+                                sf.name.clone(),
+                                dialect.sql_type(&sf.field_type),
+                                rls_cast_for_type(&sf.field_type),
+                                rls_guc_key_for_field(sf),
+                            ));
+                        }
+                    }
                 }
-                let scope_field = find_scope_field(model)
-                    .or_else(|| target_model.and_then(find_scope_field));
-                if let Some(tf) = scope_field {
-                    Some((
-                        tf.name.as_str(),
-                        dialect.sql_type(&tf.field_type),
-                        rls_cast_for_type(&tf.field_type),
-                        rls_guc_key_for_field(tf),
-                    ))
-                } else {
-                    Some((
-                        "tenant_id",
-                        default_id_ty.clone(),
-                        "::bigint",
-                        "app.current_tenant_id".to_string(),
-                    ))
+                if specs.is_empty() {
+                    let fallback_field = [Some(model), target_model]
+                        .into_iter()
+                        .flatten()
+                        .find_map(|m| {
+                            ["tenant_id", "org_id", "account_id"]
+                                .into_iter()
+                                .find_map(|name| m.fields.iter().find(|f| f.name == name))
+                        });
+                    if let Some(tf) = fallback_field {
+                        specs.push((
+                            tf.name.clone(),
+                            dialect.sql_type(&tf.field_type),
+                            rls_cast_for_type(&tf.field_type),
+                            rls_guc_key_for_field(tf),
+                        ));
+                    } else {
+                        specs.push((
+                            "tenant_id".to_string(),
+                            default_id_ty.clone(),
+                            "::bigint",
+                            "app.current_tenant_id".to_string(),
+                        ));
+                    }
                 }
+                specs
             } else {
-                None
+                Vec::new()
             };
 
-            let mut ddl = if let Some((tenant_col, tenant_sql_ty, _, _)) = &tenant_spec {
+            let mut ddl = if !scope_specs.is_empty() {
+                let scope_col_defs: String = scope_specs
+                    .iter()
+                    .map(|(col, ty, _, _)| format!("{col} {ty} NOT NULL,\n"))
+                    .collect();
+                let scope_pk_cols: String = scope_specs
+                    .iter()
+                    .map(|(col, _, _, _)| format!("{col}, "))
+                    .collect();
                 format!(
                     "CREATE TABLE IF NOT EXISTS {pivot_name} (\n\
-                        {tenant_col} {tenant_sql_ty} NOT NULL,\n\
+                        {scope_col_defs}\
                         {source_col} {source_sql_ty} NOT NULL,\n\
                         {target_col} {target_sql_ty} NOT NULL,\n\
-                        PRIMARY KEY ({tenant_col}, {source_col}, {target_col}),\n\
+                        PRIMARY KEY ({scope_pk_cols}{source_col}, {target_col}),\n\
                         FOREIGN KEY ({source_col}) REFERENCES {table_name}({source_pk}) ON DELETE CASCADE,\n\
                         FOREIGN KEY ({target_col}) REFERENCES {target_table}({target_pk}) ON DELETE CASCADE\n\
                     );"
@@ -392,12 +443,14 @@ pub(super) fn build_m2m_pivot_ddls(
                 )
             };
 
-            if let (Some((tenant_col, _, tenant_cast, guc_key)), "postgres") =
-                (&tenant_spec, dialect.name())
-            {
-                let policy_expr = format!(
-                    "{tenant_col} = NULLIF(current_setting('{guc_key}', true), ''){tenant_cast}"
-                );
+            if !scope_specs.is_empty() && dialect.name() == "postgres" {
+                let policy_expr = scope_specs
+                    .iter()
+                    .map(|(col, _, cast, guc_key)| {
+                        format!("{col} = NULLIF(current_setting('{guc_key}', true), ''){cast}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" AND ");
                 ddl.push_str(&format!(
                     "\n\n-- Fail-Closed PostgreSQL Row Level Security (RLS)\n\
                     ALTER TABLE {pivot_name} ENABLE ROW LEVEL SECURITY;\n\
@@ -512,7 +565,6 @@ pub fn resolve_pk_col_and_sql_type(model: &Model, dialect: &dyn SqlDialect) -> (
         ResolvedType::Uuid => dialect.uuid_type().to_string(),
         ResolvedType::String(len) => dialect.string_type(*len),
         ResolvedType::Int => dialect.int_type().to_string(),
-        ResolvedType::BigInt | ResolvedType::Id => default_id_ty,
         _ => default_id_ty,
     };
     (f.name.clone(), sql_ty)
@@ -522,7 +574,6 @@ pub fn rls_cast_for_type(ty: &ResolvedType) -> &'static str {
     match ty {
         ResolvedType::Uuid => "::uuid",
         ResolvedType::String(_) | ResolvedType::Text | ResolvedType::Enum { .. } => "::text",
-        ResolvedType::Int | ResolvedType::Id | ResolvedType::BigInt => "::bigint",
         _ => "::bigint",
     }
 }
@@ -615,11 +666,7 @@ pub fn generate_column_def_with_composite(
         ResolvedType::Uuid => def.push_str(dialect.uuid_type()),
         ResolvedType::Json => def.push_str(dialect.json_type()),
         ResolvedType::Bytes => def.push_str(dialect.bytes_type()),
-        ResolvedType::Enum { variants, .. } => {
-            let quoted: Vec<String> = variants.iter().map(|v| format!("'{v}'")).collect();
-            let check = format!("CHECK ({name} IN ({}))", quoted.join(", "));
-            def.push_str(&format!("VARCHAR(50) {check}"));
-        }
+        ResolvedType::Enum { .. } => def.push_str("VARCHAR(50)"),
     }
 
     if !field.optional || field.is_primary || is_composite_pk {
@@ -630,12 +677,14 @@ pub fn generate_column_def_with_composite(
         def.push_str(" PRIMARY KEY");
     }
 
-    if field.is_unique && !field.is_primary && !is_composite_pk {
+    if field.is_unique && !field.is_primary && !is_composite_pk && dialect.name() != "mysql" {
         def.push_str(" UNIQUE");
     }
 
-    if let Some(check_expr) = &field.check_expr {
-        def.push_str(&format!(" CHECK ({check_expr})"));
+    if dialect.name() != "mysql" {
+        if let Some(check_expr) = &field.check_expr {
+            def.push_str(&format!(" CHECK ({check_expr})"));
+        }
     }
 
     if let Some(def_val) = &field.default_value {
@@ -643,6 +692,11 @@ pub fn generate_column_def_with_composite(
             " DEFAULT {}",
             format_default_clause(def_val, dialect)
         ));
+    }
+
+    if let ResolvedType::Enum { variants, .. } = &field.field_type {
+        let quoted: Vec<String> = variants.iter().map(|v| format!("'{v}'")).collect();
+        def.push_str(&format!(" CHECK ({name} IN ({}))", quoted.join(", ")));
     }
 
     def

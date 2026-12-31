@@ -3,6 +3,7 @@ use crate::sql::IntoParam;
 
 use super::types::WhereClause;
 
+/// `WhereGroup` type for where group.
 pub struct WhereGroup {
     backend: DatabaseBackend,
     pub(super) clauses: Vec<WhereClause>,
@@ -158,9 +159,9 @@ impl WhereGroup {
 
     pub fn where_group<F>(mut self, f: F) -> Self
     where
-        F: FnOnce(WhereGroup) -> WhereGroup,
+        F: FnOnce(Self) -> Self,
     {
-        let sub = f(WhereGroup::new(self.backend));
+        let sub = f(Self::new(self.backend));
         if !sub.clauses.is_empty() {
             self.clauses.push(WhereClause::Group {
                 or: false,
@@ -172,9 +173,9 @@ impl WhereGroup {
 
     pub fn or_where_group<F>(mut self, f: F) -> Self
     where
-        F: FnOnce(WhereGroup) -> WhereGroup,
+        F: FnOnce(Self) -> Self,
     {
-        let sub = f(WhereGroup::new(self.backend));
+        let sub = f(Self::new(self.backend));
         if !sub.clauses.is_empty() {
             self.clauses.push(WhereClause::Group {
                 or: true,

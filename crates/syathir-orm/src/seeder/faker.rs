@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Enumeration of `FakerLocale` variants for faker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FakerLocale {
     En,
@@ -206,6 +207,7 @@ const LOREM_WORDS: &[&str] = &[
     "laborum",
 ];
 
+/// `Faker` type for faker.
 pub struct Faker {
     state: AtomicU64,
     locale: FakerLocale,
@@ -221,8 +223,7 @@ impl Faker {
     pub fn new() -> Self {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0x853c49e6748fea9b);
+            .map_or(0x853c49e6748fea9b, |d| d.as_nanos() as u64);
         Self {
             state: AtomicU64::new(nanos ^ 0x9e3779b97f4a7c15),
             locale: FakerLocale::En,

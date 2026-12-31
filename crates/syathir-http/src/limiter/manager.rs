@@ -18,12 +18,28 @@ pub const WINDOW_PER_HOUR: Duration = Duration::from_secs(3600);
 pub type KeyExtractor = Arc<dyn Fn(&Request) -> String + Send + Sync>;
 
 #[derive(Clone)]
+enum IpKeyStrategy {
+    Ip,
+    IdentityOrIp,
+    Session,
+    ApiKey,
+    Forwarded {
+        trust: bool,
+        fallback: String,
+        identity_first: bool,
+    },
+}
+
+/// `Limiter` type for manager.
+#[derive(Clone)]
 pub struct Limiter {
     pub(crate) driver: Arc<dyn LimiterDriver>,
     pub(crate) limit: u64,
     pub(crate) window: Duration,
     pub(crate) key_extractor: KeyExtractor,
     pub(crate) trusted_proxies: Vec<String>,
+    custom_trusted_proxies: bool,
+    ip_strategy: Option<IpKeyStrategy>,
 }
 
 impl Limiter {
@@ -35,6 +51,8 @@ impl Limiter {
             window,
             key_extractor: make_identity_extractor(),
             trusted_proxies: trusted,
+            custom_trusted_proxies: false,
+            ip_strategy: None,
         }
     }
 
@@ -60,56 +78,89 @@ impl Limiter {
         self
     }
 
+    fn rebuild_ip_extractor(&mut self) {
+        let Some(ref strategy) = self.ip_strategy else {
+            return;
+        };
+        let proxies = self.trusted_proxies.clone();
+        let prefer_local = self.custom_trusted_proxies;
+        self.key_extractor = match strategy {
+            IpKeyStrategy::Ip => make_ip_extractor_with_preference(proxies, prefer_local),
+            IpKeyStrategy::IdentityOrIp => make_identity_or_fallback_extractor(
+                make_ip_extractor_with_preference(proxies, prefer_local),
+            ),
+            IpKeyStrategy::Session | IpKeyStrategy::ApiKey => {
+                let ip_fallback = make_ip_extractor_with_preference(proxies, prefer_local);
+                Arc::new(move |req: &Request| {
+                    if let Some(verified) = req.extensions().get::<syathir_core::VerifiedIdentity>()
+                    {
+                        if !verified.0.is_empty() {
+                            return verified.0.clone();
+                        }
+                    }
+                    format!("unauth:{}", (ip_fallback)(req))
+                })
+            }
+            IpKeyStrategy::Forwarded {
+                trust,
+                fallback,
+                identity_first,
+            } => {
+                let ip_fallback = make_peer_or_forwarded_extractor(
+                    *trust,
+                    fallback.clone(),
+                    proxies,
+                    self.custom_trusted_proxies,
+                );
+                if *identity_first {
+                    make_identity_or_fallback_extractor(ip_fallback)
+                } else {
+                    ip_fallback
+                }
+            }
+        };
+    }
+
     pub fn with_trusted_proxies(mut self, proxies: Vec<String>) -> Self {
         self.trusted_proxies = proxies;
+        self.custom_trusted_proxies = true;
+        self.rebuild_ip_extractor();
         self
     }
 
     /// Key strictly by authenticated credential / session / API key / isolation scope, without using IP.
     pub fn by_identity(mut self) -> Self {
+        self.ip_strategy = None;
         self.key_extractor = make_identity_extractor();
         self
     }
 
     /// Opt-in: key by identity first, falling back to client IP only for anonymous requests.
     pub fn by_identity_or_ip(mut self) -> Self {
-        let ip_fallback = make_ip_extractor(self.trusted_proxies.clone());
-        self.key_extractor = make_identity_or_fallback_extractor(ip_fallback);
+        self.ip_strategy = Some(IpKeyStrategy::IdentityOrIp);
+        self.rebuild_ip_extractor();
         self
     }
 
     /// Key by verified identity, falling back to client IP for unauthenticated callers
     /// so rotating arbitrary unverified session cookies or `Authorization` headers cannot bypass limits.
     pub fn by_session(mut self) -> Self {
-        let ip_fallback = make_ip_extractor(self.trusted_proxies.clone());
-        self.key_extractor = Arc::new(move |req: &Request| {
-            if let Some(verified) = req.extensions().get::<syathir_core::VerifiedIdentity>() {
-                if !verified.0.is_empty() {
-                    return verified.0.clone();
-                }
-            }
-            format!("unauth:{}", (ip_fallback)(req))
-        });
+        self.ip_strategy = Some(IpKeyStrategy::Session);
+        self.rebuild_ip_extractor();
         self
     }
 
     /// Key by verified identity, falling back to client IP for unauthenticated callers
     /// so rotating arbitrary unverified API key or `Authorization` headers cannot bypass limits.
     pub fn by_api_key(mut self) -> Self {
-        let ip_fallback = make_ip_extractor(self.trusted_proxies.clone());
-        self.key_extractor = Arc::new(move |req: &Request| {
-            if let Some(verified) = req.extensions().get::<syathir_core::VerifiedIdentity>() {
-                if !verified.0.is_empty() {
-                    return verified.0.clone();
-                }
-            }
-            format!("unauth:{}", (ip_fallback)(req))
-        });
+        self.ip_strategy = Some(IpKeyStrategy::ApiKey);
+        self.rebuild_ip_extractor();
         self
     }
 
     /// Key by resolved tenant / isolation scopes extension (no IP).
     pub fn by_tenant(mut self) -> Self {
+        self.ip_strategy = None;
         self.key_extractor = Arc::new(|req: &Request| {
             extract_scope_key(req).unwrap_or_else(|| DEFAULT_FALLBACK_HEADER_KEY.to_string())
         });
@@ -117,11 +168,13 @@ impl Limiter {
     }
 
     pub fn by_ip(mut self) -> Self {
-        self.key_extractor = make_ip_extractor(self.trusted_proxies.clone());
+        self.ip_strategy = Some(IpKeyStrategy::Ip);
+        self.rebuild_ip_extractor();
         self
     }
 
     pub fn by_header(mut self, header_name: &'static str) -> Self {
+        self.ip_strategy = None;
         self.key_extractor = Arc::new(move |req: &Request| {
             req.headers()
                 .get(header_name)
@@ -136,6 +189,7 @@ impl Limiter {
     where
         F: Fn(&Request) -> String + Send + Sync + 'static,
     {
+        self.ip_strategy = None;
         self.key_extractor = Arc::new(extractor);
         self
     }
@@ -171,8 +225,12 @@ impl Limiter {
     /// are consulted when extracting the anonymous fallback client key.
     pub fn with_forwarded_headers(mut self, trust: bool) -> Self {
         let fallback = DEFAULT_FALLBACK_CLIENT_KEY.to_string();
-        let ip_fallback = make_peer_or_forwarded_extractor(trust, fallback);
-        self.key_extractor = make_identity_or_fallback_extractor(ip_fallback);
+        self.ip_strategy = Some(IpKeyStrategy::Forwarded {
+            trust,
+            fallback,
+            identity_first: true,
+        });
+        self.rebuild_ip_extractor();
         self
     }
 
@@ -180,25 +238,41 @@ impl Limiter {
     /// (`identity` by default — never uses IP unless `LIMITER_KEY=ip` or `identity_or_ip`),
     /// and proxy header trust from `TRUST_PROXY_HEADERS` (false by default).
     pub fn from_env_limits(limit: u64, window: Duration) -> Self {
-        let trust = syathir_core::env_bool("TRUST_PROXY_HEADERS", false);
-        let fallback = syathir_core::env_or("RATE_LIMIT_FALLBACK_KEY", DEFAULT_FALLBACK_CLIENT_KEY);
         let strategy = std::env::var("LIMITER_KEY")
             .or_else(|_| std::env::var("RATE_LIMIT_KEY"))
             .unwrap_or_else(|_| syathir_core::config::DEFAULT_RATE_LIMIT_KEY_BY.to_string());
+        Self::from_env_limits_for_strategy(
+            limit,
+            window,
+            &strategy,
+            syathir_core::default_trusted_proxies(),
+        )
+    }
+
+    pub(crate) fn from_env_limits_for_strategy(
+        limit: u64,
+        window: Duration,
+        strategy: &str,
+        trusted_proxies: Vec<String>,
+    ) -> Self {
+        let trust = syathir_core::env_bool("TRUST_PROXY_HEADERS", false);
+        let fallback = syathir_core::env_or("RATE_LIMIT_FALLBACK_KEY", DEFAULT_FALLBACK_CLIENT_KEY);
         let mut limiter = Self::new(limit, window);
+        limiter.trusted_proxies = trusted_proxies;
+        let trimmed = strategy.trim();
         if matches!(
-            strategy.trim().to_ascii_lowercase().as_str(),
+            trimmed.to_ascii_lowercase().as_str(),
             "identity_or_ip" | "ip"
         ) {
-            let ip_fallback = make_peer_or_forwarded_extractor(trust, fallback);
-            limiter.key_extractor = if strategy.trim().eq_ignore_ascii_case("ip") {
-                ip_fallback
-            } else {
-                make_identity_or_fallback_extractor(ip_fallback)
-            };
+            limiter.ip_strategy = Some(IpKeyStrategy::Forwarded {
+                trust,
+                fallback,
+                identity_first: !trimmed.eq_ignore_ascii_case("ip"),
+            });
+            limiter.rebuild_ip_extractor();
             return limiter;
         }
-        limiter.with_key_strategy(&strategy)
+        limiter.with_key_strategy(trimmed)
     }
 
     pub async fn check(&self, key: &str) -> Result<RateLimitStatus> {
@@ -247,6 +321,8 @@ fn make_identity_or_fallback_extractor(fallback: KeyExtractor) -> KeyExtractor {
 fn make_peer_or_forwarded_extractor(
     trust_forwarded_headers: bool,
     fallback: String,
+    trusted_proxies: Vec<String>,
+    prefer_local_proxies: bool,
 ) -> KeyExtractor {
     Arc::new(move |req: &Request| {
         let peer_ip = req
@@ -255,51 +331,32 @@ fn make_peer_or_forwarded_extractor(
             .map(|ci| ci.0.ip());
 
         if trust_forwarded_headers {
-            let trusted_proxies = req
-                .extensions()
-                .get::<std::sync::Arc<syathir_core::AppState>>()
-                .map(|s| s.app_config.server.trusted_proxies.as_slice())
-                .unwrap_or(&[]);
+            let effective_proxies = if prefer_local_proxies {
+                trusted_proxies.as_slice()
+            } else {
+                req.extensions()
+                    .get::<std::sync::Arc<syathir_core::AppState>>()
+                    .map_or(trusted_proxies.as_slice(), |s| {
+                        s.app_config.server.trusted_proxies.as_slice()
+                    })
+            };
 
-            let forwarded_joined = req
-                .headers()
-                .get_all("forwarded")
-                .iter()
-                .filter_map(|v| v.to_str().ok())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let forwarded = (!forwarded_joined.is_empty()).then_some(forwarded_joined.as_str());
-            let xff_joined = req
-                .headers()
-                .get_all("x-forwarded-for")
-                .iter()
-                .filter_map(|v| v.to_str().ok())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let xff = (!xff_joined.is_empty()).then_some(xff_joined.as_str());
-            let x_real = req.headers().get("x-real-ip").and_then(|v| v.to_str().ok());
-
-            syathir_core::extract_client_ip_from_headers(
+            crate::response::resolve_request_client_ip(
+                req.headers(),
                 peer_ip,
-                forwarded,
-                xff,
-                x_real,
-                trusted_proxies,
+                effective_proxies,
                 &fallback,
             )
         } else {
-            peer_ip
-                .map(|ip| ip.to_string())
-                .unwrap_or_else(|| fallback.clone())
+            peer_ip.map_or_else(|| fallback.clone(), |ip| ip.to_string())
         }
     })
 }
 
-pub fn make_ip_extractor(trusted_proxies: Vec<String>) -> KeyExtractor {
+fn make_ip_extractor_with_preference(
+    trusted_proxies: Vec<String>,
+    prefer_local_proxies: bool,
+) -> KeyExtractor {
     let trust_headers = syathir_core::env_bool("TRUST_PROXY_HEADERS", false);
     Arc::new(move |req: &Request| {
         let peer_ip = req
@@ -308,49 +365,36 @@ pub fn make_ip_extractor(trusted_proxies: Vec<String>) -> KeyExtractor {
             .map(|ci| ci.0.ip());
 
         if !trust_headers {
-            return peer_ip
-                .map(|ip| ip.to_string())
-                .unwrap_or_else(|| DEFAULT_FALLBACK_CLIENT_KEY.to_string());
+            return peer_ip.map_or_else(
+                || DEFAULT_FALLBACK_CLIENT_KEY.to_string(),
+                |ip| ip.to_string(),
+            );
         }
 
-        let forwarded_joined = req
-            .headers()
-            .get_all("forwarded")
-            .iter()
-            .filter_map(|val| val.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let forwarded = (!forwarded_joined.is_empty()).then_some(forwarded_joined.as_str());
+        let effective_proxies = if prefer_local_proxies {
+            trusted_proxies.as_slice()
+        } else {
+            req.extensions()
+                .get::<std::sync::Arc<syathir_core::AppState>>()
+                .map_or(trusted_proxies.as_slice(), |s| {
+                    s.app_config.server.trusted_proxies.as_slice()
+                })
+        };
 
-        let xff_joined = req
-            .headers()
-            .get_all("x-forwarded-for")
-            .iter()
-            .filter_map(|val| val.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let x_forwarded_for = (!xff_joined.is_empty()).then_some(xff_joined.as_str());
-
-        let x_real_ip = req
-            .headers()
-            .get("x-real-ip")
-            .and_then(|val| val.to_str().ok());
-
-        syathir_core::extract_client_ip_from_headers(
+        crate::response::resolve_request_client_ip(
+            req.headers(),
             peer_ip,
-            forwarded,
-            x_forwarded_for,
-            x_real_ip,
-            &trusted_proxies,
+            effective_proxies,
             DEFAULT_FALLBACK_CLIENT_KEY,
         )
     })
 }
 
+pub fn make_ip_extractor(trusted_proxies: Vec<String>) -> KeyExtractor {
+    make_ip_extractor_with_preference(trusted_proxies, false)
+}
+
+/// `RateLimitTier` type for manager.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RateLimitTier {
     pub key: String,
@@ -382,6 +426,7 @@ impl RateLimitTier {
 
 pub type TierResolver = Arc<dyn Fn(&Request) -> RateLimitTier + Send + Sync>;
 
+/// `TieredLimiter` type for manager.
 #[derive(Clone)]
 pub struct TieredLimiter {
     pub(crate) driver: Arc<dyn LimiterDriver>,
@@ -492,5 +537,114 @@ mod tests {
         let k2 = (limiter.key_extractor)(&r2);
         assert_eq!(k1, "unauth:198.51.100.5");
         assert_eq!(k1, k2);
+    }
+
+    #[tokio::test]
+    async fn tiered_limiter_resolves_independent_tiers_and_resets() {
+        let tiered = TieredLimiter::new(|req: &Request| {
+            let plan = req
+                .headers()
+                .get("x-plan")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("free");
+            if plan == "pro" {
+                RateLimitTier::per_minute("tier:pro", 3)
+            } else {
+                RateLimitTier::per_minute("tier:free", 1)
+            }
+        });
+
+        let free_req = axum::http::Request::builder()
+            .uri("/api/items")
+            .body(Body::empty())
+            .unwrap();
+        let pro_req = axum::http::Request::builder()
+            .uri("/api/items")
+            .header("x-plan", "pro")
+            .body(Body::empty())
+            .unwrap();
+
+        let free_tier = (tiered.resolver)(&free_req);
+        let pro_tier = (tiered.resolver)(&pro_req);
+        assert_eq!(free_tier.key, "tier:free");
+        assert_eq!(free_tier.limit, 1);
+        assert_eq!(pro_tier.key, "tier:pro");
+        assert_eq!(pro_tier.limit, 3);
+
+        // Exhaust free tier
+        assert!(tiered.check(&free_tier).await.unwrap().allowed);
+        assert!(!tiered.check(&free_tier).await.unwrap().allowed);
+
+        // Pro tier remains unaffected
+        let pro_status = tiered.check(&pro_tier).await.unwrap();
+        assert!(pro_status.allowed);
+        assert_eq!(pro_status.remaining, 2);
+
+        // Resetting free tier restores it
+        tiered.reset(&free_tier.key).await.unwrap();
+        assert!(tiered.check(&free_tier).await.unwrap().allowed);
+    }
+
+    #[test]
+    fn with_forwarded_headers_uses_configured_trusted_proxies_without_app_state() {
+        let limiter_before = Limiter::per_minute(10)
+            .with_trusted_proxies(vec!["10.0.0.1".to_string()])
+            .with_forwarded_headers(true);
+        let limiter_after = Limiter::per_minute(10)
+            .with_forwarded_headers(true)
+            .with_trusted_proxies(vec!["10.0.0.1".to_string()]);
+
+        let mut req = req_with_peer([10, 0, 0, 1]);
+        req.headers_mut().insert(
+            "x-forwarded-for",
+            axum::http::HeaderValue::from_static("198.51.100.77"),
+        );
+
+        assert_eq!((limiter_before.key_extractor)(&req), "198.51.100.77");
+        assert_eq!((limiter_after.key_extractor)(&req), "198.51.100.77");
+
+        // Untrusted peer IP must not trust X-Forwarded-For
+        let mut untrusted_req = req_with_peer([10, 0, 0, 2]);
+        untrusted_req.headers_mut().insert(
+            "x-forwarded-for",
+            axum::http::HeaderValue::from_static("198.51.100.77"),
+        );
+        assert_eq!((limiter_before.key_extractor)(&untrusted_req), "10.0.0.2");
+        assert_eq!((limiter_after.key_extractor)(&untrusted_req), "10.0.0.2");
+    }
+
+    #[test]
+    fn by_ip_and_identity_or_ip_rebuild_when_trusted_proxies_set_afterwards() {
+        let ip_limiter = Limiter::from_env_limits_for_strategy(10, WINDOW_PER_MINUTE, "ip", vec![])
+            .with_trusted_proxies(vec!["10.0.0.1".to_string()]);
+        let id_or_ip_limiter = Limiter::per_minute(10)
+            .by_identity_or_ip()
+            .with_trusted_proxies(vec!["10.0.0.1".to_string()]);
+
+        // Ensure `by_key` custom extractor is NOT overwritten by `with_trusted_proxies`.
+        let custom = Limiter::per_minute(10)
+            .by_key(|_| "custom-key".to_string())
+            .with_trusted_proxies(vec!["10.0.0.1".to_string()]);
+
+        let req = req_with_peer([10, 0, 0, 1]);
+        assert_eq!(ip_limiter.trusted_proxies, vec!["10.0.0.1"]);
+        assert_eq!(id_or_ip_limiter.trusted_proxies, vec!["10.0.0.1"]);
+        assert_eq!((custom.key_extractor)(&req), "custom-key");
+
+        // Explicit `.with_trusted_proxies(vec![])` overrides AppState trusted_proxies.
+        let mut app_cfg = syathir_core::AppConfig::default();
+        app_cfg.server.trusted_proxies = vec!["10.0.0.1".to_string()];
+        let app_state = std::sync::Arc::new(syathir_core::AppState::new(app_cfg));
+
+        let strict_limiter = Limiter::per_minute(10)
+            .with_forwarded_headers(true)
+            .with_trusted_proxies(vec![]);
+        let mut req_with_state = req_with_peer([10, 0, 0, 1]);
+        req_with_state.extensions_mut().insert(app_state);
+        req_with_state.headers_mut().insert(
+            "x-forwarded-for",
+            axum::http::HeaderValue::from_static("198.51.100.88"),
+        );
+        assert_eq!((strict_limiter.key_extractor)(&req_with_state), "10.0.0.1");
     }
 }

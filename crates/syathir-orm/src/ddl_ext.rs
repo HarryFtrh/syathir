@@ -274,13 +274,13 @@ mod tests {
 
     #[test]
     fn migration_linter_catches_production_lock_hazards() {
-        let sql = r#"
+        let sql = r"
             CREATE INDEX idx_orders_created ON orders (created_at);
             CREATE INDEX CONCURRENTLY idx_orders_safe ON orders (status);
             ALTER TABLE products ADD COLUMN sku TEXT NOT NULL;
             ALTER TABLE products ALTER COLUMN price TYPE NUMERIC(12,2);
             ALTER TABLE products DROP COLUMN legacy_code;
-        "#;
+        ";
         let warnings = lint_migration_sql(sql);
         let rules: Vec<&str> = warnings.iter().map(|w| w.rule).collect();
         assert_eq!(

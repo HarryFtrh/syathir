@@ -174,8 +174,7 @@ impl<'a> Lexer<'a> {
         let offset = self
             .chars
             .get(self.cursor)
-            .map(|&(idx, _)| idx)
-            .unwrap_or_else(|| self.source.len());
+            .map_or_else(|| self.source.len(), |&(idx, _)| idx);
         Position::new(self.line, self.column, offset)
     }
 

@@ -13,6 +13,7 @@ pub const MAX_SUBSCRIPTIONS_PER_SESSION: usize = 64;
 
 pub const MAX_CHANNEL_NAME_LEN: usize = 128;
 
+/// `RealtimeCommand` type for protocol.
 #[derive(Debug, Clone, Deserialize)]
 pub struct RealtimeCommand {
     pub event: String,
@@ -24,6 +25,7 @@ pub struct RealtimeCommand {
     pub data: Value,
 }
 
+/// `RealtimeServerFrame` type for protocol.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RealtimeServerFrame {
     pub event: String,
@@ -78,6 +80,7 @@ impl RealtimeServerFrame {
     }
 }
 
+/// `RealtimeSession` type for protocol.
 pub struct RealtimeSession {
     socket_id: String,
     hub: Arc<BroadcastHub>,
@@ -123,213 +126,291 @@ impl RealtimeSession {
     }
 
     pub async fn handle_command(&mut self, cmd: RealtimeCommand) -> Option<RealtimeServerFrame> {
-        let ev = cmd.event.as_str();
-        match ev {
+        match cmd.event.as_str() {
             "syathir:ping" | "pusher:ping" => Some(RealtimeServerFrame::pong()),
-            "syathir:subscribe" | "pusher:subscribe" => {
-                let channel = cmd
-                    .channel
-                    .or_else(|| {
-                        cmd.data
-                            .get("channel")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_default();
-                let auth = cmd.auth.or_else(|| {
-                    cmd.data
-                        .get("auth")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string)
-                });
-                if channel.is_empty() {
-                    return Some(RealtimeServerFrame::subscription_error(
-                        "",
-                        "Missing channel name",
-                    ));
-                }
-                if channel.len() > MAX_CHANNEL_NAME_LEN {
-                    return Some(RealtimeServerFrame::subscription_error(
-                        "",
-                        "Channel name exceeds maximum length",
-                    ));
-                }
-                if !self.subscriptions.contains_key(&channel)
-                    && self.subscriptions.len() >= MAX_SUBSCRIPTIONS_PER_SESSION
-                {
-                    return Some(RealtimeServerFrame::subscription_error(
-                        &channel,
-                        "Maximum subscriptions per session exceeded",
-                    ));
-                }
-                if !self.hub.can_access(&channel, auth.as_deref()).await {
-                    return Some(RealtimeServerFrame::subscription_error(
-                        &channel,
-                        "Unauthorized",
-                    ));
-                }
-                if !self.subscriptions.contains_key(&channel) {
-                    let mut rx = self.hub.subscribe(&channel).await;
-                    let tx = self.out_tx.clone();
-                    let handle = tokio::spawn(async move {
-                        loop {
-                            match rx.recv().await {
-                                Ok(msg) => {
-                                    if tx
-                                        .send(RealtimeServerFrame::from_broadcast(msg))
-                                        .await
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
-                                }
-                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                                    continue
-                                }
-                                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                            }
-                        }
-                    });
-                    self.subscriptions.insert(channel.clone(), handle);
-                }
-                if channel.starts_with("presence-") {
-                    if let Some(ref tracker) = self.presence {
-                        // C-2: Never trust raw client-supplied `user_id` without verifying the
-                        // server-issued broadcast HMAC signature over `{socket_id}:{channel}:{channel_data}`.
-                        let mut verified_user_id: Option<String> = None;
-                        let mut verified_meta = json!({});
-                        if let (Some(auth_sig), Some(ch_data_str)) = (
-                            auth.as_deref(),
-                            cmd.data.get("channel_data").and_then(|v| v.as_str()),
-                        ) {
-                            if let Some((sig_sock, sig_hex)) = auth_sig.split_once(':') {
-                                if sig_sock == self.socket_id {
-                                    if let Ok(ring) = syathir_core::DomainKeyRing::resolve(
-                                        syathir_core::KeyDomain::Broadcast,
-                                        "syathir-dev-broadcast-secret",
-                                    ) {
-                                        let signing_string = format!(
-                                            "{}:{}:{}",
-                                            self.socket_id, channel, ch_data_str
-                                        );
-                                        let expected_valid = ring.all_keys().any(|k| {
-                                            use hmac::Mac as _;
-                                            if let Ok(mut mac) = <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(k) {
-                                                mac.update(signing_string.as_bytes());
-                                                let expected = hex::encode(mac.finalize().into_bytes());
-                                                use subtle::ConstantTimeEq as _;
-                                                expected.len() == sig_hex.len()
-                                                    && bool::from(expected.as_bytes().ct_eq(sig_hex.as_bytes()))
-                                            } else {
-                                                false
-                                            }
-                                        });
-                                        if expected_valid {
-                                            if let Ok(parsed) =
-                                                serde_json::from_str::<serde_json::Value>(
-                                                    ch_data_str,
-                                                )
-                                            {
-                                                verified_user_id = parsed
-                                                    .get("user_id")
-                                                    .and_then(|v| v.as_str())
-                                                    .map(str::to_string);
-                                                if let Some(info) = parsed.get("user_info") {
-                                                    verified_meta = info.clone();
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        let user_id = verified_user_id.unwrap_or_else(|| self.socket_id.clone());
-                        // Prevent ghost members on repeated subscribe to the same channel.
-                        if let Some(prev_uid) = self.presence_members.get(&channel).cloned() {
-                            if prev_uid != user_id {
-                                let leave_diff = tracker.leave(&channel, &prev_uid);
-                                if !leave_diff.is_empty() {
-                                    let _ = self
-                                        .hub
-                                        .publish(
-                                            &channel,
-                                            "syathir:presence_diff",
-                                            json!(leave_diff),
-                                        )
-                                        .await;
-                                }
-                                let diff = tracker.join(&channel, &user_id, verified_meta);
-                                if !diff.is_empty() {
-                                    let _ = self
-                                        .hub
-                                        .publish(&channel, "syathir:presence_diff", json!(diff))
-                                        .await;
-                                }
-                                self.presence_members.insert(channel.clone(), user_id);
-                            }
-                        } else {
-                            let diff = tracker.join(&channel, &user_id, verified_meta);
-                            if !diff.is_empty() {
-                                let _ = self
-                                    .hub
-                                    .publish(&channel, "syathir:presence_diff", json!(diff))
-                                    .await;
-                            }
-                            self.presence_members.insert(channel.clone(), user_id);
-                        }
-                        let members = tracker.list(&channel);
-                        return Some(RealtimeServerFrame {
-                            event: "syathir:subscription_succeeded".to_string(),
-                            channel: Some(channel),
-                            data: Some(
-                                json!({ "presence": { "count": members.len(), "members": members } }),
-                            ),
-                        });
-                    }
-                }
-                Some(RealtimeServerFrame::subscription_succeeded(&channel))
-            }
-            "syathir:unsubscribe" | "pusher:unsubscribe" => {
-                let channel = cmd
-                    .channel
-                    .or_else(|| {
-                        cmd.data
-                            .get("channel")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_default();
-                if let Some(handle) = self.subscriptions.remove(&channel) {
-                    handle.abort();
-                }
-                if let (Some(ref tracker), Some(uid)) =
-                    (&self.presence, self.presence_members.remove(&channel))
-                {
-                    let diff = tracker.leave(&channel, &uid);
-                    if !diff.is_empty() {
-                        let _ = self
-                            .hub
-                            .publish(&channel, "syathir:presence_diff", json!(diff))
-                            .await;
-                    }
-                }
-                None
-            }
-            other if other.starts_with("client-") => {
-                let channel = cmd.channel.unwrap_or_default();
-                if BroadcastHub::is_protected_channel(&channel)
-                    && self.subscriptions.contains_key(&channel)
-                {
-                    let _ = self.hub.publish(&channel, other, cmd.data).await;
-                    None
-                } else {
-                    Some(RealtimeServerFrame::subscription_error(
-                        &channel,
-                        "Client events require an authorized private/presence subscription",
-                    ))
-                }
-            }
+            "syathir:subscribe" | "pusher:subscribe" => self.handle_subscribe(cmd).await,
+            "syathir:unsubscribe" | "pusher:unsubscribe" => self.handle_unsubscribe(cmd).await,
+            other if other.starts_with("client-") => self.handle_client_event(cmd).await,
             _ => None,
+        }
+    }
+
+    fn extract_channel(channel: Option<String>, data: &Value) -> String {
+        channel
+            .or_else(|| {
+                data.get("channel")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_default()
+    }
+
+    async fn handle_subscribe(&mut self, cmd: RealtimeCommand) -> Option<RealtimeServerFrame> {
+        let channel = Self::extract_channel(cmd.channel, &cmd.data);
+        let auth = cmd.auth.or_else(|| {
+            cmd.data
+                .get("auth")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        });
+        if channel.is_empty() {
+            return Some(RealtimeServerFrame::subscription_error(
+                "",
+                "Missing channel name",
+            ));
+        }
+        if channel.len() > MAX_CHANNEL_NAME_LEN {
+            return Some(RealtimeServerFrame::subscription_error(
+                "",
+                "Channel name exceeds maximum length",
+            ));
+        }
+        if !self.subscriptions.contains_key(&channel)
+            && self.subscriptions.len() >= MAX_SUBSCRIPTIONS_PER_SESSION
+        {
+            return Some(RealtimeServerFrame::subscription_error(
+                &channel,
+                "Maximum subscriptions per session exceeded",
+            ));
+        }
+        if !self.hub.can_access(&channel, auth.as_deref()).await {
+            return Some(RealtimeServerFrame::subscription_error(
+                &channel,
+                "Unauthorized",
+            ));
+        }
+
+        // C-2: Validate presence HMAC BEFORE subscribing or inserting into
+        // `self.subscriptions`. Never fall back to `self.socket_id`.
+        let presence_identity = if channel.starts_with("presence-") {
+            match self.verify_presence_auth(&channel, auth.as_deref(), &cmd.data) {
+                Ok(identity) => Some(identity),
+                Err(err_frame) => return Some(err_frame),
+            }
+        } else {
+            None
+        };
+
+        if !self.subscriptions.contains_key(&channel) {
+            if let Err(err_frame) = self.spawn_channel_forwarder(&channel).await {
+                return Some(err_frame);
+            }
+        }
+
+        if let Some((user_id, verified_meta)) = presence_identity {
+            if let Some(frame) = self
+                .join_presence_channel(&channel, user_id, verified_meta)
+                .await
+            {
+                return Some(frame);
+            }
+        }
+
+        Some(RealtimeServerFrame::subscription_succeeded(&channel))
+    }
+
+    fn verify_presence_auth(
+        &self,
+        channel: &str,
+        auth: Option<&str>,
+        data: &Value,
+    ) -> Result<(String, Value), RealtimeServerFrame> {
+        let Some(auth_sig) = auth else {
+            return Err(RealtimeServerFrame::subscription_error(
+                channel,
+                "Missing presence channel authentication",
+            ));
+        };
+        let Some(ch_data_str) = data.get("channel_data").and_then(|v| v.as_str()) else {
+            return Err(RealtimeServerFrame::subscription_error(
+                channel,
+                "Missing presence channel_data",
+            ));
+        };
+        let Some((sig_sock, sig_hex)) = auth_sig.split_once(':') else {
+            return Err(RealtimeServerFrame::subscription_error(
+                channel,
+                "Malformed presence auth signature",
+            ));
+        };
+        if sig_sock != self.socket_id {
+            return Err(RealtimeServerFrame::subscription_error(
+                channel,
+                "Presence auth socket_id mismatch",
+            ));
+        }
+        let Ok(ring) = syathir_core::DomainKeyRing::resolve(
+            syathir_core::KeyDomain::Broadcast,
+            "syathir-dev-broadcast-secret",
+        ) else {
+            return Err(RealtimeServerFrame::subscription_error(
+                channel,
+                "Broadcast signing key unavailable",
+            ));
+        };
+        let signing_string = format!("{}:{}:{}", self.socket_id, channel, ch_data_str);
+        let expected_valid = ring.all_keys().any(|k| {
+            use hmac::Mac as _;
+            let Ok(mut mac) = <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(k) else {
+                return false;
+            };
+            mac.update(signing_string.as_bytes());
+            let expected = hex::encode(mac.finalize().into_bytes());
+            use subtle::ConstantTimeEq as _;
+            expected.len() == sig_hex.len()
+                && bool::from(expected.as_bytes().ct_eq(sig_hex.as_bytes()))
+        });
+        if !expected_valid {
+            return Err(RealtimeServerFrame::subscription_error(
+                channel,
+                "Invalid presence auth signature",
+            ));
+        }
+        let Ok(parsed) = serde_json::from_str::<Value>(ch_data_str) else {
+            return Err(RealtimeServerFrame::subscription_error(
+                channel,
+                "Invalid presence channel_data JSON",
+            ));
+        };
+        let Some(uid) = parsed
+            .get("user_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        else {
+            return Err(RealtimeServerFrame::subscription_error(
+                channel,
+                "Missing user_id in presence channel_data",
+            ));
+        };
+        let meta = parsed
+            .get("user_info")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        Ok((uid, meta))
+    }
+
+    async fn spawn_channel_forwarder(&mut self, channel: &str) -> Result<(), RealtimeServerFrame> {
+        let mut rx = self.hub.subscribe(channel).await;
+        let initial_msg = match rx.try_recv() {
+            Err(tokio::sync::broadcast::error::TryRecvError::Closed) => {
+                return Err(RealtimeServerFrame::subscription_error(
+                    channel,
+                    "Broadcast channel capacity reached",
+                ));
+            }
+            Ok(msg) => Some(msg),
+            Err(
+                tokio::sync::broadcast::error::TryRecvError::Empty
+                | tokio::sync::broadcast::error::TryRecvError::Lagged(_),
+            ) => None,
+        };
+        let tx = self.out_tx.clone();
+        let handle = tokio::spawn(async move {
+            if let Some(msg) = initial_msg {
+                if tx
+                    .send(RealtimeServerFrame::from_broadcast(msg))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            loop {
+                match rx.recv().await {
+                    Ok(msg) => {
+                        if tx
+                            .send(RealtimeServerFrame::from_broadcast(msg))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+        self.subscriptions.insert(channel.to_string(), handle);
+        Ok(())
+    }
+
+    async fn join_presence_channel(
+        &mut self,
+        channel: &str,
+        user_id: String,
+        verified_meta: Value,
+    ) -> Option<RealtimeServerFrame> {
+        let tracker = self.presence.as_ref()?.clone();
+        // Prevent ghost members on repeated subscribe to the same channel.
+        if let Some(prev_uid) = self.presence_members.get(channel).cloned() {
+            if prev_uid != user_id {
+                let leave_diff = tracker.leave(channel, &prev_uid);
+                if !leave_diff.is_empty() {
+                    let _ = self
+                        .hub
+                        .publish(channel, "syathir:presence_diff", json!(leave_diff))
+                        .await;
+                }
+                let diff = tracker.join(channel, &user_id, verified_meta);
+                if !diff.is_empty() {
+                    let _ = self
+                        .hub
+                        .publish(channel, "syathir:presence_diff", json!(diff))
+                        .await;
+                }
+                self.presence_members.insert(channel.to_string(), user_id);
+            }
+        } else {
+            let diff = tracker.join(channel, &user_id, verified_meta);
+            if !diff.is_empty() {
+                let _ = self
+                    .hub
+                    .publish(channel, "syathir:presence_diff", json!(diff))
+                    .await;
+            }
+            self.presence_members.insert(channel.to_string(), user_id);
+        }
+        let members = tracker.list(channel);
+        Some(RealtimeServerFrame {
+            event: "syathir:subscription_succeeded".to_string(),
+            channel: Some(channel.to_string()),
+            data: Some(json!({ "presence": { "count": members.len(), "members": members } })),
+        })
+    }
+
+    async fn handle_unsubscribe(&mut self, cmd: RealtimeCommand) -> Option<RealtimeServerFrame> {
+        let channel = Self::extract_channel(cmd.channel, &cmd.data);
+        if let Some(handle) = self.subscriptions.remove(&channel) {
+            handle.abort();
+        }
+        if let (Some(ref tracker), Some(uid)) =
+            (&self.presence, self.presence_members.remove(&channel))
+        {
+            let diff = tracker.leave(&channel, &uid);
+            if !diff.is_empty() {
+                let _ = self
+                    .hub
+                    .publish(&channel, "syathir:presence_diff", json!(diff))
+                    .await;
+            }
+        }
+        None
+    }
+
+    async fn handle_client_event(&mut self, cmd: RealtimeCommand) -> Option<RealtimeServerFrame> {
+        let channel = Self::extract_channel(cmd.channel, &cmd.data);
+        if BroadcastHub::is_protected_channel(&channel) && self.subscriptions.contains_key(&channel)
+        {
+            let _ = self.hub.publish(&channel, &cmd.event, cmd.data).await;
+            None
+        } else {
+            Some(RealtimeServerFrame::subscription_error(
+                &channel,
+                "Client events require an authorized private/presence subscription",
+            ))
         }
     }
 }
@@ -359,11 +440,19 @@ impl Drop for RealtimeSession {
 
 /// Drive a [`RealtimeSession`] over a battle-tested [`axum::extract::ws::WebSocket`]
 /// (`tokio-tungstenite`), handling RFC 6455 framing, masking, fragmentation, and Ping/Pong natively.
-pub async fn serve_realtime_axum_ws(
+pub async fn serve_realtime_axum_ws(socket: axum::extract::ws::WebSocket, hub: Arc<BroadcastHub>) {
+    serve_realtime_axum_ws_with_presence(socket, hub, None).await;
+}
+
+async fn serve_realtime_axum_ws_with_presence(
     mut socket: axum::extract::ws::WebSocket,
     hub: Arc<BroadcastHub>,
+    presence: Option<Arc<crate::realtime::presence::PresenceTracker>>,
 ) {
     let (mut session, mut out_rx) = RealtimeSession::new(hub);
+    if let Some(tracker) = presence {
+        session = session.with_presence(tracker);
+    }
 
     if let Ok(text) = serde_json::to_string(&session.handshake_frame()) {
         if socket
@@ -408,7 +497,7 @@ pub async fn serve_realtime_axum_ws(
                     Some(Ok(axum::extract::ws::Message::Ping(p))) => {
                         let _ = socket.send(axum::extract::ws::Message::Pong(p)).await;
                     }
-                    Some(Ok(axum::extract::ws::Message::Close(_))) | Some(Err(_)) | None => break,
+                    Some(Ok(axum::extract::ws::Message::Close(_)) | Err(_)) | None => break,
                     _ => {}
                 }
             }
@@ -422,15 +511,55 @@ pub async fn realtime_ws_upgrade(
     ws: axum::extract::ws::WebSocketUpgrade,
     headers: axum::http::HeaderMap,
     axum::Extension(hub): axum::Extension<Arc<BroadcastHub>>,
+    app_state: Option<axum::Extension<Arc<syathir_core::AppState>>>,
+    app_config: Option<axum::Extension<Arc<syathir_core::AppConfig>>>,
+    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    presence: Option<axum::Extension<Arc<crate::realtime::presence::PresenceTracker>>>,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    if let Err(status) = crate::realtime::ws::validate_origin_with_allowlist(&headers, &[]) {
+    let allowed_origins: Vec<String> = if let Some(ref state) = app_state {
+        state.app_config.cors.allowed_origins.clone()
+    } else if let Some(ref cfg) = app_config {
+        cfg.cors.allowed_origins.clone()
+    } else {
+        std::env::var("CORS_ALLOWED_ORIGINS")
+            .ok()
+            .map(|raw| {
+                raw.split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let peer_is_trusted = connect_info.as_ref().is_some_and(|ci| {
+        if let Some(ref state) = app_state {
+            syathir_core::proxy::is_trusted_proxy(
+                &ci.0.ip(),
+                &state.app_config.server.trusted_proxies,
+            )
+        } else if let Some(ref cfg) = app_config {
+            syathir_core::proxy::is_trusted_proxy(&ci.0.ip(), &cfg.server.trusted_proxies)
+        } else {
+            let trusted = syathir_core::config::parse_trusted_proxies_from_env();
+            syathir_core::proxy::is_trusted_proxy(&ci.0.ip(), &trusted)
+        }
+    });
+    if let Err(status) = crate::realtime::ws::validate_origin_with_allowlist_and_trust(
+        &headers,
+        &allowed_origins,
+        peer_is_trusted,
+    ) {
         return status.into_response();
     }
+    let presence_tracker = presence.map(|axum::Extension(p)| p);
     let max_bytes = crate::realtime::ws::max_ws_frame_bytes();
     ws.max_message_size(max_bytes)
         .max_frame_size(max_bytes)
-        .on_upgrade(move |socket| serve_realtime_axum_ws(socket, hub))
+        .on_upgrade(move |socket| {
+            serve_realtime_axum_ws_with_presence(socket, hub, presence_tracker)
+        })
         .into_response()
 }
 
@@ -651,14 +780,15 @@ mod tests {
     async fn test_realtime_session_presence_join_and_leave() {
         let hub = Arc::new(BroadcastHub::new().with_authorizer(
             crate::broadcast::CallbackChannelAuthorizer(|_ch: &str, tok: Option<&str>| {
-                tok == Some("valid")
+                tok.is_some()
             }),
         ));
         let presence = Arc::new(crate::realtime::presence::PresenceTracker::new());
         let (session, _rx) = RealtimeSession::new(hub.clone());
         let mut session = session.with_presence(presence.clone());
 
-        let sub = session
+        // Unsigned/invalid auth must be rejected without joining or subscribing.
+        let bad = session
             .handle_command(RealtimeCommand {
                 event: "syathir:subscribe".into(),
                 channel: Some("presence-lobby".into()),
@@ -667,9 +797,39 @@ mod tests {
             })
             .await
             .unwrap();
+        assert_eq!(bad.event, "syathir:subscription_error");
+        assert_eq!(session.subscription_count(), 0);
+        assert!(presence.list("presence-lobby").is_empty());
+
+        // Valid server-signed HMAC auth over `{socket_id}:{channel}:{channel_data}` succeeds.
+        let ch_data = json!({ "user_id": "u-42", "user_info": { "name": "Alice" } }).to_string();
+        let ring = syathir_core::DomainKeyRing::resolve(
+            syathir_core::KeyDomain::Broadcast,
+            "syathir-dev-broadcast-secret",
+        )
+        .unwrap();
+        let signing_string = format!("{}:presence-lobby:{}", session.socket_id(), ch_data);
+        use hmac::Mac as _;
+        let mut mac =
+            <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(ring.primary_bytes())
+                .unwrap();
+        mac.update(signing_string.as_bytes());
+        let sig_hex = hex::encode(mac.finalize().into_bytes());
+        let valid_auth = format!("{}:{sig_hex}", session.socket_id());
+
+        let sub = session
+            .handle_command(RealtimeCommand {
+                event: "syathir:subscribe".into(),
+                channel: Some("presence-lobby".into()),
+                auth: Some(valid_auth),
+                data: json!({ "channel_data": ch_data }),
+            })
+            .await
+            .unwrap();
         assert_eq!(sub.event, "syathir:subscription_succeeded");
         assert_eq!(sub.data.unwrap()["presence"]["count"], 1);
         assert_eq!(presence.list("presence-lobby").len(), 1);
+        assert_eq!(presence.list("presence-lobby")[0].user_id, "u-42");
 
         session
             .handle_command(RealtimeCommand {

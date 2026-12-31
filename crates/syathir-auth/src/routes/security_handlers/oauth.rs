@@ -50,6 +50,7 @@ pub async fn oauth_authorize(
     res
 }
 
+/// Request or input payload `OAuthCallbackRequest` for oauth.
 #[derive(Deserialize)]
 pub struct OAuthCallbackRequest {
     #[serde(default)]
@@ -108,7 +109,7 @@ pub(in crate::routes) async fn finish_oauth_user_login(
                         true,
                     );
                 }
-                let supplied = totp_code.map(str::trim).unwrap_or("");
+                let supplied = totp_code.map_or("", str::trim);
                 if supplied.is_empty() {
                     let Ok(rand_part) = crate::token::try_generate_secure_token() else {
                         return json_err(
@@ -142,24 +143,15 @@ pub(in crate::routes) async fn finish_oauth_user_login(
                     )
                         .into_response();
                 }
-                let totp_ok = store
-                    .verify_and_record_totp(user.id, supplied)
-                    .await
-                    .unwrap_or(false);
-                let recovery_ok = if totp_ok {
-                    false
-                } else {
-                    match store.consume_recovery_code(user.id, supplied).await {
-                        Ok(ok) => ok,
-                        Err(_) => {
-                            return json_err(
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                "Failed to persist recovery code consumption",
-                            );
-                        }
-                    }
+                let Ok(verified) =
+                    verify_totp_or_recovery(store.as_ref(), user.id, supplied, true).await
+                else {
+                    return json_err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Failed to persist recovery code consumption",
+                    );
                 };
-                if !totp_ok && !recovery_ok {
+                if !verified {
                     auth.throttler().record_failure(&oauth_totp_key).await;
                     return code_err(
                         StatusCode::UNAUTHORIZED,
@@ -181,6 +173,105 @@ pub(in crate::routes) async fn finish_oauth_user_login(
     issue_user_session_response(auth, user, StatusCode::OK).await
 }
 
+async fn complete_oauth_mfa_callback(
+    pending_token: &str,
+    totp_code: Option<&str>,
+    state_store: Option<Extension<crate::OAuthStateStore>>,
+    auth_ext: Option<Extension<Auth>>,
+    totp_store: Option<Extension<Arc<dyn crate::totp::TotpStore>>>,
+) -> Response {
+    if !pending_token.starts_with("mfa_pending:") {
+        return json_err(StatusCode::UNAUTHORIZED, "Invalid MFA pending token");
+    }
+    let Some(Extension(store)) = state_store else {
+        return json_err(
+            StatusCode::NOT_IMPLEMENTED,
+            "OAuthStateStore extension is required for MFA pending tokens",
+        );
+    };
+    let Some(Extension(auth)) = auth_ext else {
+        return json_err(
+            StatusCode::NOT_IMPLEMENTED,
+            "Auth extension is required to complete OAuth MFA login",
+        );
+    };
+    let Some(Extension(totp)) = totp_store else {
+        return json_err(
+            StatusCode::NOT_IMPLEMENTED,
+            "TotpStore extension is required to complete OAuth MFA login",
+        );
+    };
+    let Some(uid_str) = store.peek(pending_token).await else {
+        return json_err(
+            StatusCode::UNAUTHORIZED,
+            "Invalid or expired MFA pending token",
+        );
+    };
+    let Ok(uid) = uid_str.parse::<i64>() else {
+        return json_err(StatusCode::UNAUTHORIZED, "Invalid MFA pending token");
+    };
+    let user = match auth.users().find_by_id(uid).await {
+        Ok(Some(u)) => u,
+        Ok(None) => {
+            return json_err(StatusCode::UNAUTHORIZED, "User account no longer exists");
+        }
+        Err(_) => {
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "User store temporarily unavailable",
+            );
+        }
+    };
+    if !user.is_active {
+        return json_err(StatusCode::FORBIDDEN, "Account is inactive or suspended");
+    }
+    let oauth_totp_key = format!("totp:oauth:{}", user.id);
+    if let Err(retry_after) = auth.throttler().check(&oauth_totp_key).await {
+        return throttled_err(
+            retry_after,
+            "Too many failed 2FA attempts. Please try again later.",
+            true,
+        );
+    }
+    let supplied = totp_code.map_or("", str::trim);
+    if supplied.is_empty() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "success": false,
+                "code": "TOTP_REQUIRED",
+                "error": "Two-factor authentication code is required",
+                "mfa_pending_token": pending_token,
+            })),
+        )
+            .into_response();
+    }
+    let Ok(verified) = verify_totp_or_recovery(totp.as_ref(), user.id, supplied, true).await else {
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to persist recovery code consumption",
+        );
+    };
+    if !verified {
+        auth.throttler().record_failure(&oauth_totp_key).await;
+        return code_err(
+            StatusCode::UNAUTHORIZED,
+            "INVALID_TOTP",
+            "Invalid two-factor authentication code",
+        );
+    }
+    auth.throttler().clear(&oauth_totp_key).await;
+    // Consume only after successful TOTP verification so a typo does not force restarting OAuth,
+    // and verify single-use consumption succeeded to prevent concurrent replay.
+    if store.consume(pending_token).await.is_none() {
+        return json_err(
+            StatusCode::UNAUTHORIZED,
+            "Invalid or expired MFA pending token",
+        );
+    }
+    issue_user_session_response(&auth, user, StatusCode::OK).await
+}
+
 pub async fn oauth_callback(
     headers: axum::http::HeaderMap,
     oauth: Option<Extension<crate::OAuth>>,
@@ -197,107 +288,14 @@ pub async fn oauth_callback(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if !pending_token.starts_with("mfa_pending:") {
-            return json_err(StatusCode::UNAUTHORIZED, "Invalid MFA pending token");
-        }
-        let Some(Extension(store)) = state_store else {
-            return json_err(
-                StatusCode::NOT_IMPLEMENTED,
-                "OAuthStateStore extension is required for MFA pending tokens",
-            );
-        };
-        let Some(Extension(auth)) = auth_ext else {
-            return json_err(
-                StatusCode::NOT_IMPLEMENTED,
-                "Auth extension is required to complete OAuth MFA login",
-            );
-        };
-        let Some(Extension(totp)) = totp_store else {
-            return json_err(
-                StatusCode::NOT_IMPLEMENTED,
-                "TotpStore extension is required to complete OAuth MFA login",
-            );
-        };
-        let Some(uid_str) = store.peek(pending_token).await else {
-            return json_err(
-                StatusCode::UNAUTHORIZED,
-                "Invalid or expired MFA pending token",
-            );
-        };
-        let Ok(uid) = uid_str.parse::<i64>() else {
-            return json_err(StatusCode::UNAUTHORIZED, "Invalid MFA pending token");
-        };
-        let user = match auth.users().find_by_id(uid).await {
-            Ok(Some(u)) => u,
-            Ok(None) => {
-                return json_err(StatusCode::UNAUTHORIZED, "User account no longer exists");
-            }
-            Err(_) => {
-                return json_err(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "User store temporarily unavailable",
-                );
-            }
-        };
-        if !user.is_active {
-            return json_err(StatusCode::FORBIDDEN, "Account is inactive or suspended");
-        }
-        let oauth_totp_key = format!("totp:oauth:{}", user.id);
-        if let Err(retry_after) = auth.throttler().check(&oauth_totp_key).await {
-            return throttled_err(
-                retry_after,
-                "Too many failed 2FA attempts. Please try again later.",
-                true,
-            );
-        }
-        let supplied = body.totp_code.as_deref().map(str::trim).unwrap_or("");
-        if supplied.is_empty() {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({
-                    "success": false,
-                    "code": "TOTP_REQUIRED",
-                    "error": "Two-factor authentication code is required",
-                    "mfa_pending_token": pending_token,
-                })),
-            )
-                .into_response();
-        }
-        let totp_ok = totp
-            .verify_and_record_totp(user.id, supplied)
-            .await
-            .unwrap_or(false);
-        let recovery_ok = if totp_ok {
-            false
-        } else {
-            match totp.consume_recovery_code(user.id, supplied).await {
-                Ok(ok) => ok,
-                Err(_) => {
-                    return json_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Failed to persist recovery code consumption",
-                    );
-                }
-            }
-        };
-        if !totp_ok && !recovery_ok {
-            auth.throttler().record_failure(&oauth_totp_key).await;
-            return code_err(
-                StatusCode::UNAUTHORIZED,
-                "INVALID_TOTP",
-                "Invalid two-factor authentication code",
-            );
-        }
-        auth.throttler().clear(&oauth_totp_key).await;
-        // Consume only after successful TOTP verification so a typo does not force restarting OAuth,
-        // and verify single-use consumption succeeded to prevent concurrent replay.
-        if store.consume(pending_token).await.is_none() {
-            return json_err(
-                StatusCode::UNAUTHORIZED,
-                "Invalid or expired MFA pending token",
-            );
-        }
-        return issue_user_session_response(&auth, user, StatusCode::OK).await;
+        return complete_oauth_mfa_callback(
+            pending_token,
+            body.totp_code.as_deref(),
+            state_store,
+            auth_ext,
+            totp_store,
+        )
+        .await;
     }
 
     #[cfg(not(feature = "oauth"))]

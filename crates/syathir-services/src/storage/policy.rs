@@ -4,6 +4,7 @@ use syathir_core::{Result, SyathirError, UuidV7};
 
 use crate::storage::Driver;
 
+/// Variants representing `ImageWebpMode` in policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageWebpMode {
     AutoConvert { quality: u8 },
@@ -13,6 +14,7 @@ pub enum ImageWebpMode {
     AllowOriginal,
 }
 
+/// Variants representing `DetectedKind` in policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetectedKind {
     Webp,
@@ -77,6 +79,7 @@ fn core_magic_kind(kind: DetectedKind) -> syathir_core::upload::MagicKind {
     }
 }
 
+/// `StoredObject` type for policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredObject {
     pub path: String,
@@ -85,6 +88,7 @@ pub struct StoredObject {
     pub converted_to_webp: bool,
 }
 
+/// `SecureUpload` type for policy.
 pub struct SecureUpload {
     disk: Arc<dyn Driver>,
     directory: String,
@@ -189,7 +193,7 @@ impl SecureUpload {
     }
 }
 
-async fn convert_to_webp_via_cwebp(input: &[u8], quality: u8) -> Result<Vec<u8>> {
+pub(crate) async fn convert_to_webp_via_cwebp(input: &[u8], quality: u8) -> Result<Vec<u8>> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::process::Command;
 
@@ -218,6 +222,20 @@ async fn convert_to_webp_via_cwebp(input: &[u8], quality: u8) -> Result<Vec<u8>>
     let max_webp_out = syathir_core::env_parse("CWEBP_MAX_OUTPUT_BYTES", 25u64 * 1024 * 1024)
         .unwrap_or(25 * 1024 * 1024)
         .max(1024);
+
+    // Bound concurrent cwebp OS subprocesses to prevent CPU/memory exhaustion on upload bursts.
+    static CWEBP_SEMAPHORE: std::sync::OnceLock<tokio::sync::Semaphore> =
+        std::sync::OnceLock::new();
+    let sem = CWEBP_SEMAPHORE.get_or_init(|| {
+        let permits = syathir_core::env_parse("CWEBP_MAX_CONCURRENCY", 4usize)
+            .unwrap_or(4)
+            .max(1);
+        tokio::sync::Semaphore::new(permits)
+    });
+    let _cwebp_permit = sem
+        .acquire()
+        .await
+        .map_err(|_| SyathirError::Internal("cwebp concurrency limiter closed".into()))?;
 
     let mut child = Command::new(cwebp_trimmed)
         .args(["-q", &quality.to_string(), "-metadata", "none", "-quiet", "-o", "-", "--", "-"])
@@ -348,5 +366,114 @@ mod tests {
         let stored_pdf = uploader.store(valid_pdf).await.unwrap();
         assert!(stored_pdf.path.ends_with(".pdf"));
         assert_eq!(enc.get(&stored_pdf.path).await.unwrap(), valid_pdf);
+    }
+
+    const VALID_1X1_JPEG: &[u8] = &[
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00,
+        0x48, 0x00, 0x48, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x03, 0x02,
+        0x02, 0x03, 0x03, 0x03, 0x03, 0x04, 0x03, 0x03, 0x04, 0x05, 0x08, 0x05, 0x05, 0x04, 0x04,
+        0x05, 0x0A, 0x07, 0x07, 0x06, 0x08, 0x0C, 0x0A, 0x0C, 0x0C, 0x0B, 0x0A, 0x0B, 0x0B, 0x0D,
+        0x0E, 0x12, 0x10, 0x0D, 0x0E, 0x11, 0x0E, 0x0B, 0x0B, 0x10, 0x16, 0x10, 0x11, 0x13, 0x14,
+        0x15, 0x15, 0x15, 0x0C, 0x0F, 0x17, 0x18, 0x16, 0x14, 0x18, 0x12, 0x14, 0x15, 0x14, 0xFF,
+        0xDB, 0x00, 0x43, 0x01, 0x03, 0x04, 0x04, 0x05, 0x04, 0x05, 0x09, 0x05, 0x05, 0x09, 0x14,
+        0x0D, 0x0B, 0x0D, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x01,
+        0x00, 0x01, 0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xFF, 0xC4, 0x00,
+        0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x09, 0xFF, 0xC4, 0x00, 0x14, 0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xC4, 0x00, 0x14,
+        0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0xFF, 0xC4, 0x00, 0x14, 0x11, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xDA, 0x00, 0x0C, 0x03,
+        0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3F, 0x00, 0xBF, 0x00, 0xFF, 0xD9,
+    ];
+
+    fn valid_2x2_png() -> Vec<u8> {
+        crate::storage::ImageEditor::from_rgba(2, 2, vec![200u8; 16])
+            .unwrap()
+            .encode_png()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn strict_webp_only_rejects_valid_png_and_jpeg() {
+        let disk = Arc::new(MemoryDisk::default());
+        let uploader = SecureUpload::new(disk, "images").webp_mode(ImageWebpMode::StrictWebpOnly);
+
+        let png = valid_2x2_png();
+        assert!(uploader.store(&png).await.is_err());
+        assert!(uploader.store(VALID_1X1_JPEG).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn allow_original_stores_valid_png_and_jpeg_with_uuidv7_ext_and_mime() {
+        let disk = Arc::new(MemoryDisk::default());
+        let uploader =
+            SecureUpload::new(disk.clone(), "uploads").webp_mode(ImageWebpMode::AllowOriginal);
+
+        let png = valid_2x2_png();
+        let stored_png = uploader.store(&png).await.unwrap();
+        assert_eq!(stored_png.mime, "image/png");
+        assert_eq!(stored_png.size, png.len());
+        assert!(!stored_png.converted_to_webp);
+        let png_stem = stored_png
+            .path
+            .strip_prefix("uploads/")
+            .and_then(|s| s.strip_suffix(".png"))
+            .expect("PNG path must be uploads/<uuidv7>.png");
+        let png_uuid = uuid::Uuid::parse_str(png_stem).expect("filename must be valid UUID");
+        assert_eq!(png_uuid.get_version_num(), 7);
+        assert_eq!(disk.get(&stored_png.path).await.unwrap(), png);
+
+        let stored_jpg = uploader.store(VALID_1X1_JPEG).await.unwrap();
+        assert_eq!(stored_jpg.mime, "image/jpeg");
+        assert_eq!(stored_jpg.size, VALID_1X1_JPEG.len());
+        assert!(!stored_jpg.converted_to_webp);
+        let jpg_stem = stored_jpg
+            .path
+            .strip_prefix("uploads/")
+            .and_then(|s| s.strip_suffix(".jpg"))
+            .expect("JPEG path must be uploads/<uuidv7>.jpg");
+        let jpg_uuid = uuid::Uuid::parse_str(jpg_stem).expect("filename must be valid UUID");
+        assert_eq!(jpg_uuid.get_version_num(), 7);
+        assert_eq!(disk.get(&stored_jpg.path).await.unwrap(), VALID_1X1_JPEG);
+    }
+
+    #[tokio::test]
+    async fn allow_pdf_false_rejects_valid_pdf() {
+        let disk = Arc::new(MemoryDisk::default());
+        let uploader = SecureUpload::new(disk, "docs").allow_pdf(false);
+
+        let valid_pdf = b"%PDF-1.7\n1 0 obj<<>>endobj\n%%EOF";
+        let err = uploader.store(valid_pdf).await.unwrap_err();
+        assert!(err.to_string().contains("PDF"));
+    }
+
+    #[tokio::test]
+    async fn rejects_empty_file_and_max_bytes_overflow() {
+        let disk = Arc::new(MemoryDisk::default());
+        let uploader = SecureUpload::new(disk, "uploads")
+            .webp_mode(ImageWebpMode::AllowOriginal)
+            .max_bytes(64);
+
+        let empty_err = uploader.store(b"").await.unwrap_err();
+        assert!(empty_err.to_string().contains("empty"));
+
+        // VALID_1X1_JPEG is > 64 bytes and must be rejected by max_bytes.
+        assert!(VALID_1X1_JPEG.len() > 64);
+        let size_err = uploader.store(VALID_1X1_JPEG).await.unwrap_err();
+        assert!(size_err.to_string().contains("maximum allowed size"));
+    }
+
+    #[tokio::test]
+    async fn rejects_pdf_with_javascript_active_content() {
+        let disk = Arc::new(MemoryDisk::default());
+        let uploader = SecureUpload::new(disk, "docs").allow_pdf(true);
+
+        let js_pdf =
+            b"%PDF-1.7\n1 0 obj<< /Type /Action /S /JavaScript /JS (app.alert(1)) >>endobj\n%%EOF";
+        assert!(uploader.store(js_pdf).await.is_err());
     }
 }

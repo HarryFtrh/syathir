@@ -3,6 +3,7 @@ use chrono::{DateTime, Utc};
 use crate::query_builder::QueryBuilder;
 use crate::record::{ModelQuery, Record};
 
+/// Trait defining `SoftDeletable` behavior for soft delete.
 pub trait SoftDeletable {
     fn deleted_at(&self) -> Option<DateTime<Utc>>;
 
@@ -15,6 +16,7 @@ pub trait SoftDeletable {
     }
 }
 
+/// Trait defining `SoftDeleteQuery` behavior for soft delete.
 pub trait SoftDeleteQuery: Sized {
     fn filter_active(self, deleted_at_col: &str) -> Self;
 
@@ -33,7 +35,7 @@ pub trait SoftDeleteQuery: Sized {
     fn with_trashed_col(self, deleted_at_col: &str) -> Self;
 }
 
-impl<'a> SoftDeleteQuery for QueryBuilder<'a> {
+impl SoftDeleteQuery for QueryBuilder<'_> {
     fn filter_active(self, deleted_at_col: &str) -> Self {
         self.with_global_scope_null(deleted_at_col)
     }
@@ -51,7 +53,7 @@ impl<'a> SoftDeleteQuery for QueryBuilder<'a> {
     }
 }
 
-impl<'a, M: Record> SoftDeleteQuery for ModelQuery<'a, M> {
+impl<M: Record> SoftDeleteQuery for ModelQuery<'_, M> {
     fn filter_active(self, deleted_at_col: &str) -> Self {
         self.with_global_scope_null(deleted_at_col)
     }

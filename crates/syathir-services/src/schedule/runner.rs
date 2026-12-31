@@ -12,6 +12,7 @@ pub const DEFAULT_EMPTY_SCHEDULE_INTERVAL: Duration = Duration::from_secs(10);
 pub const DEFAULT_MAX_SCHEDULE_INTERVAL: Duration = Duration::from_secs(60);
 pub const DEFAULT_SCHEDULE_DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// `Schedule` type for runner.
 #[derive(Clone)]
 pub struct Schedule {
     tasks: Vec<Task>,
@@ -210,37 +211,60 @@ impl Schedule {
     }
 
     pub async fn run_due(&self) -> Result<Vec<String>> {
-        let mut ran = Vec::new();
-        for task in &self.tasks {
-            match task.is_due().await {
-                Ok(true) => match task.fire().await {
-                    Ok(true) => ran.push(task.name.clone()),
-                    Ok(false) => {}
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, task) in self.tasks.iter().enumerate() {
+            let task = task.clone();
+            set.spawn(async move {
+                match task.is_due().await {
+                    Ok(true) => match task.fire().await {
+                        Ok(true) => Some((idx, task.name.clone())),
+                        Ok(false) => None,
+                        Err(err) => {
+                            tracing::error!(task = %task.name, error = %err, "Scheduled task execution failed during run_due");
+                            None
+                        }
+                    },
+                    Ok(false) => None,
                     Err(err) => {
-                        tracing::error!(task = %task.name, error = %err, "Scheduled task execution failed during run_due");
+                        tracing::error!(task = %task.name, error = %err, "Failed to evaluate schedule due state");
+                        None
                     }
-                },
-                Ok(false) => {}
-                Err(err) => {
-                    tracing::error!(task = %task.name, error = %err, "Failed to evaluate schedule due state");
                 }
+            });
+        }
+        let mut completed = Vec::new();
+        while let Some(res) = set.join_next().await {
+            if let Ok(Some(item)) = res {
+                completed.push(item);
             }
         }
-        Ok(ran)
+        completed.sort_by_key(|(idx, _)| *idx);
+        Ok(completed.into_iter().map(|(_, name)| name).collect())
     }
 
     pub async fn run_all(&self) -> Result<Vec<String>> {
-        let mut ran = Vec::new();
-        for task in &self.tasks {
-            match task.fire().await {
-                Ok(true) => ran.push(task.name.clone()),
-                Ok(false) => {}
-                Err(err) => {
-                    tracing::error!(task = %task.name, error = %err, "Scheduled task execution failed during run_all");
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, task) in self.tasks.iter().enumerate() {
+            let task = task.clone();
+            set.spawn(async move {
+                match task.fire().await {
+                    Ok(true) => Some((idx, task.name.clone())),
+                    Ok(false) => None,
+                    Err(err) => {
+                        tracing::error!(task = %task.name, error = %err, "Scheduled task execution failed during run_all");
+                        None
+                    }
                 }
+            });
+        }
+        let mut completed = Vec::new();
+        while let Some(res) = set.join_next().await {
+            if let Ok(Some(item)) = res {
+                completed.push(item);
             }
         }
-        Ok(ran)
+        completed.sort_by_key(|(idx, _)| *idx);
+        Ok(completed.into_iter().map(|(_, name)| name).collect())
     }
 
     pub async fn spin_intervals(&self) -> Result<()> {
@@ -423,7 +447,16 @@ pub(super) fn parse_timezone_offset(
 }
 
 pub(super) fn is_sub_minute_cron(expr: &str) -> bool {
-    expr.split_whitespace().count() >= 6
+    let mut parts = expr.split_whitespace();
+    let Some(sec_field) = parts.next() else {
+        return false;
+    };
+    if parts.count() < 5 {
+        return false;
+    }
+    // Only treat a 6- or 7-field cron as minute-level when its seconds field is literally "0".
+    // Fixed non-zero seconds (e.g. "30 * * * * *") must tick at second precision so they fire at :30.
+    sec_field != "0"
 }
 
 pub(super) fn cron_matches_current_second(expr: &str, offset_secs: Option<i32>) -> Result<bool> {

@@ -6,13 +6,13 @@ use anyhow::Result;
 pub(super) fn scaffold_frontend_pages(root: &Path, is_svelte: bool, is_react: bool) -> Result<()> {
     fs::write(
         root.join("postcss.config.js"),
-        r#"export default {
+        r"export default {
   plugins: {
     tailwindcss: {},
     autoprefixer: {},
   },
 };
-"#,
+",
     )?;
 
     let res_js = root.join("web");
@@ -30,7 +30,7 @@ pub(super) fn scaffold_frontend_pages(root: &Path, is_svelte: bool, is_react: bo
     if is_svelte {
         fs::write(
             res_js.join("app.js"),
-            r#"import { createInertiaApp, router } from '@inertiajs/svelte';
+            r"import { createInertiaApp, router } from '@inertiajs/svelte';
 import { mount } from 'svelte';
 import './app.css';
 
@@ -65,7 +65,7 @@ createInertiaApp({
     mount(App, { target: el, props });
   },
 });
-"#,
+",
         )?;
         super::ui_kit::write_svelte_kit(&res_js)?;
 
@@ -283,7 +283,7 @@ createInertiaApp({
 "#,
         )?;
     } else if is_react {
-        let react_app_entry = r#"import React from 'react';
+        let react_app_entry = r"import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { createInertiaApp, router } from '@inertiajs/react';
 import './app.css';
@@ -319,7 +319,7 @@ createInertiaApp({
     createRoot(el).render(<App {...props} />);
   },
 });
-"#;
+";
         fs::write(res_js.join("app.tsx"), react_app_entry)?;
         super::ui_kit::write_react_kit(&res_js)?;
 
@@ -454,7 +454,7 @@ export default function Login() {
     } else {
         fs::write(
             res_js.join("app.js"),
-            r#"import { createApp, h } from 'vue';
+            r"import { createApp, h } from 'vue';
 import { createInertiaApp, router } from '@inertiajs/vue3';
 import can from './directives/can';
 import './app.css';
@@ -493,7 +493,7 @@ createInertiaApp({
       .mount(el);
   },
 });
-"#,
+",
         )?;
         super::vue_kit::write_vue_kit(&res_js)?;
 

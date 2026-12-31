@@ -26,7 +26,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for EventBus {
         parts: &mut axum::http::request::Parts,
         _state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
-        parts.extensions.get::<EventBus>().cloned().ok_or((
+        parts.extensions.get::<Self>().cloned().ok_or((
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             "EventBus extension missing — call app.with_event_bus(bus)",
         ))

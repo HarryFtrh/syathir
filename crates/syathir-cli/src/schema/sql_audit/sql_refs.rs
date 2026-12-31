@@ -45,8 +45,7 @@ pub(super) fn audit_sql_statement(
         let resolved_table = parsed
             .aliases
             .get(qualifier)
-            .map(String::as_str)
-            .unwrap_or(qualifier.as_str());
+            .map_or(qualifier.as_str(), String::as_str);
         if parsed.ctes.contains(resolved_table) || is_system_table(resolved_table) {
             continue;
         }
@@ -259,10 +258,8 @@ pub(super) fn collect_unqualified_columns(
                 if is_ident_word(&tokens[i]) && !is_sql_keyword(&upper[i]) {
                     let prev_is_dot_or_as =
                         i > sel_pos + 1 && (tokens[i - 1] == "." || upper[i - 1] == "AS");
-                    let next_is_dot_or_call = tokens
-                        .get(i + 1)
-                        .map(|t| t == "." || t == "(")
-                        .unwrap_or(false);
+                    let next_is_dot_or_call =
+                        tokens.get(i + 1).is_some_and(|t| t == "." || t == "(");
                     if !prev_is_dot_or_as && !next_is_dot_or_call {
                         let col = clean_sql_ident(&tokens[i]);
                         if !col.contains('{') {
@@ -289,25 +286,22 @@ pub(super) fn collect_unqualified_columns(
                             tokens[i - 1].as_str(),
                             "=" | "<" | ">" | "<=" | ">=" | "!=" | "<>"
                         ));
-                let next_is_comp = tokens
-                    .get(i + 1)
-                    .map(|t| {
-                        matches!(
-                            t.to_ascii_uppercase().as_str(),
-                            "=" | "<"
-                                | ">"
-                                | "<="
-                                | ">="
-                                | "!="
-                                | "<>"
-                                | "IS"
-                                | "IN"
-                                | "LIKE"
-                                | "ILIKE"
-                                | "BETWEEN"
-                        )
-                    })
-                    .unwrap_or(false);
+                let next_is_comp = tokens.get(i + 1).is_some_and(|t| {
+                    matches!(
+                        t.to_ascii_uppercase().as_str(),
+                        "=" | "<"
+                            | ">"
+                            | "<="
+                            | ">="
+                            | "!="
+                            | "<>"
+                            | "IS"
+                            | "IN"
+                            | "LIKE"
+                            | "ILIKE"
+                            | "BETWEEN"
+                    )
+                });
                 if !prev_is_dot_or_op && next_is_comp {
                     let col = clean_sql_ident(&tokens[i]);
                     if !col.contains('{') {
@@ -413,8 +407,7 @@ pub(super) fn contains_bare_extractor(param: &str, name: &str) -> bool {
             || !param[..abs]
                 .chars()
                 .next_back()
-                .map(|c| c.is_ascii_alphanumeric() || c == '_')
-                .unwrap_or(false);
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
         let after_slice = param[abs + name.len()..].trim_start();
         let after_ok = after_slice.starts_with('(') || after_slice.starts_with('<');
         if before_ok && after_ok {
@@ -433,8 +426,7 @@ pub(super) fn extract_generic_inner<'a>(param: &'a str, name: &str) -> Option<&'
             || !param[..abs]
                 .chars()
                 .next_back()
-                .map(|c| c.is_ascii_alphanumeric() || c == '_')
-                .unwrap_or(false);
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
         let after = param[abs + name.len()..].trim_start();
         if before_ok && after.starts_with('<') {
             let mut depth = 0usize;

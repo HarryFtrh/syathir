@@ -87,8 +87,12 @@ impl SearchEngine for OpenSearchEngine {
 
         let total = payload
             .pointer("/hits/total/value")
-            .and_then(|v| v.as_u64())
-            .or_else(|| payload.pointer("/hits/total").and_then(|v| v.as_u64()))
+            .and_then(serde_json::Value::as_u64)
+            .or_else(|| {
+                payload
+                    .pointer("/hits/total")
+                    .and_then(serde_json::Value::as_u64)
+            })
             .unwrap_or(0);
 
         let mut docs = Vec::new();
@@ -116,7 +120,7 @@ impl SearchEngine for OpenSearchEngine {
                         }
                     }
                 }
-                docs.push(SearchDocument { id, fields, scopes });
+                docs.push(SearchDocument { id, scopes, fields });
             }
         }
         Ok(RawSearchResult::new(
@@ -139,6 +143,7 @@ impl SearchEngine for OpenSearchEngine {
             let meta = json!({ "index": { "_index": idx, "_id": storage_id } });
             let mut src = doc.fields.clone();
             src.remove(INTERNAL_DOC_ID_FIELD);
+            src.remove("_scopes");
             if storage_id != doc.id {
                 src.insert(INTERNAL_DOC_ID_FIELD.into(), Value::String(doc.id.clone()));
             }
@@ -156,7 +161,7 @@ impl SearchEngine for OpenSearchEngine {
             ndjson.push('\n');
         }
         let body = self.bulk_raw(ndjson).await?;
-        if body.get("errors").and_then(|v| v.as_bool()) == Some(true) {
+        if body.get("errors").and_then(serde_json::Value::as_bool) == Some(true) {
             return Err(SyathirError::Internal(format!(
                 "OpenSearch bulk index reported item errors: {body}"
             )));
@@ -193,10 +198,15 @@ impl SearchEngine for OpenSearchEngine {
         let encoded = serde_json::to_vec(&payload).map_err(|e| {
             SyathirError::Validation(format!("OpenSearch composite delete encode: {e}"))
         })?;
+        let query_refresh = if self.inner.refresh() == "wait_for" {
+            "true"
+        } else {
+            self.inner.refresh()
+        };
         let (status, text) = self
             .send_with_retry(
                 reqwest::Method::POST,
-                &format!("/{idx}/_delete_by_query?refresh=true&conflicts=proceed"),
+                &format!("/{idx}/_delete_by_query?refresh={query_refresh}&conflicts=proceed"),
                 Some(&encoded),
                 Some("application/json"),
                 "delete_documents_composite",
@@ -267,10 +277,15 @@ impl SearchEngine for OpenSearchEngine {
         let encoded = serde_json::to_vec(&payload).map_err(|e| {
             SyathirError::Validation(format!("OpenSearch delete_scoped encode: {e}"))
         })?;
+        let query_refresh = if self.inner.refresh() == "wait_for" {
+            "true"
+        } else {
+            self.inner.refresh()
+        };
         let (status, text) = self
             .send_with_retry(
                 reqwest::Method::POST,
-                &format!("/{idx}/_delete_by_query?refresh=true&conflicts=proceed"),
+                &format!("/{idx}/_delete_by_query?refresh={query_refresh}&conflicts=proceed"),
                 Some(&encoded),
                 Some("application/json"),
                 "delete_documents_scoped",

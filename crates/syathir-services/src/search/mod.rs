@@ -30,7 +30,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Search {
         parts: &mut axum::http::request::Parts,
         _state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
-        parts.extensions.get::<Search>().cloned().ok_or((
+        parts.extensions.get::<Self>().cloned().ok_or((
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             "Search extension missing — call app.with_search(search)",
         ))

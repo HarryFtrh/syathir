@@ -32,12 +32,20 @@ pub async fn metrics_middleware(
     req: Request,
     next: Next,
 ) -> Response {
-    let method = req.method().to_string();
+    let method = match *req.method() {
+        axum::http::Method::GET => "GET",
+        axum::http::Method::POST => "POST",
+        axum::http::Method::PUT => "PUT",
+        axum::http::Method::PATCH => "PATCH",
+        axum::http::Method::DELETE => "DELETE",
+        axum::http::Method::HEAD => "HEAD",
+        axum::http::Method::OPTIONS => "OPTIONS",
+        _ => "OTHER",
+    };
     let path = req
         .extensions()
         .get::<axum::extract::MatchedPath>()
-        .map(|p| p.as_str().to_string())
-        .unwrap_or_else(|| "unmatched".to_string());
+        .map_or_else(|| "unmatched".to_string(), |p| p.as_str().to_string());
 
     registry.inc_in_flight();
     let _in_flight_guard = InFlightGuard(&registry);
@@ -50,9 +58,9 @@ pub async fn metrics_middleware(
 
     let status = response.status().as_u16();
 
-    registry.inc_request(&method, &path, status).await;
+    registry.inc_request(method, &path, status).await;
     registry
-        .observe_request_duration(&method, &path, duration_secs)
+        .observe_request_duration(method, &path, duration_secs)
         .await;
 
     response

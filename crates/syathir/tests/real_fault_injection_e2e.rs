@@ -689,12 +689,7 @@ async fn suite_c_real_container_stop_start_readiness_503_and_redis_recovery() {
     srv.abort();
 }
 
-#[cfg(all(
-    unix,
-    feature = "orm",
-    feature = "postgres",
-    feature = "services"
-))]
+#[cfg(all(unix, feature = "orm", feature = "postgres", feature = "services"))]
 #[tokio::test]
 async fn suite_c_real_os_sigkill_worker_crash_recovery() {
     let Ok(pg_url) = std::env::var("TEST_POSTGRES_URL") else {

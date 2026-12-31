@@ -9,12 +9,10 @@ impl Queue for DatabaseQueue {
         let retry_policy = job.retry_policy();
         let retries = retry_policy
             .as_ref()
-            .map(|p| p.max_attempts.max(1))
-            .unwrap_or_else(|| job.max_retries());
+            .map_or_else(|| job.max_retries(), |p| p.max_attempts.max(1));
         let backoff = retry_policy
             .as_ref()
-            .map(|p| p.base_backoff_ms)
-            .unwrap_or_else(|| job.base_backoff_ms());
+            .map_or_else(|| job.base_backoff_ms(), |p| p.base_backoff_ms);
         let delay_ms = job.delay_ms();
         let (traceparent, baggage) = resolve_push_trace(&*job);
         let unique_id = job.unique_id();
@@ -35,7 +33,10 @@ impl Queue for DatabaseQueue {
             .await?;
         if let Ok(mut map) = self.job_backoffs.write() {
             if map.len() > 4096 {
-                map.clear();
+                map.retain(|k, _| !k.starts_with("job-"));
+                if map.len() > 4096 {
+                    map.clear();
+                }
             }
             map.insert(id, backoff);
             map.insert(name.to_string(), backoff);
@@ -57,12 +58,10 @@ impl Queue for DatabaseQueue {
             let retry_policy = job.retry_policy();
             let retries = retry_policy
                 .as_ref()
-                .map(|p| p.max_attempts.max(1))
-                .unwrap_or_else(|| job.max_retries());
+                .map_or_else(|| job.max_retries(), |p| p.max_attempts.max(1));
             let backoff = retry_policy
                 .as_ref()
-                .map(|p| p.base_backoff_ms)
-                .unwrap_or_else(|| job.base_backoff_ms());
+                .map_or_else(|| job.base_backoff_ms(), |p| p.base_backoff_ms);
             let delay_ms = job.delay_ms();
             let (traceparent, baggage) = resolve_push_trace(&*job);
             let unique_id = job.unique_id();
@@ -177,33 +176,60 @@ impl Queue for DatabaseQueue {
     }
 
     async fn ack(&self, job_id: &str) -> Result<()> {
-        DatabaseQueue::ack(self, job_id).await
+        Self::ack(self, job_id).await
+    }
+
+    async fn ack_fenced(&self, job_id: &str, attempts: Option<u32>) -> Result<()> {
+        Self::ack_fenced(self, job_id, attempts).await
     }
 
     async fn fail(&self, job_id: &str, error: &str, retry_delay_ms: Option<u64>) -> Result<()> {
-        DatabaseQueue::fail(self, job_id, error, retry_delay_ms).await
+        Self::fail(self, job_id, error, retry_delay_ms).await
+    }
+
+    async fn fail_fenced(
+        &self,
+        job_id: &str,
+        attempts: Option<u32>,
+        error: &str,
+        retry_delay_ms: Option<u64>,
+    ) -> Result<()> {
+        Self::fail_fenced(self, job_id, attempts, error, retry_delay_ms).await
     }
 
     async fn dead_letter(&self, job_id: &str, error: &str) -> Result<()> {
         self.move_to_failed(job_id, error).await
     }
 
+    async fn dead_letter_fenced(
+        &self,
+        job_id: &str,
+        attempts: Option<u32>,
+        error: &str,
+    ) -> Result<()> {
+        self.move_to_failed_fenced(job_id, attempts, error).await
+    }
+
     async fn extend_lease(&self, job_id: &str) -> Result<()> {
-        DatabaseQueue::extend_lease(self, job_id).await
+        Self::extend_lease(self, job_id).await
+    }
+
+    async fn extend_lease_fenced(&self, job_id: &str, attempts: Option<u32>) -> Result<()> {
+        Self::extend_lease_fenced(self, job_id, attempts).await
     }
 
     async fn list_failed(&self) -> Result<Vec<FailedJob>> {
         let limit = syathir_core::env_parse("QUEUE_FAILED_LIST_LIMIT", 200u64).unwrap_or(200);
-        DatabaseQueue::failed_jobs(self, limit).await
+        Self::failed_jobs(self, limit).await
     }
 
     async fn clear_failed(&self) -> Result<()> {
-        let _ = DatabaseQueue::flush_failed(self).await?;
+        let _ = Self::flush_failed(self).await?;
         Ok(())
     }
 
     async fn retry_failed(&self, job_id: &str) -> Result<bool> {
-        DatabaseQueue::retry_failed(self, job_id).await
+        Self::retry_failed(self, job_id).await
     }
 }
 

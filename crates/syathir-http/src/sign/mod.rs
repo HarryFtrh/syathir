@@ -22,6 +22,7 @@ pub const SIGNED_URL_SIGNATURE_PARAM: &str =
 
 pub const MIN_SIGNING_KEY_BYTES: usize = 16;
 
+/// `UrlSigner` type for sign.
 #[derive(Clone)]
 pub struct UrlSigner {
     key: Vec<u8>,
@@ -57,7 +58,7 @@ impl UrlSigner {
 
     pub fn from_app_key() -> Result<Self> {
         let ring = syathir_core::DomainKeyRing::resolve_required(syathir_core::KeyDomain::Sign)?;
-        let mut signer = Self::new(ring.primary_bytes());
+        let mut signer = Self::try_new(ring.primary_bytes())?;
         for prev in ring.all_keys().skip(1) {
             signer = signer.with_previous_key(prev);
         }
@@ -266,8 +267,7 @@ fn build_request_url(parts: &Parts) -> std::result::Result<String, &'static str>
     let path_and_query = parts
         .uri
         .path_and_query()
-        .map(|pq| pq.as_str())
-        .unwrap_or("");
+        .map_or("", axum::http::uri::PathAndQuery::as_str);
     if let (Some(scheme), Some(authority)) = (parts.uri.scheme_str(), parts.uri.authority()) {
         if authority.as_str().contains('@') {
             return Err("Invalid authority in request URI");
@@ -316,14 +316,16 @@ fn build_request_url(parts: &Parts) -> std::result::Result<String, &'static str>
                 if !peer_is_trusted {
                     return None;
                 }
-                parts
-                    .headers
-                    .get("x-forwarded-proto")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|p| p.split(',').next())
-                    .map(str::trim)
-                    .map(str::to_ascii_lowercase)
-                    .filter(|s| s == "http" || s == "https")
+                let mut xfp_iter = parts.headers.get_all("x-forwarded-proto").iter();
+                match (xfp_iter.next(), xfp_iter.next()) {
+                    (Some(v), None) => v
+                        .to_str()
+                        .ok()
+                        .and_then(|p| p.split(',').map(str::trim).rfind(|s| !s.is_empty()))
+                        .map(str::to_ascii_lowercase),
+                    _ => None,
+                }
+                .filter(|s| s == "http" || s == "https")
             })
             .unwrap_or_else(|| "http".to_string());
         return Ok(format!("{scheme}://{host}{path_and_query}"));
@@ -331,6 +333,7 @@ fn build_request_url(parts: &Parts) -> std::result::Result<String, &'static str>
     Ok(path_and_query.to_string())
 }
 
+/// `ValidSignature` type for sign.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValidSignature;
 
@@ -369,7 +372,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ValidSignature {
         };
 
         match signer.verify_for_method(parts.method.as_str(), &request_url) {
-            Ok(()) => Ok(ValidSignature),
+            Ok(()) => Ok(Self),
             Err(SyathirError::Forbidden) => Err(signature_problem_response(
                 StatusCode::FORBIDDEN,
                 "invalid-signature",
@@ -443,8 +446,7 @@ fn decode_query(query: &str) -> Result<BTreeMap<String, String>> {
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs())
 }
 
 #[cfg(test)]

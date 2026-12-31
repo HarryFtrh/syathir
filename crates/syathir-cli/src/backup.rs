@@ -160,6 +160,101 @@ fn resolve_database_url(project_root: &Path, explicit: Option<&str>) -> Result<S
     bail!("No DATABASE_URL found. Pass --database-url or set DATABASE_URL in .env")
 }
 
+const DEFAULT_BACKUP_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
+fn max_backup_bytes() -> u64 {
+    std::env::var("SYATHIR_BACKUP_MAX_BYTES")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(DEFAULT_BACKUP_MAX_BYTES)
+}
+
+fn read_file_bounded(path: &Path, label: &str) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let limit = max_backup_bytes();
+    let meta = fs::metadata(path)
+        .with_context(|| format!("Failed to stat {label} at {}", path.display()))?;
+    if meta.len() > limit {
+        bail!(
+            "{label} at {} ({} bytes) exceeds maximum in-memory backup limit ({limit} bytes; override via SYATHIR_BACKUP_MAX_BYTES)",
+            path.display(),
+            meta.len()
+        );
+    }
+    let file = fs::File::open(path)
+        .with_context(|| format!("Failed to open {label} at {}", path.display()))?;
+    let mut buf = Vec::with_capacity(
+        usize::try_from(meta.len())
+            .unwrap_or(0)
+            .min(16 * 1024 * 1024),
+    );
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut buf)
+        .with_context(|| format!("Failed to read {label} at {}", path.display()))?;
+    if (buf.len() as u64) > limit {
+        bail!(
+            "{label} at {} grew beyond maximum in-memory backup limit ({limit} bytes)",
+            path.display()
+        );
+    }
+    Ok(buf)
+}
+
+fn run_dump_command_bounded(mut cmd: Command, tool: &str) -> Result<Vec<u8>> {
+    use std::io::Read;
+    const MAX_STDERR_BYTES: u64 = 64 * 1024;
+    let limit = max_backup_bytes();
+    let mut child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .with_context(|| format!("Failed to invoke `{tool}`"))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("Failed to capture `{tool}` stdout"))?;
+    let stderr_handle = child.stderr.take().map(|mut stderr_pipe| {
+        std::thread::spawn(move || {
+            let mut err_buf = Vec::new();
+            let _ = stderr_pipe
+                .by_ref()
+                .take(MAX_STDERR_BYTES)
+                .read_to_end(&mut err_buf);
+            // Drain any remaining stderr bytes so the child never blocks on a full pipe.
+            let _ = std::io::copy(&mut stderr_pipe, &mut std::io::sink());
+            err_buf
+        })
+    });
+    let mut buf = Vec::new();
+    stdout
+        .by_ref()
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut buf)
+        .with_context(|| format!("Failed reading `{tool}` output"))?;
+    if (buf.len() as u64) > limit {
+        let _ = child.kill();
+        let _ = child.wait();
+        if let Some(h) = stderr_handle {
+            let _ = h.join();
+        }
+        bail!(
+            "`{tool}` output exceeded maximum in-memory backup limit ({limit} bytes; override via SYATHIR_BACKUP_MAX_BYTES)"
+        );
+    }
+    let status = child
+        .wait()
+        .with_context(|| format!("Failed waiting for `{tool}`"))?;
+    let stderr_bytes = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
+        bail!("{tool} failed: {stderr}");
+    }
+    Ok(buf)
+}
+
 fn capture_database_dump(
     project_root: &Path,
     database_url: &str,
@@ -179,10 +274,7 @@ fn capture_database_dump(
             project_root.join(raw_path)
         };
         let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
-        let has_wal = wal_path.exists()
-            && fs::metadata(&wal_path)
-                .map(|m| m.len() > 0)
-                .unwrap_or(false);
+        let has_wal = wal_path.exists() && fs::metadata(&wal_path).is_ok_and(|m| m.len() > 0);
 
         let mut rand_bytes = [0u8; 16];
         getrandom::fill(&mut rand_bytes)
@@ -234,22 +326,32 @@ fn capture_database_dump(
             .arg(&db_path)
             .arg(format!(".backup '{snapshot_str}'"))
             .output();
-        if let Ok(out) = cmd_res {
-            if out.status.success() && snapshot.exists() {
-                let bytes = fs::read(&snapshot);
+        match cmd_res {
+            Ok(out) if out.status.success() && snapshot.exists() => {
+                let bytes = read_file_bounded(&snapshot, "SQLite backup snapshot");
                 let _ = fs::remove_dir_all(&snap_dir);
                 return Ok((bytes?, "sqlite"));
             }
+            Ok(out) => {
+                let _ = fs::remove_dir_all(&snap_dir);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                bail!("sqlite3 .backup failed: {stderr}");
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let _ = fs::remove_dir_all(&snap_dir);
+            }
+            Err(e) => {
+                let _ = fs::remove_dir_all(&snap_dir);
+                return Err(e).context("Failed to execute `sqlite3` for online backup");
+            }
         }
-        let _ = fs::remove_dir_all(&snap_dir);
         if has_wal {
             bail!(
                 "SQLite WAL file `{}` has uncheckpointed data and `sqlite3` CLI is unavailable to perform `.backup` safely",
                 wal_path.display()
             );
         }
-        let bytes = fs::read(&db_path)
-            .with_context(|| format!("Failed to read SQLite database at {}", db_path.display()))?;
+        let bytes = read_file_bounded(&db_path, "SQLite database")?;
         return Ok((bytes, "sqlite"));
     }
 
@@ -261,14 +363,8 @@ fn capture_database_dump(
             cmd.env("PGPASSWORD", &pw);
             pw.zeroize();
         }
-        let output = cmd
-            .output()
-            .context("Failed to invoke `pg_dump` — ensure postgresql-client is installed")?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            bail!("pg_dump failed: {stderr}");
-        }
-        return Ok((output.stdout, "sql"));
+        let bytes = run_dump_command_bounded(cmd, "pg_dump")?;
+        return Ok((bytes, "sql"));
     }
 
     if let Some(rest) = database_url
@@ -292,14 +388,8 @@ fn capture_database_dump(
             bail!("Invalid MySQL database name starting with '-'");
         }
         cmd.arg("--").arg(&parsed.database);
-        let output = cmd
-            .output()
-            .context("Failed to invoke `mysqldump` — ensure mysql-client is installed")?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            bail!("mysqldump failed: {stderr}");
-        }
-        return Ok((output.stdout, "sql"));
+        let bytes = run_dump_command_bounded(cmd, "mysqldump")?;
+        return Ok((bytes, "sql"));
     }
 
     bail!("Unsupported DATABASE_URL scheme for backup")
@@ -483,9 +573,9 @@ pub fn enforce_retention(dir: &Path, keep: usize) -> Result<usize> {
         .collect();
     files.sort();
     let mut removed = 0;
-    while files.len() > keep {
-        let oldest = files.remove(0);
-        match fs::remove_file(&oldest) {
+    let excess = files.len().saturating_sub(keep);
+    for oldest in &files[..excess] {
+        match fs::remove_file(oldest) {
             Ok(()) => removed += 1,
             Err(e) => eprintln!(
                 "warning: failed to remove old backup {}: {e}",
@@ -494,29 +584,6 @@ pub fn enforce_retention(dir: &Path, keep: usize) -> Result<usize> {
         }
     }
     Ok(removed)
-}
-
-fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    use std::io::Write;
-    let mut opts = fs::OpenOptions::new();
-    opts.create(true).write(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts
-        .open(path)
-        .with_context(|| format!("Failed to open private file {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("Failed to enforce 0600 permissions on {}", path.display()))?;
-    }
-    file.write_all(bytes)
-        .with_context(|| format!("Failed to write private file {}", path.display()))?;
-    Ok(())
 }
 
 pub fn run_backup(
@@ -542,7 +609,7 @@ pub fn run_backup(
 
     let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f");
     let file_path = target_dir.join(format!("backup_{ts}.{ext}.enc"));
-    write_private_file(&file_path, &encrypted)?;
+    crate::env_crypto::write_private_file(&file_path, &encrypted)?;
 
     let pruned = enforce_retention(&target_dir, keep)?;
     println!(
@@ -571,14 +638,13 @@ pub fn run_restore(
     } else {
         project_root.join(output_path)
     };
-    let encrypted =
-        fs::read(&src).with_context(|| format!("Failed to read backup file {}", src.display()))?;
+    let encrypted = read_file_bounded(&src, "backup file")?;
     let mut decrypted = decrypt_backup_bytes(&encrypted, &secret)?;
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
     let dec_len = decrypted.len();
-    let write_res = write_private_file(&dest, &decrypted);
+    let write_res = crate::env_crypto::write_private_file(&dest, &decrypted);
     decrypted.zeroize();
     write_res?;
     println!(

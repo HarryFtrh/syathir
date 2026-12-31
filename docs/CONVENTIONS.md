@@ -228,3 +228,28 @@ syathir add controller Invoice  # Membuat controller dengan rute REST standar
 syathir db migrate              # Menjalankan migrasi database yang belum dieksekusi (atau `syathir db setup` untuk migrate + seed)
 syathir split module billing    # Mengekstrak modul menjadi microservice terpisah (tambah --grpc untuk tonic + .proto)
 ```
+
+### Standar Audit Produksi (14 Kelas Wajib) & Batasan Framework
+
+Setiap kontributor maupun AI agent yang membangun aplikasi di atas Syathir wajib memverifikasi **14 kelas kualitas produksi**:
+
+1. **Race Condition & Deadlock** — fencing token (`DistributedLock`, `ScheduleLockDriver`, `ack_fenced`), `FOR UPDATE SKIP LOCKED`, Lua atomik.
+2. **Big-O & Lock Contention** — hindari `retain()` per-request $O(N^2)$, pakai sharding, jangan tahan lock melewati `.await`.
+3. **OOM & Unbounded Memory / FD / Task Leaks** — batasi kapasitas map/queue/body/stream, gunakan `state.spawn_background(...)`.
+4. **Panic & Integer/Slice Overflow** — nol `.unwrap()` pada input eksternal, gunakan `checked_*`/`saturating_*`/`clamp`.
+5. **Security (Auth, Tenant/RLS, SQLi, SSRF, Crypto, Upload)** — `IsolationScopes` + `ScopedDb`/RLS, parameterized SQL + `validate_sql_ident` + `escape_like_prefix`, DNS-pinning SSRF, constant-time compare, magic-byte upload.
+6. **N+1 SQL / Redis / HTTP** — batch SQL (`IN`, multi-row `INSERT`, `EagerSchema`), pipeline Redis (`{tag}` untuk Cluster), fan-out paralel (`JoinSet`/`join_all`).
+7. **Tokio Async-Blocking & Pool Starvation** — offload CPU/IO (`hash_password_async`, `parse_xlsx_async`, `PdfDocument::render_async`, `EncryptedDisk >= 64 KiB`), set `lock_timeout`.
+8. **Silent Logic Bugs & Cross-Engine SQL Mismatch** — perhatikan dialek Postgres/MySQL/SQLite dan panggil `Record::verify_schema(&db)` di startup/test.
+9. **Cancel-Safety & Drop-Safety Async Rust** — pastikan `Future` yang di-drop saat timeout / `tokio::select!` melepas lock, probe circuit breaker, dan transaksi dengan bersih.
+10. **Idempotency, Retry Storm & Thundering Herd** — lindungi mutasi dengan `IdempotencyStore` / `DatabaseOutbox`, lindungi panggilan eksternal dengan `ServiceCircuitBreaker` + jitter, dan gunakan `SingleFlight`.
+11. **Graceful Shutdown & Zero-Downtime Rolling Deploy** — migrasi expand-contract, set `HTTP_PRE_DRAIN_DELAY_MS` di K8s agar `/ready` flip `503` sebelum menutup listener, drain HTTP + `BackgroundTasks` + `OtlpExporter` + `AuditFileSink`.
+12. **Clock Skew, Timezone & Monotonic Time** — pakai `Instant` untuk TTL lokal, jam server DB/Redis (`TIME`/`NOW()`) untuk lease terdistribusi, dan UTC untuk penyimpanan waktu.
+13. **Observability Hygiene & High-Cardinality Explosion** — redaksi secret/PII di log, mount `metrics_middleware` via `App::route_layer` (`MatchedPath`), larang label unbounded (`user_id`, raw URL, IP) di Prometheus.
+14. **Supply-Chain, Reproducible Build & Feature-Matrix** — kunci `Cargo.lock` (`--locked`), jalankan `syathir doctor` (`cargo-audit`) + `deny.toml`, dan pastikan build minimal, default, serta `--all-features` bebas warning.
+
+**Batasan yang Tidak Built-In (Rencanakan di Level Aplikasi/Infrastruktur):**
+- **TLS & HTTP/2/3 publik**: terminasi di reverse proxy (Caddy/Nginx/Cloudflare/ALB) di depan `App::serve()` (atau pakai `--features grpc` untuk HTTP/2 gRPC).
+- **Event Streaming jutaan pesan/detik**: tambahkan client Kafka / NATS JetStream / Pulsar di level aplikasi jika melebihi kapasitas Postgres/Redis Queue.
+- **SDK Payment Gateway spesifik vendor**: implementasikan adapter tipis (Midtrans/Xendit/Stripe) memakai trait `PaymentWebhookVerifier` + `PaymentEvent`.
+- **Scaling data ultra-besar**: gunakan PgBouncer, DB sharding, Redis Cluster, CDN, dan autoscaling Kubernetes sesuai kebutuhan trafik.

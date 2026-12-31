@@ -7,12 +7,26 @@ use uuid::Uuid;
 
 use crate::cache::driver::CacheDriver;
 
-#[derive(Clone)]
+/// `Lock` type for lock.
 pub struct Lock {
     driver: Arc<dyn CacheDriver>,
     name: String,
     owner: String,
+    active_owner: Arc<std::sync::Mutex<Option<String>>>,
     ttl: Duration,
+}
+
+impl Clone for Lock {
+    fn clone(&self) -> Self {
+        Self {
+            driver: self.driver.clone(),
+            name: self.name.clone(),
+            owner: self.owner.clone(),
+            // Each cloned Lock gets its own active_owner slot so concurrent acquisitions never clobber each other.
+            active_owner: Arc::new(std::sync::Mutex::new(None)),
+            ttl: self.ttl,
+        }
+    }
 }
 
 impl Lock {
@@ -26,6 +40,7 @@ impl Lock {
             driver,
             name: name.into(),
             owner: owner.unwrap_or_else(|| Uuid::new_v4().to_string()),
+            active_owner: Arc::new(std::sync::Mutex::new(None)),
             ttl,
         }
     }
@@ -43,7 +58,23 @@ impl Lock {
     }
 
     pub async fn release(&self) -> Result<bool> {
-        self.driver.release_lock(&self.name, &self.owner).await
+        let current = self
+            .active_owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let tok = current.as_deref().unwrap_or(&self.owner);
+        self.driver.release_lock(&self.name, tok).await
+    }
+
+    pub async fn extend(&self, ttl: Duration) -> Result<bool> {
+        let current = self
+            .active_owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let tok = current.as_deref().unwrap_or(&self.owner);
+        self.driver.extend_lock(&self.name, tok, ttl).await
     }
 
     pub async fn force_release(&self) -> Result<bool> {
@@ -55,41 +86,15 @@ impl Lock {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<T>>,
     {
-        if !self.acquire().await? {
+        let Some(mut guard) = self.get_once_if_acquired().await? else {
             return Ok(None);
-        }
-        struct ReleaseOnCancel {
-            driver: Arc<dyn CacheDriver>,
-            name: String,
-            owner: String,
-            armed: bool,
-        }
-        impl Drop for ReleaseOnCancel {
-            fn drop(&mut self) {
-                if self.armed {
-                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                        let driver = self.driver.clone();
-                        let name = self.name.clone();
-                        let owner = self.owner.clone();
-                        handle.spawn(async move {
-                            let _ = driver.release_lock(&name, &owner).await;
-                        });
-                    }
-                }
-            }
-        }
-        let mut guard = ReleaseOnCancel {
-            driver: self.driver.clone(),
-            name: self.name.clone(),
-            owner: self.owner.clone(),
-            armed: true,
         };
         let res = callback().await;
-        if let Err(e) = self.release().await {
+        if let Err(e) = self.driver.release_lock(&self.name, &guard.owner).await {
             tracing::warn!(lock = %self.name, error = %e, "Failed to release cache lock");
         }
         // Disarm only after release completes (cancel-safe: Drop still cleans up).
-        guard.armed = false;
+        guard.disarm();
         res.map(Some)
     }
 
@@ -100,10 +105,9 @@ impl Lock {
     {
         let start = std::time::Instant::now();
         loop {
-            if let Some(res) = self.get_once_if_acquired().await? {
-                let mut guard = res;
+            if let Some(mut guard) = self.get_once_if_acquired().await? {
                 let out = callback().await;
-                if let Err(e) = self.release().await {
+                if let Err(e) = self.driver.release_lock(&self.name, &guard.owner).await {
                     tracing::warn!(lock = %self.name, error = %e, "Failed to release cache lock");
                 }
                 guard.disarm();
@@ -120,13 +124,25 @@ impl Lock {
     }
 
     async fn get_once_if_acquired(&self) -> Result<Option<LockDropGuard>> {
-        if !self.acquire().await? {
+        // Fresh per-acquisition token so a detached Drop from a previously cancelled
+        // attempt (or a cloned Lock) can never match and unlock a newly acquired lock.
+        let attempt_owner = format!("{}:{}", self.owner, Uuid::new_v4());
+        if !self
+            .driver
+            .add(&self.name, &attempt_owner, self.ttl)
+            .await?
+        {
             return Ok(None);
         }
+        *self
+            .active_owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(attempt_owner.clone());
         Ok(Some(LockDropGuard {
             driver: self.driver.clone(),
             name: self.name.clone(),
-            owner: self.owner.clone(),
+            owner: attempt_owner,
+            active_owner: self.active_owner.clone(),
             armed: true,
         }))
     }
@@ -136,17 +152,30 @@ struct LockDropGuard {
     driver: Arc<dyn CacheDriver>,
     name: String,
     owner: String,
+    active_owner: Arc<std::sync::Mutex<Option<String>>>,
     armed: bool,
 }
 
 impl LockDropGuard {
+    fn clear_active_owner(&self) {
+        let mut slot = self
+            .active_owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.as_deref() == Some(self.owner.as_str()) {
+            *slot = None;
+        }
+    }
+
     fn disarm(&mut self) {
         self.armed = false;
+        self.clear_active_owner();
     }
 }
 
 impl Drop for LockDropGuard {
     fn drop(&mut self) {
+        self.clear_active_owner();
         if self.armed {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 let driver = self.driver.clone();

@@ -15,6 +15,7 @@ use tokio::sync::{broadcast, RwLock};
 
 pub const DEFAULT_CHANNEL_BUFFER_CAPACITY: usize = 256;
 
+/// `BroadcastMessage` type for broadcast.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BroadcastMessage {
     pub channel: String,
@@ -22,17 +23,20 @@ pub struct BroadcastMessage {
     pub data: Value,
 }
 
+/// `ClusterEnvelope` type for broadcast.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ClusterEnvelope {
     pub origin_node: String,
     pub message: BroadcastMessage,
 }
 
+/// Trait defining `ChannelAuthorizer` behavior for broadcast.
 #[async_trait]
 pub trait ChannelAuthorizer: Send + Sync {
     async fn authorize(&self, channel: &str, token: Option<&str>) -> bool;
 }
 
+/// `CallbackChannelAuthorizer` type for broadcast.
 pub struct CallbackChannelAuthorizer<F>(pub F)
 where
     F: Fn(&str, Option<&str>) -> bool + Send + Sync + 'static;
@@ -47,6 +51,7 @@ where
     }
 }
 
+/// Trait defining `BroadcastClusterDriver` behavior for broadcast.
 #[async_trait]
 pub trait BroadcastClusterDriver: Send + Sync {
     async fn publish(
@@ -56,6 +61,7 @@ pub trait BroadcastClusterDriver: Send + Sync {
     ) -> std::result::Result<(), String>;
 }
 
+/// Storage or driver implementation `RedisBroadcastClusterDriver` for broadcast.
 #[cfg(feature = "redis")]
 pub struct RedisBroadcastClusterDriver {
     conn: syathir_redis::SharedRedisConn,
@@ -117,6 +123,7 @@ impl BroadcastClusterDriver for RedisBroadcastClusterDriver {
 const DEFAULT_MAX_BROADCAST_CHANNELS: usize = 10_000;
 const DEFAULT_BROADCAST_CLUSTER_CONCURRENCY: usize = 256;
 
+/// `BroadcastHub` type for broadcast.
 #[derive(Clone)]
 pub struct BroadcastHub {
     node_id: String,
@@ -202,7 +209,7 @@ impl BroadcastHub {
             let hub = hub.clone();
             async move {
                 if let Ok(env) = serde_json::from_str::<ClusterEnvelope>(&payload) {
-                    if env.origin_node != hub.node_id {
+                    if env.origin_node != hub.node_id && !env.message.channel.starts_with("__") {
                         let _ = hub
                             .publish_local(
                                 &env.message.channel,
@@ -212,7 +219,9 @@ impl BroadcastHub {
                             .await;
                     }
                 } else if let Ok(raw) = serde_json::from_str::<BroadcastMessage>(&payload) {
-                    let _ = hub.publish_local(&raw.channel, &raw.event, raw.data).await;
+                    if !raw.channel.starts_with("__") {
+                        let _ = hub.publish_local(&raw.channel, &raw.event, raw.data).await;
+                    }
                 }
             }
         })
@@ -223,6 +232,10 @@ impl BroadcastHub {
     }
 
     pub async fn can_access(&self, channel: &str, token: Option<&str>) -> bool {
+        // Never allow external clients to subscribe to internal system channels (e.g. __ws:*).
+        if channel.starts_with("__") {
+            return false;
+        }
         if !Self::is_protected_channel(channel) {
             return true;
         }
@@ -292,7 +305,7 @@ impl BroadcastHub {
 
     pub async fn subscribe(&self, channel: &str) -> broadcast::Receiver<BroadcastMessage> {
         let mut guard = self.channels.write().await;
-        if guard.len() >= 128 && !guard.contains_key(channel) {
+        if !guard.contains_key(channel) && guard.len() >= self.max_channels {
             guard.retain(|_, tx| tx.receiver_count() > 0);
         }
         if !guard.contains_key(channel) && guard.len() >= self.max_channels {
@@ -428,6 +441,7 @@ pub async fn authorized_sse_channel_handler(
     resp
 }
 
+/// Request or input payload `BroadcastAuthRequest` for broadcast.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct BroadcastAuthRequest {
     pub channel_name: String,
@@ -438,6 +452,7 @@ pub struct BroadcastAuthRequest {
     pub channel_data: Option<String>,
 }
 
+/// Response or result type `BroadcastAuthResponse` for broadcast.
 #[derive(Debug, Clone, Serialize)]
 pub struct BroadcastAuthResponse {
     pub auth: String,

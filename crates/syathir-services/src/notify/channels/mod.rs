@@ -2,16 +2,20 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::Value;
-use syathir_core::{Result, SyathirError};
+use syathir_core::Result;
+#[cfg(any(feature = "database-notification", feature = "http-client"))]
+use syathir_core::SyathirError;
 use tokio::sync::RwLock;
 
 use crate::notify::notification::{DatabaseNotification, Notifiable};
 
+/// Trait defining `DatabaseChannel` behavior for channels.
 #[async_trait]
 pub trait DatabaseChannel: Send + Sync {
     async fn store(&self, row: DatabaseNotification) -> Result<()>;
 }
 
+/// `MemoryDatabase` type for channels.
 #[derive(Default)]
 pub struct MemoryDatabase {
     pub rows: RwLock<Vec<DatabaseNotification>>,
@@ -72,11 +76,18 @@ impl MemoryDatabase {
 #[async_trait]
 impl DatabaseChannel for MemoryDatabase {
     async fn store(&self, row: DatabaseNotification) -> Result<()> {
-        self.rows.write().await.push(row);
+        const MAX_MEMORY_NOTIFICATIONS: usize = 10_000;
+        let mut rows = self.rows.write().await;
+        if rows.len() >= MAX_MEMORY_NOTIFICATIONS {
+            let overflow = rows.len() + 1 - MAX_MEMORY_NOTIFICATIONS;
+            rows.drain(0..overflow);
+        }
+        rows.push(row);
         Ok(())
     }
 }
 
+/// `LogDatabase` type for channels.
 pub struct LogDatabase;
 
 #[async_trait]
@@ -92,6 +103,7 @@ impl DatabaseChannel for LogDatabase {
     }
 }
 
+/// `SqlDatabaseChannel` type for channels.
 #[cfg(feature = "database-notification")]
 #[derive(Clone, Debug)]
 pub struct SqlDatabaseChannel {
@@ -373,7 +385,7 @@ impl DatabaseChannel for SqlDatabaseChannel {
         let data_str = serde_json::to_string(&row.data).map_err(|e| {
             SyathirError::Internal(format!("Failed to serialize notification data: {e}"))
         })?;
-        let read_val = if row.read { 1 } else { 0 };
+        let read_val = i32::from(row.read);
 
         let stmt = Statement::from_sql_and_values(
             backend,
@@ -432,8 +444,12 @@ fn parse_notification_rows(
     Ok(results)
 }
 
+mod broadcast;
+#[cfg(feature = "http-client")]
 mod messaging;
 mod webhook;
 
+pub use broadcast::*;
+#[cfg(feature = "http-client")]
 pub use messaging::*;
 pub use webhook::*;

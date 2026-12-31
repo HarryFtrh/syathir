@@ -13,6 +13,8 @@ use syathir_http::inertia::InertiaConfig;
 #[cfg(feature = "inertia")]
 use syathir_http::view::ViewEngine;
 
+#[cfg(all(feature = "services", feature = "redis"))]
+use syathir_services::queue::RedisQueue;
 #[cfg(feature = "services")]
 use syathir_services::{
     cache::Cache,
@@ -25,8 +27,6 @@ use syathir_services::{
     search::Search,
     storage::Storage,
 };
-#[cfg(all(feature = "services", feature = "redis"))]
-use syathir_services::queue::RedisQueue;
 
 use syathir_http::i18n::Translator;
 #[cfg(feature = "telemetry")]
@@ -44,6 +44,7 @@ mod services_boot;
 #[allow(unused_imports)]
 use cli_cmds::*;
 
+/// Configuration options for `BootOptions` in boot.
 #[derive(Clone, Debug)]
 pub struct BootOptions {
     pub mount_auth_routes: bool,
@@ -89,6 +90,7 @@ pub(super) struct BootCtx<'a> {
     pub(super) job_registry: syathir_services::queue::JobRegistry,
 }
 
+/// Trait defining `AppBootExt` behavior for boot.
 pub trait AppBootExt {
     fn boot(
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>>;
@@ -108,6 +110,7 @@ impl AppBootExt for App {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>>
     {
         Box::pin(async {
+            let _ = syathir_core::config::load_dotenv_into_process();
             let config = syathir_core::config::AppConfig::from_env()?;
             Self::boot_with_config(config).await
         })
@@ -136,7 +139,7 @@ impl AppBootExt for App {
             }
 
             let _mount_auth_routes = options.mount_auth_routes;
-            let mut app = App::with_app_config(config.clone()).with_health_checks();
+            let mut app = Self::with_app_config(config.clone()).with_health_checks();
 
             let is_prod =
                 config.server.env.is_production_like() || syathir_core::is_production_like();
@@ -215,6 +218,16 @@ impl AppBootExt for App {
                 let registry = std::sync::Arc::new(syathir_http::telemetry::MetricsRegistry::new());
                 registry.install_sql_metrics_observer();
                 app = app.with_telemetry(registry);
+
+                #[cfg(feature = "otlp")]
+                {
+                    app = app.on_shutdown(|| async {
+                        let flushed = syathir_http::telemetry::flush_otlp().await;
+                        if flushed > 0 {
+                            tracing::debug!(flushed, "OTLP trace exporter flushed on shutdown");
+                        }
+                    });
+                }
 
                 if !is_prod || syathir_core::env_bool("INSPECTOR_ENABLED", false) {
                     let inspector =

@@ -9,8 +9,22 @@ pub struct VerifiedIdentity(pub String);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AuthEvaluated;
 
+/// `IsolationScopes` type for scope.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IsolationScopes(pub Vec<(String, String)>);
+
+fn canonical_scope_key(name: &str) -> &str {
+    let trimmed = name.trim();
+    trimmed
+        .strip_suffix("_id")
+        .or_else(|| trimmed.strip_suffix("_ID"))
+        .unwrap_or(trimmed)
+}
+
+fn scope_keys_alias(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+        || canonical_scope_key(a).eq_ignore_ascii_case(canonical_scope_key(b))
+}
 
 impl IsolationScopes {
     pub fn new() -> Self {
@@ -20,14 +34,16 @@ impl IsolationScopes {
     pub fn push(&mut self, name: impl Into<String>, id: impl Into<String>) {
         let name_str = name.into();
         let id_str = id.into();
-        self.0.retain(|(k, _)| k != &name_str);
+        // Deduplicate by canonical alias (case-insensitive, treating `<name>` and `<name>_id`
+        // as equivalent) so transport-supplied scopes cannot survive alongside authenticated scopes.
+        self.0.retain(|(k, _)| !scope_keys_alias(k, &name_str));
         self.0.push((name_str, id_str));
     }
 
     pub fn get(&self, name: &str) -> Option<&str> {
         self.0
             .iter()
-            .find(|(k, _)| k == name)
+            .find(|(k, _)| scope_keys_alias(k, name))
             .map(|(_, v)| v.as_str())
     }
 

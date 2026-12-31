@@ -6,6 +6,7 @@ use syathir_orm::{ConnectionTrait, Statement};
 
 pub const DEFAULT_CACHE_TABLE: &str = "cache";
 
+/// Storage or driver implementation `DatabaseDriver` for database.
 #[derive(Clone)]
 pub struct DatabaseDriver {
     db: syathir_orm::DatabaseConnection,
@@ -29,18 +30,10 @@ impl DatabaseDriver {
         self
     }
 
-    fn key_col(backend: syathir_orm::DatabaseBackend) -> &'static str {
-        if backend == syathir_orm::DatabaseBackend::MySql {
-            "`key`"
-        } else {
-            "\"key\""
-        }
-    }
-
     pub async fn ensure_table(&self) -> Result<()> {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let k = Self::key_col(backend);
+        let k = backend.quote_ident("key");
         let sql = if backend == syathir_orm::DatabaseBackend::MySql {
             format!(
                 "CREATE TABLE IF NOT EXISTS {table} (
@@ -75,6 +68,19 @@ impl DatabaseDriver {
                     SyathirError::Database(format!("Failed to create index on {table} table: {e}"))
                 })?;
         }
+        if backend == syathir_orm::DatabaseBackend::Postgres {
+            let prefix_idx_sql = format!(
+                "CREATE INDEX IF NOT EXISTS idx_{table}_key_prefix ON {table} ({k} varchar_pattern_ops)"
+            );
+            self.db
+                .execute(Statement::from_string(backend, prefix_idx_sql))
+                .await
+                .map_err(|e| {
+                    SyathirError::Database(format!(
+                        "Failed to create prefix index on {table} table: {e}"
+                    ))
+                })?;
+        }
 
         Ok(())
     }
@@ -90,14 +96,9 @@ impl CacheDriver for DatabaseDriver {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
         let now = current_timestamp_ms();
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
-
-        let k = Self::key_col(backend);
-        let sql = if pg {
-            format!("SELECT value, expiration_ms FROM {table} WHERE {k} = $1 LIMIT 1")
-        } else {
-            format!("SELECT value, expiration_ms FROM {table} WHERE {k} = ? LIMIT 1")
-        };
+        let k = backend.quote_ident("key");
+        let p1 = backend.placeholder(1);
+        let sql = format!("SELECT value, expiration_ms FROM {table} WHERE {k} = {p1} LIMIT 1");
 
         let opt_row = self
             .db
@@ -119,12 +120,8 @@ impl CacheDriver for DatabaseDriver {
 
         if exp <= now {
             // Conditional delete: only delete if still expired so a concurrent live write/lock is never removed.
-            let del_sql = match backend {
-                syathir_orm::DatabaseBackend::Postgres => {
-                    format!("DELETE FROM {table} WHERE {k} = $1 AND expiration_ms <= $2")
-                }
-                _ => format!("DELETE FROM {table} WHERE {k} = ? AND expiration_ms <= ?"),
-            };
+            let p2 = backend.placeholder(2);
+            let del_sql = format!("DELETE FROM {table} WHERE {k} = {p1} AND expiration_ms <= {p2}");
             if let Err(e) = self
                 .db
                 .execute(Statement::from_sql_and_values(
@@ -146,24 +143,63 @@ impl CacheDriver for DatabaseDriver {
         Ok(Some(val))
     }
 
+    async fn get_many(&self, keys: &[String]) -> Result<Vec<Option<String>>> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
+        let backend = self.db.get_database_backend();
+        let now = current_timestamp_ms();
+        let k = backend.quote_ident("key");
+        let mut found: std::collections::HashMap<String, String> =
+            std::collections::HashMap::with_capacity(keys.len());
+        for chunk in keys.chunks(250) {
+            let ph = backend.placeholders(chunk.len());
+            let p_now = backend.placeholder(chunk.len() + 1);
+            let sql = format!(
+                "SELECT {k}, value FROM {table} WHERE {k} IN ({ph}) AND expiration_ms > {p_now}"
+            );
+            let mut vals: Vec<syathir_orm::Value> = Vec::with_capacity(chunk.len() + 1);
+            for key in chunk {
+                vals.push(key.clone().into());
+            }
+            vals.push(now.into());
+            let rows = self
+                .db
+                .query_all(Statement::from_sql_and_values(backend, &sql, vals))
+                .await
+                .map_err(|e| {
+                    SyathirError::Database(format!("Database cache get_many error: {e}"))
+                })?;
+            for row in rows {
+                if let (Ok(rk), Ok(rv)) = (
+                    row.try_get::<String>("", "key"),
+                    row.try_get::<String>("", "value"),
+                ) {
+                    found.insert(rk, rv);
+                }
+            }
+        }
+        Ok(keys.iter().map(|key| found.get(key).cloned()).collect())
+    }
+
     async fn set(&self, key: &str, value: &str, ttl: Duration) -> Result<()> {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
         let now = current_timestamp_ms();
         let exp = now.saturating_add(i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX));
 
-        let k = Self::key_col(backend);
+        let k = backend.quote_ident("key");
+        let ph = backend.placeholders(3);
         let sql = match backend {
-            syathir_orm::DatabaseBackend::Postgres => format!(
-                "INSERT INTO {table} ({k}, value, expiration_ms) VALUES ($1, $2, $3) \
-                 ON CONFLICT ({k}) DO UPDATE SET value = EXCLUDED.value, expiration_ms = EXCLUDED.expiration_ms"
-            ),
-            syathir_orm::DatabaseBackend::Sqlite => format!(
-                "INSERT INTO {table} ({k}, value, expiration_ms) VALUES (?, ?, ?) \
-                 ON CONFLICT ({k}) DO UPDATE SET value = EXCLUDED.value, expiration_ms = EXCLUDED.expiration_ms"
-            ),
+            syathir_orm::DatabaseBackend::Postgres | syathir_orm::DatabaseBackend::Sqlite => {
+                format!(
+                    "INSERT INTO {table} ({k}, value, expiration_ms) VALUES ({ph}) \
+                     ON CONFLICT ({k}) DO UPDATE SET value = EXCLUDED.value, expiration_ms = EXCLUDED.expiration_ms"
+                )
+            }
             syathir_orm::DatabaseBackend::MySql => format!(
-                "INSERT INTO {table} ({k}, value, expiration_ms) VALUES (?, ?, ?) \
+                "INSERT INTO {table} ({k}, value, expiration_ms) VALUES ({ph}) \
                  ON DUPLICATE KEY UPDATE value = VALUES(value), expiration_ms = VALUES(expiration_ms)"
             ),
         };
@@ -185,62 +221,97 @@ impl CacheDriver for DatabaseDriver {
         let backend = self.db.get_database_backend();
         let now = current_timestamp_ms();
         let exp = now.saturating_add(i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX));
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
+        let k = backend.quote_ident("key");
 
-        let k = Self::key_col(backend);
-        let del_sql = if pg {
-            format!("DELETE FROM {table} WHERE {k} = $1 AND expiration_ms <= $2")
-        } else {
-            format!("DELETE FROM {table} WHERE {k} = ? AND expiration_ms <= ?")
-        };
-        if let Err(e) = self
-            .db
-            .execute(Statement::from_sql_and_values(
-                backend,
-                &del_sql,
-                [key.to_string().into(), now.into()],
-            ))
-            .await
-        {
-            tracing::warn!(key = %key, error = %e, "Failed to prune expired database cache entry before add");
+        match backend {
+            syathir_orm::DatabaseBackend::Postgres => {
+                let sql = format!(
+                    "INSERT INTO {table} ({k}, value, expiration_ms) VALUES ($1, $2, $3) \
+                     ON CONFLICT ({k}) DO UPDATE SET value = EXCLUDED.value, expiration_ms = EXCLUDED.expiration_ms \
+                     WHERE {table}.expiration_ms <= $4"
+                );
+                let res = self
+                    .db
+                    .execute(Statement::from_sql_and_values(
+                        backend,
+                        &sql,
+                        [
+                            key.to_string().into(),
+                            value.to_string().into(),
+                            exp.into(),
+                            now.into(),
+                        ],
+                    ))
+                    .await
+                    .map_err(|e| {
+                        SyathirError::Database(format!("Database cache add error: {e}"))
+                    })?;
+                Ok(res.rows_affected() > 0)
+            }
+            syathir_orm::DatabaseBackend::Sqlite => {
+                let sql = format!(
+                    "INSERT INTO {table} ({k}, value, expiration_ms) VALUES (?, ?, ?) \
+                     ON CONFLICT ({k}) DO UPDATE SET value = excluded.value, expiration_ms = excluded.expiration_ms \
+                     WHERE {table}.expiration_ms <= ?"
+                );
+                let res = self
+                    .db
+                    .execute(Statement::from_sql_and_values(
+                        backend,
+                        &sql,
+                        [
+                            key.to_string().into(),
+                            value.to_string().into(),
+                            exp.into(),
+                            now.into(),
+                        ],
+                    ))
+                    .await
+                    .map_err(|e| {
+                        SyathirError::Database(format!("Database cache add error: {e}"))
+                    })?;
+                Ok(res.rows_affected() > 0)
+            }
+            syathir_orm::DatabaseBackend::MySql => {
+                let del_sql = format!("DELETE FROM {table} WHERE {k} = ? AND expiration_ms <= ?");
+                self.db
+                    .execute(Statement::from_sql_and_values(
+                        backend,
+                        &del_sql,
+                        [key.to_string().into(), now.into()],
+                    ))
+                    .await
+                    .map_err(|e| {
+                        SyathirError::Database(format!(
+                            "Database cache prune expired before add error: {e}"
+                        ))
+                    })?;
+
+                let ins_sql = format!(
+                    "INSERT IGNORE INTO {table} ({k}, value, expiration_ms) VALUES (?, ?, ?)"
+                );
+                let res = self
+                    .db
+                    .execute(Statement::from_sql_and_values(
+                        backend,
+                        &ins_sql,
+                        [key.to_string().into(), value.to_string().into(), exp.into()],
+                    ))
+                    .await
+                    .map_err(|e| {
+                        SyathirError::Database(format!("Database cache add error: {e}"))
+                    })?;
+                Ok(res.rows_affected() > 0)
+            }
         }
-
-        let ins_sql = match backend {
-            syathir_orm::DatabaseBackend::Postgres => format!(
-                "INSERT INTO {table} ({k}, value, expiration_ms) VALUES ($1, $2, $3) ON CONFLICT ({k}) DO NOTHING"
-            ),
-            syathir_orm::DatabaseBackend::Sqlite => format!(
-                "INSERT INTO {table} ({k}, value, expiration_ms) VALUES (?, ?, ?) ON CONFLICT ({k}) DO NOTHING"
-            ),
-            syathir_orm::DatabaseBackend::MySql => format!(
-                "INSERT IGNORE INTO {table} ({k}, value, expiration_ms) VALUES (?, ?, ?)"
-            ),
-        };
-
-        let res = self
-            .db
-            .execute(Statement::from_sql_and_values(
-                backend,
-                &ins_sql,
-                [key.to_string().into(), value.to_string().into(), exp.into()],
-            ))
-            .await
-            .map_err(|e| SyathirError::Database(format!("Database cache add error: {e}")))?;
-
-        Ok(res.rows_affected() > 0)
     }
 
     async fn delete(&self, key: &str) -> Result<bool> {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
-
-        let k = Self::key_col(backend);
-        let sql = if pg {
-            format!("DELETE FROM {table} WHERE {k} = $1")
-        } else {
-            format!("DELETE FROM {table} WHERE {k} = ?")
-        };
+        let k = backend.quote_ident("key");
+        let p1 = backend.placeholder(1);
+        let sql = format!("DELETE FROM {table} WHERE {k} = {p1}");
 
         let res = self
             .db
@@ -258,14 +329,10 @@ impl CacheDriver for DatabaseDriver {
     async fn release_lock(&self, key: &str, token: &str) -> Result<bool> {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
-
-        let k = Self::key_col(backend);
-        let sql = if pg {
-            format!("DELETE FROM {table} WHERE {k} = $1 AND value = $2")
-        } else {
-            format!("DELETE FROM {table} WHERE {k} = ? AND value = ?")
-        };
+        let k = backend.quote_ident("key");
+        let p1 = backend.placeholder(1);
+        let p2 = backend.placeholder(2);
+        let sql = format!("DELETE FROM {table} WHERE {k} = {p1} AND value = {p2}");
 
         let res = self
             .db
@@ -285,20 +352,17 @@ impl CacheDriver for DatabaseDriver {
     async fn extend_lock(&self, key: &str, owner: &str, ttl: Duration) -> Result<bool> {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
         let now = current_timestamp_ms();
         let new_exp = now.saturating_add(i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX));
 
-        let k = Self::key_col(backend);
-        let sql = if pg {
-            format!(
-                "UPDATE {table} SET expiration_ms = $1 WHERE {k} = $2 AND value = $3 AND expiration_ms > $4"
-            )
-        } else {
-            format!(
-                "UPDATE {table} SET expiration_ms = ? WHERE {k} = ? AND value = ? AND expiration_ms > ?"
-            )
-        };
+        let k = backend.quote_ident("key");
+        let p1 = backend.placeholder(1);
+        let p2 = backend.placeholder(2);
+        let p3 = backend.placeholder(3);
+        let p4 = backend.placeholder(4);
+        let sql = format!(
+            "UPDATE {table} SET expiration_ms = {p1} WHERE {k} = {p2} AND value = {p3} AND expiration_ms > {p4}"
+        );
 
         let res = self
             .db
@@ -326,16 +390,14 @@ impl CacheDriver for DatabaseDriver {
         let backend = self.db.get_database_backend();
         let now = current_timestamp_ms();
 
-        let k = Self::key_col(backend);
+        let k = backend.quote_ident("key");
         if matches!(
             backend,
             syathir_orm::DatabaseBackend::Postgres | syathir_orm::DatabaseBackend::Sqlite
         ) {
-            let sql = if backend == syathir_orm::DatabaseBackend::Postgres {
-                format!("DELETE FROM {table} WHERE {k} = $1 RETURNING value, expiration_ms")
-            } else {
-                format!("DELETE FROM {table} WHERE {k} = ? RETURNING value, expiration_ms")
-            };
+            let p1 = backend.placeholder(1);
+            let sql =
+                format!("DELETE FROM {table} WHERE {k} = {p1} RETURNING value, expiration_ms");
             let row = self
                 .db
                 .query_one(Statement::from_sql_and_values(
@@ -416,7 +478,6 @@ impl CacheDriver for DatabaseDriver {
     async fn flush_prefix(&self, prefix: &str) -> Result<()> {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let escaped = prefix
             .replace('!', "!!")
@@ -424,12 +485,9 @@ impl CacheDriver for DatabaseDriver {
             .replace('_', "!_");
         let pattern = format!("{escaped}%");
 
-        let k = Self::key_col(backend);
-        let sql = if pg {
-            format!("DELETE FROM {table} WHERE {k} LIKE $1 ESCAPE '!'")
-        } else {
-            format!("DELETE FROM {table} WHERE {k} LIKE ? ESCAPE '!'")
-        };
+        let k = backend.quote_ident("key");
+        let p1 = backend.placeholder(1);
+        let sql = format!("DELETE FROM {table} WHERE {k} LIKE {p1} ESCAPE '!'");
 
         self.db
             .execute(Statement::from_sql_and_values(
@@ -449,7 +507,7 @@ impl CacheDriver for DatabaseDriver {
         use syathir_orm::{DatabaseBackend, TransactionTrait};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let k = Self::key_col(backend);
+        let k = backend.quote_ident("key");
         let now = current_timestamp_ms();
         let exp = now.saturating_add(i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX));
 
@@ -460,7 +518,8 @@ impl CacheDriver for DatabaseDriver {
                      ON CONFLICT ({k}) DO UPDATE SET \
                        value = CASE WHEN {table}.expiration_ms <= $4 THEN $2 \
                                     ELSE (CAST(CASE WHEN {table}.value ~ '^-?[0-9]+$' THEN {table}.value ELSE '0' END AS BIGINT) + $5)::TEXT END, \
-                       expiration_ms = $3 \
+                       expiration_ms = CASE WHEN {table}.expiration_ms <= $4 THEN $3 \
+                                            ELSE {table}.expiration_ms END \
                      RETURNING value"
                 );
                 let row = self
@@ -491,7 +550,8 @@ impl CacheDriver for DatabaseDriver {
                      ON CONFLICT ({k}) DO UPDATE SET \
                        value = CASE WHEN {table}.expiration_ms <= ? THEN ? \
                                     ELSE CAST(CAST({table}.value AS INTEGER) + ? AS TEXT) END, \
-                       expiration_ms = ? \
+                       expiration_ms = CASE WHEN {table}.expiration_ms <= ? THEN ? \
+                                            ELSE {table}.expiration_ms END \
                      RETURNING value"
                 );
                 let row = self
@@ -506,6 +566,7 @@ impl CacheDriver for DatabaseDriver {
                             now.into(),
                             delta.to_string().into(),
                             delta.into(),
+                            now.into(),
                             exp.into(),
                         ],
                     ))
@@ -519,25 +580,14 @@ impl CacheDriver for DatabaseDriver {
                 Ok(val_str.parse::<i64>().unwrap_or(delta))
             }
             DatabaseBackend::MySql => {
+                // Single-statement atomic upsert avoids InnoDB S-to-X lock-upgrade deadlocks
+                // that occur when concurrent transactions execute INSERT IGNORE + SELECT FOR UPDATE.
                 let txn = self.db.begin().await.map_err(|e| {
                     SyathirError::Database(format!("Database cache increment tx begin: {e}"))
                 })?;
-                // Ensure the row exists so SELECT ... FOR UPDATE always acquires a row lock (no cold-key race).
-                let seed_sql = format!(
-                    "INSERT IGNORE INTO {table} ({k}, value, expiration_ms) VALUES (?, '0', 0)"
-                );
-                txn.execute(Statement::from_sql_and_values(
-                    backend,
-                    &seed_sql,
-                    [key.to_string().into()],
-                ))
-                .await
-                .map_err(|e| {
-                    SyathirError::Database(format!("Database cache increment seed: {e}"))
-                })?;
                 let sel_sql =
                     format!("SELECT value, expiration_ms FROM {table} WHERE {k} = ? FOR UPDATE");
-                let row = txn
+                let mut row = txn
                     .query_one(Statement::from_sql_and_values(
                         backend,
                         &sel_sql,
@@ -547,16 +597,40 @@ impl CacheDriver for DatabaseDriver {
                     .map_err(|e| {
                         SyathirError::Database(format!("Database cache increment read: {e}"))
                     })?;
-                let cur_val: i64 = row
+                if row.is_none() {
+                    let seed_sql = format!(
+                        "INSERT IGNORE INTO {table} ({k}, value, expiration_ms) VALUES (?, '0', 0)"
+                    );
+                    txn.execute(Statement::from_sql_and_values(
+                        backend,
+                        &seed_sql,
+                        [key.to_string().into()],
+                    ))
+                    .await
+                    .map_err(|e| {
+                        SyathirError::Database(format!("Database cache increment seed: {e}"))
+                    })?;
+                    row = txn
+                        .query_one(Statement::from_sql_and_values(
+                            backend,
+                            &sel_sql,
+                            [key.to_string().into()],
+                        ))
+                        .await
+                        .map_err(|e| {
+                            SyathirError::Database(format!("Database cache increment read: {e}"))
+                        })?;
+                }
+                let (cur_val, next_exp): (i64, i64) = row
                     .and_then(|r| {
                         let row_exp: i64 = r.try_get("", "expiration_ms").ok()?;
                         if row_exp <= now {
                             return None;
                         }
                         let val: String = r.try_get("", "value").ok()?;
-                        val.parse::<i64>().ok()
+                        Some((val.parse::<i64>().unwrap_or(0), row_exp))
                     })
-                    .unwrap_or(0);
+                    .unwrap_or((0, exp));
                 let new_val = cur_val.saturating_add(delta);
                 let upd_sql =
                     format!("UPDATE {table} SET value = ?, expiration_ms = ? WHERE {k} = ?");
@@ -565,7 +639,7 @@ impl CacheDriver for DatabaseDriver {
                     &upd_sql,
                     [
                         new_val.to_string().into(),
-                        exp.into(),
+                        next_exp.into(),
                         key.to_string().into(),
                     ],
                 ))

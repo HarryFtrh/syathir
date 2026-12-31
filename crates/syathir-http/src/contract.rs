@@ -4,6 +4,7 @@ use std::sync::Arc;
 pub use async_trait::async_trait;
 pub use syathir_core::contract::DomainEvent;
 
+/// `Contract` type for contract.
 #[derive(Clone, Debug)]
 pub struct Contract<T: ?Sized + Send + Sync + 'static>(pub Arc<T>);
 
@@ -55,12 +56,14 @@ impl<T: Default + Send + Sync + 'static> Default for Contract<T> {
     }
 }
 
+/// Trait defining `ServiceContract` behavior for contract.
 pub trait ServiceContract: Send + Sync + 'static {
     fn contract_name(&self) -> &'static str {
         std::any::type_name::<Self>()
     }
 }
 
+/// `ContractRejection` type for contract.
 #[derive(Debug, Clone)]
 pub struct ContractRejection {
     pub message: String,
@@ -111,19 +114,19 @@ where
         _state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
         if let Some(contract) = parts.extensions.get::<Arc<T>>() {
-            return Ok(Contract(contract.clone()));
+            return Ok(Self(contract.clone()));
         }
 
         if let Some(state) = parts.extensions.get::<Arc<syathir_core::AppState>>() {
             if let Some(contract) = state.services.get::<Arc<T>>() {
-                return Ok(Contract((*contract).clone()));
+                return Ok(Self((*contract).clone()));
             }
             if let Some(raw) = state
                 .services
                 .get_by_type_id(&std::any::TypeId::of::<Arc<T>>())
             {
                 if let Ok(contract) = Arc::downcast::<Arc<T>>(raw) {
-                    return Ok(Contract((*contract).clone()));
+                    return Ok(Self((*contract).clone()));
                 }
             }
         }

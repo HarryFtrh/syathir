@@ -3,6 +3,7 @@ use crate::driver::DatabaseBackend;
 use std::time::Duration;
 use syathir_core::{Result, SyathirError};
 
+/// Enumeration of `Backend` variants for manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
     Sqlite,
@@ -114,7 +115,7 @@ impl DbManager {
 
     pub fn with_default(mut self, name: impl Into<String>, db: Db) -> Self {
         let name = name.into();
-        self.default_name = name.clone();
+        self.default_name.clone_from(&name);
         self.register(name, db)
     }
 
@@ -186,8 +187,7 @@ pub(crate) fn retry_backoff_delay(base: Duration, attempt: u32) -> Duration {
     let capped = exp.min(Duration::from_secs(5));
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
+        .map_or(0, |d| d.subsec_nanos());
     let jitter_ms = (capped.as_millis() as u64 / 2).max(1);
     capped + Duration::from_millis(nanos as u64 % jitter_ms)
 }

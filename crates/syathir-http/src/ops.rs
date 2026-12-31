@@ -68,15 +68,12 @@ impl OpsConfig {
 
     fn is_authorized(&self, headers: &HeaderMap) -> bool {
         let Some(ref expected) = self.bearer_token else {
-            return std::env::var("APP_ENV")
-                .ok()
-                .map(|v| {
-                    matches!(
-                        v.trim().to_ascii_lowercase().as_str(),
-                        "local" | "development" | "dev" | "testing" | "test"
-                    )
-                })
-                .unwrap_or(false);
+            return std::env::var("APP_ENV").ok().is_some_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "local" | "development" | "dev" | "testing" | "test"
+                )
+            });
         };
         let expected = expected.trim();
         if expected.is_empty() {

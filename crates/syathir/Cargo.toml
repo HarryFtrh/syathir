@@ -84,9 +84,12 @@ telemetry = ["syathir-http/telemetry"]
 macros = ["dep:syathir-macros"]
 
 # ── Frontend & Observability ─────────────────────────────────────────────────
-inertia = ["syathir-http/inertia"]
+view = ["syathir-http/view"]
+inertia = ["view", "syathir-http/inertia"]
 ssr = ["inertia", "http-client", "syathir-http/ssr"]
 otlp = ["telemetry", "http-client", "syathir-http/otlp"]
+graphql = ["syathir-http/graphql"]
+grpc = ["syathir-http/grpc"]
 
 # ── External Cloud & Infra Drivers ───────────────────────────────────────────
 redis = [
@@ -127,3 +130,7 @@ tracing = { workspace = true }
 async-trait = { workspace = true }
 syathir = { path = ".", features = ["full", "testing"] }
 tower = { workspace = true }
+
+[[bench]]
+name = "hot_paths"
+harness = false

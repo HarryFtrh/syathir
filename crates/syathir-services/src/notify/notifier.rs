@@ -11,11 +11,13 @@ use crate::notify::channels::{
 };
 use crate::notify::notification::{Channel, DatabaseNotification, Notifiable, Notification};
 
+/// `Notifier` type for notifier.
 #[derive(Clone)]
 pub struct Notifier {
     mail: Option<Mail>,
     database: Option<Arc<dyn DatabaseChannel>>,
     webhook: Option<Arc<dyn WebhookChannel>>,
+    broadcast: Option<Arc<dyn CustomChannel>>,
     custom_channels: HashMap<String, Arc<dyn CustomChannel>>,
 }
 
@@ -25,6 +27,7 @@ impl Notifier {
             mail: Some(Mail::log()),
             database: Some(Arc::new(LogDatabase)),
             webhook: Some(Arc::new(LogWebhookChannel)),
+            broadcast: None,
             custom_channels: HashMap::new(),
         }
     }
@@ -61,6 +64,11 @@ impl Notifier {
         self
     }
 
+    pub fn with_broadcast(mut self, broadcast: Arc<dyn CustomChannel>) -> Self {
+        self.broadcast = Some(broadcast);
+        self
+    }
+
     pub fn with_custom_channel(
         mut self,
         name: impl Into<String>,
@@ -71,30 +79,41 @@ impl Notifier {
     }
 
     pub async fn send<N: Notification>(&self, notifiable: &dyn Notifiable, n: N) -> Result<()> {
-        for channel in n.via() {
-            if !n.should_send(notifiable, &channel) {
-                tracing::debug!(channel = ?channel, "Skipping notification delivery: should_send returned false");
-                continue;
-            }
+        let channels: Vec<Channel> = n
+            .via()
+            .into_iter()
+            .filter(|channel| {
+                let allow = n.should_send(notifiable, channel);
+                if !allow {
+                    tracing::debug!(channel = ?channel, "Skipping notification delivery: should_send returned false");
+                }
+                allow
+            })
+            .collect();
+
+        let n_ref = &n;
+        let futs = channels.into_iter().map(|channel| async move {
             match channel {
                 Channel::Mail => {
                     if let Some(mail) = &self.mail {
-                        if let Some(msg) = n.to_mail(notifiable).await? {
+                        if let Some(msg) = n_ref.to_mail(notifiable).await? {
                             mail.raw(msg).await?;
                         }
                     }
+                    Ok(())
                 }
                 Channel::Database => {
                     if let Some(db) = &self.database {
-                        if let Some(data) = n.to_database(notifiable).await? {
+                        if let Some(data) = n_ref.to_database(notifiable).await? {
                             db.store(DatabaseNotification::new(notifiable.key(), data))
                                 .await?;
                         }
                     }
+                    Ok(())
                 }
                 Channel::Webhook => {
                     if let Some(webhook) = &self.webhook {
-                        if let Some(payload) = n.to_webhook(notifiable).await? {
+                        if let Some(payload) = n_ref.to_webhook(notifiable).await? {
                             let url = notifiable
                                 .route_notification_for_webhook()
                                 .or_else(|| {
@@ -111,6 +130,18 @@ impl Notifier {
                             webhook.send(&url, payload).await?;
                         }
                     }
+                    Ok(())
+                }
+                Channel::Broadcast => {
+                    let broadcast = self.broadcast.as_ref().ok_or_else(|| {
+                        SyathirError::Config(
+                            "Broadcast notification channel is not configured on Notifier".into(),
+                        )
+                    })?;
+                    if let Some(payload) = n_ref.to_broadcast(notifiable).await? {
+                        broadcast.send(notifiable, payload).await?;
+                    }
+                    Ok(())
                 }
                 Channel::Custom(name) => {
                     let custom_channel = self.custom_channels.get(&name).ok_or_else(|| {
@@ -118,11 +149,27 @@ impl Notifier {
                             "Custom notification channel '{name}' is not registered"
                         ))
                     })?;
-                    if let Some(payload) = n.to_custom(&name, notifiable).await? {
+                    if let Some(payload) = n_ref.to_custom(&name, notifiable).await? {
                         custom_channel.send(notifiable, payload).await?;
                     }
+                    Ok(())
                 }
             }
+        });
+
+        let outcomes = futures_util::future::join_all(futs).await;
+        let mut first_err: Option<SyathirError> = None;
+        for res in outcomes {
+            if let Err(err) = res {
+                tracing::error!(error = %err, "Notification channel delivery failed");
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+
+        if let Some(err) = first_err {
+            return Err(err);
         }
         Ok(())
     }

@@ -555,12 +555,7 @@ async fn suite_a_w3c_traceparent_propagation_and_prometheus_metrics() {
         .await;
 }
 
-#[cfg(all(
-    unix,
-    feature = "orm",
-    feature = "postgres",
-    feature = "services"
-))]
+#[cfg(all(unix, feature = "orm", feature = "postgres", feature = "services"))]
 #[tokio::test]
 async fn suite_a_multi_process_os_worker_race_and_sigterm_graceful_shutdown() {
     let Ok(pg_url) = std::env::var("TEST_POSTGRES_URL") else {
@@ -675,7 +670,17 @@ async fn suite_a_multi_process_os_worker_race_and_sigterm_graceful_shutdown() {
         children.push(child);
     }
 
-    // Send real OS SIGTERM to child #0 mid-run while jobs are being processed
+    // Wait until child OS workers have booted, connected to Postgres, and started claiming jobs
+    // (proving their SIGTERM signal handlers are installed) before sending SIGTERM to child #0.
+    let boot_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < boot_deadline {
+        if let Ok(stats) = dq.stats().await {
+            if stats.pending < 24 {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     tokio::time::sleep(Duration::from_millis(120)).await;
     if let Some(pid) = children[0].id() {
         let _ = std::process::Command::new("kill")

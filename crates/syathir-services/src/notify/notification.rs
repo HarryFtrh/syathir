@@ -4,14 +4,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use syathir_core::{current_timestamp_ms, Result};
 
+/// Trait defining `Notifiable` behavior for notification.
 pub trait Notifiable: Send + Sync {
     fn route_notification_for_mail(&self) -> Option<String>;
     fn route_notification_for_webhook(&self) -> Option<String> {
         None
     }
+    fn route_notification_for_broadcast(&self) -> Option<String> {
+        Some(format!("private-user.{}", self.key()))
+    }
     fn key(&self) -> String;
 }
 
+/// Trait defining `Notification` behavior for notification.
 #[async_trait]
 pub trait Notification: Send + Sync {
     fn via(&self) -> Vec<Channel>;
@@ -35,6 +40,10 @@ pub trait Notification: Send + Sync {
         Ok(None)
     }
 
+    async fn to_broadcast(&self, notifiable: &dyn Notifiable) -> Result<Option<Value>> {
+        self.to_database(notifiable).await
+    }
+
     async fn to_custom(
         &self,
         _channel: &str,
@@ -44,14 +53,17 @@ pub trait Notification: Send + Sync {
     }
 }
 
+/// Enumeration of `Channel` variants for notification.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Channel {
     Mail,
     Database,
     Webhook,
+    Broadcast,
     Custom(String),
 }
 
+/// `DatabaseNotification` type for notification.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct DatabaseNotification {
     pub id: String,
@@ -73,6 +85,7 @@ impl DatabaseNotification {
     }
 }
 
+/// `RawMail` type for notification.
 pub struct RawMail(pub Message);
 
 #[async_trait]
