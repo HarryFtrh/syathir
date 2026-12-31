@@ -69,6 +69,12 @@ Whenever auditing, reviewing, or building features on Syathir, verify **all 14 c
 13. **Observability Hygiene & High-Cardinality Explosion**: Redact secrets/PII in `Debug`/logs, mount `metrics_middleware` via `App::route_layer` (`MatchedPath`), and never put unbounded values (`user_id`, raw URL, IP) in Prometheus metric labels.
 14. **Supply-Chain, Reproducible Builds & Feature-Matrix Compilation**: Keep `Cargo.lock` pinned (`--locked`), run `cargo audit` / `cargo deny` (`deny.toml`), and verify minimal, default, and `--all-features` builds compile with 0 warnings.
 
+### Mandatory Post-Feature Review Rule (Never Skip for Newly Added Code)
+
+A prior codebase audit **never** covers newly written modules. Whenever adding new files, features, or refactors:
+1. Run an **independent line-by-line review** (separate auditor pass / sub-agent) on every newly added or rewritten file against all 14 classes above before committing or claiming completion.
+2. Explicitly test **cross-engine & boundary edge cases** — not just the happy path: PostgreSQL native `UUID` & `TIMESTAMPTZ` vs SQLite/MySQL `YYYY-MM-DD HH:MM:SS`, `HTTP_PRE_DRAIN_DELAY_MS > 0` accept-loop behavior, whitespace-padded tokens/IDs (`trim()` before dedup/compare), zero-amount/empty-input map exhaustion, and `--all-targets --all-features` + `--no-default-features` compilation.
+
 ## Known Framework Boundaries (What Is NOT Built-In — Plan Explicitly)
 
 Do not pretend Syathir ships everything out-of-the-box. When an application requires any of the following, plan and integrate external infrastructure or app-level adapters explicitly:
