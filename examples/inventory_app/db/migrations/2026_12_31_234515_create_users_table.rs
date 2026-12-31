@@ -2,7 +2,7 @@ use syathir::prelude::*;
 
 migration!(
     CreateUsersTable,
-    "2027_01_01_051200_create_users_table",
+    "2026_12_31_234515_create_users_table",
     up(db) {
         Schema::create("users", |t| {
             t.id();
@@ -12,7 +12,7 @@ migration!(
             t.string("email").unique();
             t.string_len("name", 100);
             t.string("password").default_str("");
-            t.string_len("role", 64).default_str("User");
+            t.string_len("role", 50).default_str("User");
             t.boolean("is_active").default("true");
 
             t.timestamps();

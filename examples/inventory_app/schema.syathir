@@ -1,7 +1,5 @@
 // Syathir Schema DSL — Single Source of Truth
 
-scope tenant
-
 enum Role {
     Admin,
     User,
@@ -9,8 +7,8 @@ enum Role {
 }
 
 model User {
-    id id @primary
-    tenant_id bigint @scope(tenant)
+    id
+    @tenant
     email     string @unique @email
     name      string(100)
     password  string
@@ -22,21 +20,20 @@ model User {
 }
 
 model InventoryItem {
-    id id @primary
-    tenant_id bigint @scope(tenant)
-    sku       string(64)
-    name      string(160)
-    on_hand   bigint
+    id
+    @tenant
+    sku     string(64) @unique
+    name    string(160)
+    on_hand int @default(0) @min(0)
 
     @timestamps
 }
 
 model Order {
-    id id @primary
-    tenant_id bigint @scope(tenant)
-    sku       string(64)
-    qty       bigint
-    status    string(32)
+    id
+    @tenant
+    item_id  bigint @references(InventoryItem.id, on_delete = "restrict")
+    quantity int @min(1)
 
     @timestamps
 }

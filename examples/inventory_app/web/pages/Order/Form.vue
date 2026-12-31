@@ -9,9 +9,8 @@ const props = defineProps<{
 }>();
 
 const form = useForm({
-  sku: props.item?.sku ?? '',
-  qty: props.item?.qty ?? 0,
-  status: props.item?.status ?? '',
+  item_id: props.item?.item_id ?? 0,
+  quantity: props.item?.quantity ?? 0,
 });
 
 const submit = () => {
@@ -39,35 +38,26 @@ const submit = () => {
 
         <form @submit.prevent="submit" class="space-y-5">
         <div>
-          <label for="sku" class="block text-sm font-medium text-gray-700">Sku</label>
+          <label for="item_id" class="block text-sm font-medium text-gray-700">Item Id</label>
           <input
-            id="sku"
-            v-model="form.sku"
-            type="text"
-            class="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-3 py-2 border"
-          />
-          <p v-if="form.errors.sku" class="mt-1 text-sm text-red-600">{{ form.errors.sku }}</p>
-        </div>
-        <div>
-          <label for="qty" class="block text-sm font-medium text-gray-700">Qty</label>
-          <input
-            id="qty"
-            v-model.number="form.qty"
+            id="item_id"
+            v-model.number="form.item_id"
             type="number"
             
             class="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-3 py-2 border"
           />
-          <p v-if="form.errors.qty" class="mt-1 text-sm text-red-600">{{ form.errors.qty }}</p>
+          <p v-if="form.errors.item_id" class="mt-1 text-sm text-red-600">{{ form.errors.item_id }}</p>
         </div>
         <div>
-          <label for="status" class="block text-sm font-medium text-gray-700">Status</label>
+          <label for="quantity" class="block text-sm font-medium text-gray-700">Quantity</label>
           <input
-            id="status"
-            v-model="form.status"
-            type="text"
+            id="quantity"
+            v-model.number="form.quantity"
+            type="number"
+            
             class="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-3 py-2 border"
           />
-          <p v-if="form.errors.status" class="mt-1 text-sm text-red-600">{{ form.errors.status }}</p>
+          <p v-if="form.errors.quantity" class="mt-1 text-sm text-red-600">{{ form.errors.quantity }}</p>
         </div>
 
           <div class="pt-4 flex items-center justify-end gap-3 border-t border-gray-100">

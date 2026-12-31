@@ -1,18 +1,9 @@
--- seeder: 0001_initial_seed
--- Run with: syathir db seed (or syathir db setup)
--- Create the first Argon2id admin account with: syathir auth create-admin
+-- Idempotent starter seeder for `inventory_app`.
+-- Run with: `syathir db seed`
 --
--- Generated RBAC permissions for your schema models:
---   users:read
---   users:create
---   users:update
---   users:delete
---   inventory_items:read
---   inventory_items:create
---   inventory_items:update
---   inventory_items:delete
---   orders:read
---   orders:create
---   orders:update
---   orders:delete
+-- Security note: Do NOT hardcode plaintext passwords or admin accounts in SQL seeders.
+-- Provision admin accounts securely (Argon2id) via:
+--   syathir auth create-admin --email admin@example.com --name "Admin" --role Admin
+--
+-- Add idempotent reference/lookup data below using `ON CONFLICT DO NOTHING`.
 SELECT 1;

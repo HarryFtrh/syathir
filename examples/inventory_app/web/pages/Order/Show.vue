@@ -50,16 +50,12 @@ const deleteItem = () => {
             <dd class="mt-1 text-sm sm:col-span-2 sm:mt-0"><span class="text-gray-900">{{ item.id }}</span></dd>
           </div>
           <div class="py-3 sm:grid sm:grid-cols-3 sm:gap-4 sm:px-6">
-            <dt class="text-sm font-medium text-gray-500">Sku</dt>
-            <dd class="mt-1 text-sm sm:col-span-2 sm:mt-0"><span class="text-gray-900">{{ item.sku }}</span></dd>
+            <dt class="text-sm font-medium text-gray-500">Item Id</dt>
+            <dd class="mt-1 text-sm sm:col-span-2 sm:mt-0"><span class="text-gray-900">{{ item.item_id }}</span></dd>
           </div>
           <div class="py-3 sm:grid sm:grid-cols-3 sm:gap-4 sm:px-6">
-            <dt class="text-sm font-medium text-gray-500">Qty</dt>
-            <dd class="mt-1 text-sm sm:col-span-2 sm:mt-0"><span class="text-gray-900">{{ item.qty }}</span></dd>
-          </div>
-          <div class="py-3 sm:grid sm:grid-cols-3 sm:gap-4 sm:px-6">
-            <dt class="text-sm font-medium text-gray-500">Status</dt>
-            <dd class="mt-1 text-sm sm:col-span-2 sm:mt-0"><span class="text-gray-900">{{ item.status }}</span></dd>
+            <dt class="text-sm font-medium text-gray-500">Quantity</dt>
+            <dd class="mt-1 text-sm sm:col-span-2 sm:mt-0"><span class="text-gray-900">{{ item.quantity }}</span></dd>
           </div>
           <div class="py-3 sm:grid sm:grid-cols-3 sm:gap-4 sm:px-6">
             <dt class="text-sm font-medium text-gray-500">Created At</dt>

@@ -6,7 +6,6 @@ use syathir::validation::{FormRequest, Validate};
 
 #[derive(Debug, Deserialize, Validate)]
 pub struct CreateUserRequest {
-    pub id: i64,
     #[validate(length(min = 1), email)]
     pub email: String,
     #[validate(length(max = 100))]

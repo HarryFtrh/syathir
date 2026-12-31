@@ -371,3 +371,20 @@ Endpoint yang tersedia di `/_ops`:
 - `GET /_ops/health` — Laporan `HealthCheckRegistry` (`200` / `503`)
 - `GET /_ops/routes` — Ringkasan route terdaftar
 - `GET /_ops/env` — Variabel `APP_*`/`DB_*`/`CACHE_*` dengan nilai rahasia otomatis disensor jadi `***REDACTED***`
+
+### 12. Integrasi SPA / Axios / `fetch` / `vexaClient` (Mode `--api` & `--frontend vexa-*`)
+
+Untuk frontend SPA terpisah (atau monorepo `--frontend vexa-vue|vexa-svelte`), backend Syathir melayani REST API JSON standar (`/api/v1/*`) dengan CORS & CSRF RFC 6648 (`_syathir_csrf` + `csrf-token`):
+
+```ts
+import axios from 'axios';
+
+export const api = axios.create({
+  baseURL: import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000',
+  withCredentials: true,
+  xsrfCookieName: '_syathir_csrf',
+  xsrfHeaderName: 'csrf-token',
+});
+```
+
+Pastikan origin frontend (mis. `http://localhost:5173`) terdaftar di `CORS_ALLOWED_ORIGINS` pada `.env` Syathir.

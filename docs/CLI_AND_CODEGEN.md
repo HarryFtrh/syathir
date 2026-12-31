@@ -12,7 +12,7 @@ All Syathir v3.2 CLI commands use clean, **space-separated subcommands** (legacy
 
 | Command | Description |
 |---|---|
-| `syathir new <name> [--frontend vue\|svelte\|react\|api] [--api] [--interactive]` | Scaffold a new app (default: Vue 3 + Inertia + PostgreSQL + modular + `git init`) |
+| `syathir new <name> [--frontend vue\|svelte\|react\|vexa-vue\|vexa-svelte\|api] [--vexa-ui] [--api] [--interactive]` | Scaffold a new app: Inertia lightweight (`vue\|svelte\|react`), Inertia + selective Vexa UI (`--frontend vue\|svelte --vexa-ui`), monorepo API + Vexa SPA (`vexa-vue\|vexa-svelte`), or headless API (`--api`) |
 | `syathir dev [--with-worker] [--no-frontend]` | Hot-reload Rust backend + Vite frontend (and optional queue worker) |
 | `syathir serve` | Run the application server |
 | `syathir routes` | Print all scanned HTTP routes |
@@ -26,8 +26,10 @@ All Syathir v3.2 CLI commands use clean, **space-separated subcommands** (legacy
 ### 2. Generators (`syathir add` / alias `syathir gen`)
 
 ```bash
-syathir add <kind> <name> [-m <module>] [--dialect postgres|sqlite|mysql]
+syathir add <kind> <name> [-m <module>] [--sql] [--dialect postgres|sqlite|mysql]
 ```
+
+> `syathir add migration` and `syathir schema generate` default to Laravel-style Rust Blueprint migrations (`db/migrations/YYYY_MM_DD_HHMMSS_*.rs` + `db/migrations/mod.rs`); pass `--sql` for raw `.sql` migrations.
 
 Supported `<kind>` values:
 `controller`, `service`, `repository`, `model`, `migration`, `seeder`, `job`, `event`, `listener`, `mail`, `notification`, `middleware`, `request`, `policy`, `resource`, `factory`, `module`, `command`, `contract`, `channel`.
@@ -94,7 +96,7 @@ Semua perintah CLI Syathir v3.2 menggunakan **subcommand dipisah spasi** (format
 
 | Perintah | Fungsi |
 |---|---|
-| `syathir new <nama> [--frontend vue\|svelte\|react\|api] [--api] [--interactive]` | Buat project baru (default: Vue 3 + Inertia + PostgreSQL + modular + `git init`) |
+| `syathir new <nama> [--frontend vue\|svelte\|react\|vexa-vue\|vexa-svelte\|api] [--vexa-ui] [--api] [--interactive]` | Buat project baru: Inertia ringan (`vue\|svelte\|react`), Inertia + Vexa UI (`--frontend vue\|svelte --vexa-ui`), monorepo API + Vexa SPA (`vexa-vue\|vexa-svelte`), atau pure API (`--api`) |
 | `syathir dev [--with-worker] [--no-frontend]` | Jalankan backend Rust auto-reload + Vite frontend (opsional queue worker) |
 | `syathir serve` | Jalankan server aplikasi |
 | `syathir routes` | Tampilkan semua route HTTP yang terdaftar |
@@ -108,8 +110,10 @@ Semua perintah CLI Syathir v3.2 menggunakan **subcommand dipisah spasi** (format
 ### 2. Generator Kode (`syathir add` / alias `syathir gen`)
 
 ```bash
-syathir add <jenis> <nama> [-m <modul>] [--dialect postgres|sqlite|mysql]
+syathir add <jenis> <nama> [-m <modul>] [--sql] [--dialect postgres|sqlite|mysql]
 ```
+
+> `syathir add migration` dan `syathir schema generate` default-nya menghasilkan Rust Blueprint migration bergaya Laravel (`db/migrations/YYYY_MM_DD_HHMMSS_*.rs` + `db/migrations/mod.rs`); tambahkan `--sql` jika ingin migrasi `.sql` mentah.
 
 Pilihan `<jenis>`:
 `controller`, `service`, `repository`, `model`, `migration`, `seeder`, `job`, `event`, `listener`, `mail`, `notification`, `middleware`, `request`, `policy`, `resource`, `factory`, `module`, `command`, `contract`, `channel`.

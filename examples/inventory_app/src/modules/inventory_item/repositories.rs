@@ -32,7 +32,6 @@ impl InventoryItemRepository {
         payload: CreateInventoryItemRequest,
     ) -> Result<InventoryItem> {
         let mut fields: Vec<(&'static str, Value)> = Vec::new();
-        fields.push((InventoryItem::COL_ID, payload.id.into_param()));
         fields.push((InventoryItem::COL_SKU, payload.sku.into_param()));
         fields.push((InventoryItem::COL_NAME, payload.name.into_param()));
         fields.push((InventoryItem::COL_ON_HAND, payload.on_hand.into_param()));

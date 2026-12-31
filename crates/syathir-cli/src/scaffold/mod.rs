@@ -768,7 +768,10 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
 
 ## Architecture & Conventions
 - **Modular Monolith**: Organize domain slices under `src/modules/<domain>/` (`mod.rs`, `api.rs`, `controllers.rs`, `models.rs`, `repositories.rs`, `requests.rs`, `resources.rs`, `services.rs`). Never import another module's private internal layers — communicate only via `api.rs`, `Contract<T>`, or `EventBus`/`DatabaseOutbox`. Verify with `syathir check`.
-- **Unified Inertia Pages**: All Inertia frontend pages live under the single canonical `web/pages/` directory (e.g., `web/pages/<Module>/Index.{{vue,svelte,tsx}}`). Do not create duplicate `src/modules/*/pages/` directories.
+- **Frontend Modes & Client Integration**:
+  - **Inertia (`--frontend vue|svelte|react`)**: all pages live under the single canonical `web/pages/` directory (never create `src/modules/*/pages/`). Add `--vexa-ui` (with `vue` or `svelte`) to selectively pull Vexa `styles/` + 65 `V*` components + Tailwind CSS v4 into `web/`.
+  - **Vexa SPA + API (`--frontend vexa-vue|vexa-svelte`)**: pure API Rust backend (no `inertia`) + Vexa SPA in `web/` (`web/src/views/` or `web/src/routes/`).
+  - **External SPA / Axios / `fetch` (`--api`)**: set `withCredentials: true`, `xsrfCookieName: '_syathir_csrf'`, `xsrfHeaderName: 'csrf-token'` (RFC 6648), and allow the frontend origin in `CORS_ALLOWED_ORIGINS`.
 - **Zero Unsafe**: Keep `#![forbid(unsafe_code)]`.
 - **Layered Config**: Defaults live in `config/default.toml`, overridden by `config/{{APP_ENV}}.toml` and `.env` / OS environment variables (`AppConfig::load_layered(".")`).
 - **Database & Seeding**:

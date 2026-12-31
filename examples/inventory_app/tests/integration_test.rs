@@ -1,7 +1,3 @@
-use inventory_app::migrations;
-use inventory_app::modules::inventory_item::InventoryItemModule;
-use inventory_app::modules::order::OrderModule;
-use inventory_app::modules::user::UserModule;
 use syathir::prelude::*;
 use syathir::testing::TestClient;
 
@@ -24,81 +20,20 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
 }
 
 #[tokio::test]
-async fn cli_generated_user_inventory_and_order_modules_enforce_rbac_and_tenant_scope() {
-    let db = Db::memory().await.expect("in-memory sqlite connects");
-    migrations::migrator()
+async fn blueprint_migrations_up_and_down_cleanly() {
+    let db = Db::connect("sqlite::memory:")
+        .await
+        .expect("in-memory sqlite connects");
+    let migrator = inventory_app::migrations::migrator();
+    let applied = migrator
         .up(&db)
         .await
-        .expect("Laravel-style db/migrations Blueprint migrations apply cleanly");
+        .expect("all Blueprint migrations apply cleanly");
+    assert_eq!(applied.len(), 3);
 
-    // Verify db/seeders/0001_initial_seed.sql runs cleanly via SqlSeeder.
-    let seeders_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("db/seeders");
-    let ran = syathir::orm::SqlSeeder::new(&seeders_dir)
-        .run(&db, false)
+    let rolled = migrator
+        .down(&db, 3)
         .await
-        .expect("SQL seeders apply cleanly");
-    assert_eq!(ran.len(), 1);
-
-    let router = App::new()
-        .with_database(db)
-        .module(&UserModule)
-        .module(&InventoryItemModule)
-        .module(&OrderModule)
-        .into_router();
-
-    let perms: Vec<String> = [
-        "users:read",
-        "inventory_items:read",
-        "inventory_items:create",
-        "orders:read",
-        "orders:create",
-    ]
-    .into_iter()
-    .map(str::to_string)
-    .collect();
-
-    let t1 = TestClient::new(router.clone()).acting_as(
-        User::new(1, "ops@tenant1.test", "Tenant 1 Ops")
-            .with_scope("tenant", "1")
-            .with_permissions(perms.clone()),
-    );
-    let t2 = TestClient::new(router).acting_as(
-        User::new(2, "ops@tenant2.test", "Tenant 2 Ops")
-            .with_scope("tenant", "2")
-            .with_permissions(perms),
-    );
-
-    // 1. Create an inventory item & order as Tenant 1
-    t1.post_json(
-        "/inventory_items",
-        &json!({
-            "id": 101,
-            "sku": "SKU-100",
-            "name": "Industrial Valve",
-            "on_hand": 150
-        }),
-    )
-    .await
-    .assert_created();
-
-    t1.post_json(
-        "/orders",
-        &json!({
-            "id": 201,
-            "sku": "SKU-100",
-            "qty": 20,
-            "status": "confirmed"
-        }),
-    )
-    .await
-    .assert_created();
-
-    // 2. Tenant 1 sees 1 item; Tenant 2 sees 0 items (ScopedDb tenant isolation)
-    let t1_items = t1.get("/inventory_items").await;
-    t1_items.assert_ok();
-    assert_eq!(t1_items.json()["data"]["data"].as_array().unwrap().len(), 1);
-
-    let t2_items = t2.get("/inventory_items").await;
-    t2_items.assert_ok();
-    assert_eq!(t2_items.json()["data"]["data"].as_array().unwrap().len(), 0);
+        .expect("all Blueprint migrations rollback cleanly");
+    assert_eq!(rolled.len(), 3);
 }

@@ -22,12 +22,20 @@ syathir --version
 ### 2. Create a New Application
 
 ```bash
-# Default: Vue 3 + Inertia + PostgreSQL + modular structure + auto git init
+# 1. Inertia lightweight (default: Vue 3 + Inertia + PostgreSQL + modular + auto git init)
 syathir new my_app
-
-# Other frontend / API presets
 syathir new my_app --frontend svelte
 syathir new my_app --frontend react
+
+# 2. Inertia + selective Vexa UI (pulls Vexa styles/ + 65 V* components + Tailwind v4 into web/)
+syathir new my_app --frontend vue --vexa-ui
+syathir new my_app --frontend svelte --vexa-ui
+
+# 3. Monorepo: pure API Rust backend + full Vexa SPA in web/ (no Inertia)
+syathir new my_app --frontend vexa-vue
+syathir new my_app --frontend vexa-svelte
+
+# 4. Headless API only (for separate frontend/mobile repos using Axios, fetch, or vexaClient)
 syathir new my_app --api
 
 # Interactive wizard
@@ -58,9 +66,9 @@ my_app/
 ├── .env                      # Local secrets (gitignored)
 ├── schema.syathir            # Declarative schema for codegen & drift checks
 ├── db/
-│   ├── migrations/           # Numbered *.sql migrations
+│   ├── migrations/           # Rust Blueprint YYYY_MM_DD_HHMMSS_*.rs + mod.rs (or opt-in --sql)
 │   └── seeders/              # Transactional *.sql seeders (tracked in syathir_seeders)
-├── web/                      # Vue 3 / Svelte 5 / React 18 + Inertia pages (fullstack mode)
+├── web/                      # Inertia pages (`web/pages/`) OR full Vexa SPA (`--frontend vexa-*`)
 └── src/
     ├── main.rs               # Boot & serve
     └── modules/              # Modular monolith domain slices (routes, controller, service, model)
@@ -169,12 +177,20 @@ syathir --version
 ### 2. Membuat Aplikasi Baru
 
 ```bash
-# Default: Vue 3 + Inertia + PostgreSQL + struktur modular + auto git init
+# 1. Inertia ringan (default: Vue 3 + Inertia + PostgreSQL + struktur modular + auto git init)
 syathir new my_app
-
-# Pilihan frontend / API lain
 syathir new my_app --frontend svelte
 syathir new my_app --frontend react
+
+# 2. Inertia + selective pull Vexa UI (styles/ + 65 komponen V* + Tailwind v4 ke web/)
+syathir new my_app --frontend vue --vexa-ui
+syathir new my_app --frontend svelte --vexa-ui
+
+# 3. Monorepo: backend pure API + Vexa SPA utuh di web/ (tanpa Inertia)
+syathir new my_app --frontend vexa-vue
+syathir new my_app --frontend vexa-svelte
+
+# 4. Headless API saja (untuk repo frontend/mobile terpisah pakai Axios, fetch, atau vexaClient)
 syathir new my_app --api
 
 # Wizard interaktif
@@ -205,9 +221,9 @@ my_app/
 ├── .env                      # Secret lokal (wajib di .gitignore)
 ├── schema.syathir            # Schema deklaratif untuk codegen & cek drift DB
 ├── db/
-│   ├── migrations/           # File migrasi *.sql bernomor
+│   ├── migrations/           # Rust Blueprint YYYY_MM_DD_HHMMSS_*.rs + mod.rs (atau opt-in --sql)
 │   └── seeders/              # File seeder *.sql transaksional (tercatat di syathir_seeders)
-├── web/                      # Halaman Vue 3 / Svelte 5 / React 18 + Inertia (mode fullstack)
+├── web/                      # Halaman Inertia (`web/pages/`) ATAU Vexa SPA utuh (`--frontend vexa-*`)
 └── src/
     ├── main.rs               # Entrypoint boot & serve
     └── modules/              # Modul domain modular-monolith (routes, controller, service, model)

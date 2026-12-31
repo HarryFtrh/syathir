@@ -8,7 +8,7 @@ use syathir::Record;
 #[table("inventory_items")]
 #[timestamps]
 pub struct InventoryItem {
-    #[pk(manual)]
+    #[pk]
     pub id: i64,
     #[scope("tenant")]
     pub tenant_id: i64,

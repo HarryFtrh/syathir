@@ -20,15 +20,8 @@ router.on('before', event => {
 
 createInertiaApp({
   resolve: name => {
-    const modulePages = import.meta.glob('../src/modules/*/pages/**/*.vue', { eager: true });
-    const globalPages = import.meta.glob('./pages/**/*.vue', { eager: true });
-    const [mod, ...rest] = name.split('/');
-    if (rest.length > 0) {
-      const modSnake = mod.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
-      const modKey = `../src/modules/${modSnake}/pages/${rest.join('/')}.vue`;
-      if (modulePages[modKey]) return modulePages[modKey];
-    }
-    return globalPages[`./pages/${name}.vue`];
+    const pages = import.meta.glob('./pages/**/*.vue', { eager: true });
+    return pages[`./pages/${name}.vue`];
   },
   setup({ el, App, props, plugin }) {
     createApp({ render: () => h(App, props) })

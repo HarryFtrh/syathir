@@ -25,7 +25,6 @@ impl UserRepository {
     /// Insert a validated record (automatically enforces active scopes & timestamps).
     pub async fn create<E: DbExec>(exec: &E, payload: CreateUserRequest) -> Result<User> {
         let mut fields: Vec<(&'static str, Value)> = Vec::new();
-        fields.push((User::COL_ID, payload.id.into_param()));
         fields.push((User::COL_EMAIL, payload.email.into_param()));
         fields.push((User::COL_NAME, payload.name.into_param()));
         fields.push((User::COL_IS_ACTIVE, payload.is_active.into_param()));

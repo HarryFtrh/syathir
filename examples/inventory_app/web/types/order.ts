@@ -3,21 +3,18 @@
 export interface Order {
   id: number;
   tenant_id: number;
-  sku: string;
-  qty: number;
-  status: string;
+  item_id: number;
+  quantity: number;
   created_at: string;
   updated_at: string;
 }
 
 export interface CreateOrderInput {
-  sku: string;
-  qty: number;
-  status: string;
+  item_id: number;
+  quantity: number;
 }
 
 export interface UpdateOrderInput {
-  sku?: string;
-  qty?: number;
-  status?: string;
+  item_id?: number;
+  quantity?: number;
 }

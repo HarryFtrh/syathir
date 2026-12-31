@@ -12,9 +12,8 @@ impl Resource for OrderResource {
         ResourceObject::new()
             .put("id", model.id)
             .put("tenant_id", model.tenant_id)
-            .put("sku", &model.sku)
-            .put("qty", model.qty)
-            .put("status", &model.status)
+            .put("item_id", model.item_id)
+            .put("quantity", model.quantity)
             .put("created_at", model.created_at)
             .put("updated_at", model.updated_at)
     }

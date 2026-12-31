@@ -64,9 +64,8 @@ function deleteItem(id: number | string) {
             <thead class="bg-gray-50">
               <tr>
                 <th scope="col" class="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Id</th>
-                <th scope="col" class="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Sku</th>
-                <th scope="col" class="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Qty</th>
-                <th scope="col" class="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Status</th>
+                <th scope="col" class="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Item Id</th>
+                <th scope="col" class="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Quantity</th>
                 <th scope="col" class="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Created At</th>
                 <th scope="col" class="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Updated At</th>
                 <th scope="col" class="px-6 py-3 text-right text-xs font-semibold text-gray-600 uppercase tracking-wider">Actions</th>
@@ -75,9 +74,8 @@ function deleteItem(id: number | string) {
             <tbody class="divide-y divide-gray-200 bg-white">
               <tr v-for="item in filteredItems" :key="item.id" class="hover:bg-gray-50/75 transition">
                 <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{{ item.id }}</td>
-                <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{{ item.sku }}</td>
-                <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{{ item.qty }}</td>
-                <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{{ item.status }}</td>
+                <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{{ item.item_id }}</td>
+                <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{{ item.quantity }}</td>
                 <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{{ item.created_at }}</td>
                 <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{{ item.updated_at }}</td>
                 <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
@@ -87,7 +85,7 @@ function deleteItem(id: number | string) {
                 </td>
               </tr>
               <tr v-if="filteredItems.length === 0">
-                <td :colspan="7" class="px-6 py-12 text-center text-sm text-gray-500">
+                <td :colspan="6" class="px-6 py-12 text-center text-sm text-gray-500">
                   No orders found.
                 </td>
               </tr>

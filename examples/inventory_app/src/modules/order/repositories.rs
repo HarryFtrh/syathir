@@ -25,10 +25,8 @@ impl OrderRepository {
     /// Insert a validated record (automatically enforces active scopes & timestamps).
     pub async fn create<E: DbExec>(exec: &E, payload: CreateOrderRequest) -> Result<Order> {
         let mut fields: Vec<(&'static str, Value)> = Vec::new();
-        fields.push((Order::COL_ID, payload.id.into_param()));
-        fields.push((Order::COL_SKU, payload.sku.into_param()));
-        fields.push((Order::COL_QTY, payload.qty.into_param()));
-        fields.push((Order::COL_STATUS, payload.status.into_param()));
+        fields.push((Order::COL_ITEM_ID, payload.item_id.into_param()));
+        fields.push((Order::COL_QUANTITY, payload.quantity.into_param()));
         Order::create(exec, &fields).await
     }
 
@@ -39,14 +37,11 @@ impl OrderRepository {
         payload: UpdateOrderRequest,
     ) -> Result<Order> {
         let mut fields: Vec<(&'static str, Value)> = Vec::new();
-        if let Some(v) = payload.sku {
-            fields.push((Order::COL_SKU, v.into_param()));
+        if let Some(v) = payload.item_id {
+            fields.push((Order::COL_ITEM_ID, v.into_param()));
         }
-        if let Some(v) = payload.qty {
-            fields.push((Order::COL_QTY, v.into_param()));
-        }
-        if let Some(v) = payload.status {
-            fields.push((Order::COL_STATUS, v.into_param()));
+        if let Some(v) = payload.quantity {
+            fields.push((Order::COL_QUANTITY, v.into_param()));
         }
         if fields.is_empty() {
             return Err(SyathirError::Validation(

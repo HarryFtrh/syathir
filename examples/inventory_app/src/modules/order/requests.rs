@@ -6,12 +6,10 @@ use syathir::validation::{FormRequest, Validate};
 
 #[derive(Debug, Deserialize, Validate)]
 pub struct CreateOrderRequest {
-    pub id: i64,
-    #[validate(length(max = 64))]
-    pub sku: String,
-    pub qty: i64,
-    #[validate(length(max = 32))]
-    pub status: String,
+    #[validate(range(min = 1))]
+    pub item_id: i64,
+    #[validate(range(min = 1))]
+    pub quantity: i64,
 }
 
 #[async_trait]
@@ -23,11 +21,10 @@ impl FormRequest for CreateOrderRequest {
 
 #[derive(Debug, Deserialize, Validate)]
 pub struct UpdateOrderRequest {
-    #[validate(length(max = 64))]
-    pub sku: Option<String>,
-    pub qty: Option<i64>,
-    #[validate(length(max = 32))]
-    pub status: Option<String>,
+    #[validate(range(min = 1))]
+    pub item_id: Option<i64>,
+    #[validate(range(min = 1))]
+    pub quantity: Option<i64>,
 }
 
 #[async_trait]

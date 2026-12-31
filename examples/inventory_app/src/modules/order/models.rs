@@ -8,13 +8,12 @@ use syathir::Record;
 #[table("orders")]
 #[timestamps]
 pub struct Order {
-    #[pk(manual)]
+    #[pk]
     pub id: i64,
     #[scope("tenant")]
     pub tenant_id: i64,
-    pub sku: String,
-    pub qty: i64,
-    pub status: String,
+    pub item_id: i64,
+    pub quantity: i64,
     #[skip_insert]
     #[skip_update]
     pub created_at: chrono::DateTime<chrono::Utc>,
@@ -27,5 +26,12 @@ impl Model for Order {
 
     fn key(&self) -> Self::Key {
         self.id
+    }
+}
+
+impl Order {
+    /// Belongs-to relation to [`InventoryItem`] via `item_id` foreign key.
+    pub fn inventory_item_id(&self) -> i64 {
+        self.item_id
     }
 }

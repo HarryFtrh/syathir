@@ -9,7 +9,7 @@ use syathir::Record;
 #[soft_delete]
 #[timestamps]
 pub struct User {
-    #[pk(manual)]
+    #[pk]
     pub id: i64,
     #[scope("tenant")]
     pub tenant_id: i64,
