@@ -1,4 +1,4 @@
-# One-Module Migration Playbook (Strangler Fig)
+# Moving One Module to Syathir (Step-by-Step Guide)
 
 [English](#english) · [Bahasa Indonesia](#bahasa-indonesia)
 
@@ -6,146 +6,152 @@
 
 ## English
 
-You do **not** need a big-bang rewrite to adopt **Syathir**. Start by moving **one bounded write path** with a stable data contract (such as an `inventory` stock adjustment module) behind your existing reverse proxy.
+You do **not** need to rewrite your whole application to try **Syathir**. Move **one self-contained module** first (for example, `inventory_item` and `order`), and let the `syathir` CLI generate the database migrations, models, validation DTOs, repositories, and controllers from a single `schema.syathir` file.
 
-> Every code snippet and CLI command below is compiled and verified by `crates/syathir/tests/docs_examples_verified.rs` and `crates/syathir-cli/src/cli/tests.rs`.
+> See the complete working, CLI-generated example in [`examples/inventory_app`](../examples/inventory_app/README.md).
 
-### Step 1 — Isolate the Module Contract & Route Prefix
+### Step 1 — Create the Syathir Project via CLI
 
-Route the target prefix (`/api/v1/inventory/*`) at your edge/reverse proxy (Caddy/Nginx/ALB) to Syathir while keeping all other routes on your existing service. Expose the module through `Module` and `RouteGroup`:
+```bash
+cargo install --path crates/syathir-cli
+syathir new inventory_app --api
+cd inventory_app
+```
 
-```rust
-use syathir::prelude::*;
+### Step 2 — Define Your Module Tables in `schema.syathir`
 
-pub struct InventoryModule;
+Instead of writing SQL migrations, structs, validation DTOs, and CRUD handlers by hand, declare them once in `schema.syathir`:
 
-impl Module for InventoryModule {
-    fn name(&self) -> &'static str {
-        "inventory"
-    }
+```text
+scope tenant
 
-    fn routes(&self) -> Router {
-        RouteGroup::prefix("/api/v1/inventory")
-            .post("/adjustments", create_adjustment)
-            .post("/adjustments/{id}/approve", approve_adjustment)
-            .into_router()
-    }
+model InventoryItem {
+    id id @primary
+    tenant_id bigint @scope(tenant)
+    sku string(64)
+    name string(160)
+    on_hand bigint
+}
+
+model Order {
+    id id @primary
+    tenant_id bigint @scope(tenant)
+    sku string(64)
+    qty bigint
+    status string(32)
 }
 ```
 
-### Step 2 — Wire Tenant Isolation, Fencing Lock, Outbox & Approval
-
-1. **Tenant Isolation (`ScopedDb`):** Run tenant-scoped queries inside `ScopedDb::transaction(...)` so active isolation scopes are locked on `ScopedTx` and bound to PostgreSQL `SET LOCAL app.current_<scope>_id` for RLS.
-2. **Fencing Lock + Atomic Outbox (`DistributedLock` + `DatabaseOutbox`):** Guard concurrent SKU mutations with `DistributedLock::with_lease(...)`, and write the ledger mutation + domain event (`stock.movement.posted`) inside the **same database transaction** via `DatabaseOutbox::record_in_tx(&tx, ...)`.
-3. **Multi-Level Sign-Off (`ApprovalChain`):** Enforce unique approver quorums and rejection short-circuiting with `ApprovalChain::decide(...)`.
-
-```rust
-use std::time::Duration;
-use syathir::prelude::*;
-use syathir::DistributedLock;
-
-pub async fn post_stock_movement(
-    db: &Db,
-    lock: &DistributedLock,
-    outbox: &DatabaseOutbox,
-    tenant_id: i64,
-    sku: &str,
-    delta: i64,
-) -> syathir::Result<String> {
-    let lock_key = format!("stock:{tenant_id}:{sku}");
-    lock.with_lease(&lock_key, Duration::from_secs(10), |_fencing_token| async move {
-        let tx = db.begin().await?;
-        // 1. Apply the ledger mutation via typed QueryBuilder inside `tx` (zero raw SQL)
-        tx.table("stock_ledger")
-            .insert(&[
-                ("tenant_id", tenant_id.into_param()),
-                ("sku", sku.to_string().into_param()),
-                ("delta", delta.into_param()),
-            ])
-            .await?;
-        // 2. Record the domain event atomically in the same transaction
-        let event_id = outbox
-            .record_in_tx(
-                &tx,
-                "stock.movement.posted",
-                &serde_json::json!({ "tenant_id": tenant_id, "sku": sku, "delta": delta }),
-            )
-            .await?;
-        tx.commit().await?;
-        Ok(event_id)
-    })
-    .await
-}
-```
-
-### Step 3 — Enforce Static Boundaries & Security Checks in CI
+### Step 3 — Generate Migrations & Modules Automatically
 
 ```bash
-syathir check    # Fails CI on static cross-module Rust imports or SQL ownership violations
-syathir doctor   # Audits environment, DB/Redis/search connectivity, security hygiene & CVEs
+# Default PostgreSQL dialect (or pass --dialect sqlite for zero-setup local dev)
+syathir schema generate --api --modular
 ```
 
-### Step 4 — Controlled Canary Cutover & Optional gRPC Extraction
+This generates:
+- SQL migrations in `db/migrations/` (no manual SQL writing needed)
+- Isolated domain modules in `src/modules/inventory_item/` and `src/modules/order/` (`models.rs`, `requests.rs`, `resources.rs`, `repositories.rs`, `controllers.rs`, `api.rs`, `mod.rs`) with `AuthUser` RBAC, `ScopedDb` tenant isolation, and `FormReq` validation already wired
+- Automatic `.modules(...)` registration in `src/main.rs`
 
-- **Single source of writes during canary:** Route a pilot tenant or warehouse exclusively to Syathir at the reverse proxy (avoid uncoordinated dual-writes to the same ledger rows to prevent double-deduction). Keep an instant proxy rollback route active during the canary window.
-- **Verify on target hardware:** Run your own staging soak test and compare error rate (`5xx`), `p95`/`p99` latency, and RSS against your service SLO before expanding traffic:
+Apply migrations and start the server:
 
 ```bash
-SOAK_DURATION_SECS=1800 cargo test --release -p syathir --features "full,testing" \
-  --test prod_soak_sustain -- --test-threads=1 --nocapture
+syathir db setup
+syathir dev
 ```
 
-- **Optional independent extraction:** When the module later requires independent deployment or scaling, extract it with:
+### Step 4 — Add Custom Business Rules Only Where Needed
+
+Keep generated CRUD as-is, and only add custom domain logic where your module needs concurrency or approval rules—for example:
+- **`DistributedLock::with_lease(...)`** for concurrent SKU stock updates
+- **`DatabaseOutbox::from_db(&db)` + `record_in_tx(&tx, ...)`** to save data and domain events in the same database transaction
+- **`ApprovalChain`** when sensitive adjustments require multiple manager approvals
+
+All custom code still stays inside `src/modules/<domain>/`, and any cross-module call goes strictly through `api.rs`.
+
+### Step 5 — Verify Before Switching Traffic
 
 ```bash
-syathir split module inventory --grpc
+syathir schema check   # Validates schema.syathir syntax and scopes
+syathir check          # Enforces module boundaries, SQL drift, and validated extractors
+syathir doctor         # Checks env hygiene, DB connectivity, and Cargo.lock CVEs
+cargo test             # Runs integration tests (with refresh_database + TestClient)
 ```
 
-### Verification Checklist Before Full Cutover
+### Step 6 — Switch Traffic Safely (and Extract to gRPC Only If Needed)
 
-- `syathir check` passes in CI (`0` static module-boundary violations).
-- `syathir doctor` passes with no unacknowledged security or advisory failures.
-- Ledger reconciliation on the pilot tenant confirms `0` balance discrepancies before expanding traffic, with edge-proxy rollback verified.
-- Measured `5xx` rate, `p95`/`p99` latency, and RSS stay within your target SLO on production-like hardware.
+- Point the module's URL prefix (for example `/inventory_items` and `/orders`) at your reverse proxy to Syathir for one pilot tenant first, keeping an instant rollback route back to the old service.
+- Do **not** let both the old service and Syathir write to the same rows at the same time—each pilot tenant should have one active writer.
+- If this module later outgrows the monolith, extract it into a standalone service without rewriting domain logic:
+
+```bash
+syathir split module inventory_item --grpc
+```
 
 ---
 
 ## Bahasa Indonesia
 
-Kamu **tidak perlu** *rewrite* seluruh sistem sekaligus untuk mulai memakai **Syathir**. Mulai dengan memindahkan **1 *write path* terisolasi** yang kontrak datanya sudah stabil (seperti modul `inventory` untuk mutasi stok & *approval*) di belakang reverse proxy yang sudah ada.
+Kamu **tidak perlu** menulis ulang seluruh aplikasi untuk mulai memakai **Syathir**. Pindahkan **1 modul dulu** (contohnya `inventory_item` dan `order`), lalu biarkan CLI `syathir` men-generate migrasi database, model, validasi input, repository, dan controller otomatis dari satu file `schema.syathir`.
 
-> Seluruh potongan kode dan perintah CLI di bawah ini dikompilasi dan diuji langsung oleh `crates/syathir/tests/docs_examples_verified.rs` dan `crates/syathir-cli/src/cli/tests.rs`.
+> Lihat contoh proyek lengkap hasil generate CLI di [`examples/inventory_app`](../examples/inventory_app/README.md).
 
-### Langkah 1 — Isolasi Kontrak Modul & Prefix Route
-
-Arahkan prefix target (`/api/v1/inventory/*`) di *edge/reverse proxy* (Caddy/Nginx/ALB) ke Syathir sambil mempertahankan seluruh rute lain tetap di layanan lama. Bungkus rute modul memakai `Module` dan `RouteGroup` seperti kode pada bagian English di atas.
-
-### Langkah 2 — Pasang Isolasi Tenant, Fencing Lock, Outbox & Approval
-
-1. **Isolasi Tenant (`ScopedDb`):** Jalankan query bertenant lewat `ScopedDb::transaction(...)` agar seluruh *scope* isolasi terkunci di `ScopedTx` dan terikat ke PostgreSQL `SET LOCAL app.current_<scope>_id` untuk RLS.
-2. **Fencing Lock + Outbox Atomik (`DistributedLock` + `DatabaseOutbox`):** Lindungi mutasi saldo SKU yang konkuren dengan `DistributedLock::with_lease(...)`, lalu tulis mutasi ledger + event domain (`stock.movement.posted`) di **transaksi database yang sama** lewat `DatabaseOutbox::record_in_tx(&tx, ...)`.
-3. **Approval Multi-Level (`ApprovalChain`):** Tegakkan kuorum approver unik dan *short-circuit* penolakan lewat `ApprovalChain::decide(...)`.
-
-### Langkah 3 — Tegakkan Batas Modul & Audit Keamanan di CI
+### Langkah 1 — Buat Project Lewat CLI
 
 ```bash
-syathir check    # Gagal di CI jika ada import lintas-modul statis atau pelanggaran kepemilikan SQL
-syathir doctor   # Audit environment, koneksi DB/Redis/search, security hygiene & CVE
+cargo install --path crates/syathir-cli
+syathir new inventory_app --api
+cd inventory_app
 ```
 
-### Langkah 4 — *Cutover* Bertahap yang Aman & Ekstraksi gRPC Opsional
+### Langkah 2 — Tulis Struktur Data di `schema.syathir`
 
-- **Satu penulis (*single writer*) saat canary:** Arahkan tenant atau gudang uji secara eksklusif ke Syathir di reverse proxy (hindari *dual-write* tanpa koordinasi ke baris ledger yang sama agar tidak terjadi *double-deduct*). Pertahankan jalur *rollback* instan di proxy selama masa canary.
-- **Uji di hardware target:** Jalankan soak test di staging dan pastikan `5xx`, latensi `p95`/`p99`, serta RSS memenuhi SLO layanan sebelum memperluas trafik.
-- **Ekstraksi independen (opsional):** Jika modul butuh skala atau deploy terpisah, ekstrak langsung dengan:
+Kamu **tidak perlu** mengetik migrasi SQL, struct model, validasi, dan endpoint CRUD satu per satu. Cukup deklarasikan di `schema.syathir` (lihat contoh di bagian English di atas).
+
+### Langkah 3 — Generate Migrasi & Modul Otomatis
 
 ```bash
-syathir split module inventory --grpc
+# Default PostgreSQL (atau tambah --dialect sqlite untuk jalan lokal tanpa setup DB)
+syathir schema generate --api --modular
 ```
 
-### Checklist Verifikasi Sebelum *Full Cutover*
+Perintah ini langsung menghasilkan:
+- File migrasi database di `db/migrations/` (tidak perlu tulis SQL manual)
+- Modul terisolasi di `src/modules/inventory_item/` dan `src/modules/order/` (`models.rs`, `requests.rs`, `resources.rs`, `repositories.rs`, `controllers.rs`, `api.rs`, `mod.rs`) yang sudah dilengkapi RBAC (`AuthUser`), isolasi tenant (`ScopedDb`), dan validasi input (`FormReq`)
+- Registrasi `.modules(...)` otomatis di `src/main.rs`
 
-- `syathir check` lulus di CI (`0` pelanggaran batas modul statis).
-- `syathir doctor` lulus tanpa temuan konfigurasi keamanan/CVE yang belum ditangani.
-- Rekonsiliasi saldo pada tenant pilot memastikan `0` selisih ledger sebelum trafik diperluas, dengan mekanisme *rollback* reverse proxy sudah diuji.
-- Rasio `5xx`, latensi `p95`/`p99`, dan RSS terukur berada di dalam target SLO pada hardware setara produksi.
+Jalankan migrasi dan server:
+
+```bash
+syathir db setup
+syathir dev
+```
+
+### Langkah 4 — Tambah Aturan Bisnis Khusus Hanya Jika Perlu
+
+CRUD standar sudah siap pakai. Kamu tinggal menambahkan logika bisnis khusus di dalam folder modul jika dibutuhkan:
+- **`DistributedLock::with_lease(...)`** untuk mencegah bentrok saat update stok bersamaan
+- **`DatabaseOutbox::from_db(&db)` + `record_in_tx(&tx, ...)`** untuk menyimpan data dan event dalam 1 transaksi database yang sama
+- **`ApprovalChain`** jika perubahan data sensitif butuh persetujuan lebih dari satu atasan
+
+Semua kode tetap rapi di dalam `src/modules/<nama>/`, dan komunikasi antar-modul hanya boleh lewat `api.rs`.
+
+### Langkah 5 — Verifikasi Sebelum Pindah Trafik
+
+```bash
+syathir schema check   # Cek syntax & scope di schema.syathir
+syathir check          # Cek batas modul, kesesuaian tabel, dan validasi input
+syathir doctor         # Cek konfigurasi .env, koneksi DB, dan CVE Cargo.lock
+cargo test             # Jalankan test (pakai refresh_database + TestClient)
+```
+
+### Langkah 6 — Pindahkan Trafik Bertahap (dan Split ke gRPC Jika Nanti Butuh)
+
+- Arahkan rute modul (misalnya `/inventory_items` dan `/orders`) di reverse proxy ke Syathir untuk 1 tenant uji coba dulu, sambil tetap menyiapkan jalur balik (*rollback*) instan ke sistem lama.
+- Jangan biarkan sistem lama dan Syathir menulis ke data yang sama bersamaan — satu tenant uji cukup dilayani oleh satu penulis aktif.
+- Jika suatu saat modul ini perlu dipisah jadi service sendiri, cukup jalankan:
+
+```bash
+syathir split module inventory_item --grpc
+```
