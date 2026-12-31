@@ -339,40 +339,56 @@ where
             }
 
             if entry.is_stale_allowed() {
-                let stale_val = entry.value.clone();
-                let driver = driver.clone();
-                let sf = singleflight.clone();
-                let fk = full_key.clone();
-
-                tokio::spawn(async move {
-                    let fk_target = fk.clone();
-                    let _ = sf
-                        .execute(&fk, move || async move {
-                            match fetcher().await {
-                                Ok(fresh) => {
-                                    let new_entry =
-                                        CacheEntry::new(&fresh, fresh_ttl, stale_grace);
-                                    let new_json =
-                                        serde_json::to_string(&new_entry).map_err(|e| {
-                                            SyathirError::Internal(format!(
-                                                "Cache serialize error: {e}"
-                                            ))
-                                        })?;
-                                    if let Err(err) =
-                                        driver.set(&fk_target, &new_json, total_ttl).await
-                                    {
-                                        warn!("SWR background cache write failed for '{fk_target}': {err}");
-                                    }
-                                    Ok(new_json)
-                                }
-                                Err(err) => {
-                                    warn!("SWR background revalidation failed for '{fk_target}': {err}");
-                                    Err(err)
-                                }
-                            }
-                        })
-                        .await;
+                static SWR_SEMAPHORE: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> =
+                    std::sync::OnceLock::new();
+                let sem = SWR_SEMAPHORE.get_or_init(|| {
+                    let cap = syathir_core::env_parse("CACHE_SWR_MAX_CONCURRENCY", 256usize)
+                        .unwrap_or(256)
+                        .max(1);
+                    Arc::new(tokio::sync::Semaphore::new(cap))
                 });
+                let stale_val = entry.value.clone();
+                if let Ok(permit) = sem.clone().try_acquire_owned() {
+                    let driver = driver.clone();
+                    let sf = singleflight.clone();
+                    let fk = full_key.clone();
+
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        let fk_target = fk.clone();
+                        let _ = sf
+                            .execute(&fk, move || async move {
+                                match fetcher().await {
+                                    Ok(fresh) => {
+                                        let new_entry =
+                                            CacheEntry::new(&fresh, fresh_ttl, stale_grace);
+                                        let new_json =
+                                            serde_json::to_string(&new_entry).map_err(|e| {
+                                                SyathirError::Internal(format!(
+                                                    "Cache serialize error: {e}"
+                                                ))
+                                            })?;
+                                        if let Err(err) =
+                                            driver.set(&fk_target, &new_json, total_ttl).await
+                                        {
+                                            warn!("SWR background cache write failed for '{fk_target}': {err}");
+                                        }
+                                        Ok(new_json)
+                                    }
+                                    Err(err) => {
+                                        warn!("SWR background revalidation failed for '{fk_target}': {err}");
+                                        Err(err)
+                                    }
+                                }
+                            })
+                            .await;
+                    });
+                } else {
+                    warn!(
+                        key = %full_key,
+                        "SWR background refresh skipped: CACHE_SWR_MAX_CONCURRENCY limit reached"
+                    );
+                }
 
                 return Ok(stale_val);
             }

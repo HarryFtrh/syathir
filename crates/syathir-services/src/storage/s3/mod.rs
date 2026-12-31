@@ -240,6 +240,26 @@ impl S3Driver {
         Ok(())
     }
 
+    async fn read_bounded_xml(
+        mut resp: reqwest::Response,
+        max_bytes: usize,
+        context: &str,
+    ) -> Result<String> {
+        let mut buf = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| {
+            SyathirError::Internal(format!("{context} body read error: {}", e.without_url()))
+        })? {
+            if buf.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(SyathirError::Internal(format!(
+                    "{context} response exceeded maximum allowed size ({max_bytes} bytes)"
+                )));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        String::from_utf8(buf)
+            .map_err(|e| SyathirError::Internal(format!("{context} non-UTF-8 response: {e}")))
+    }
+
     async fn create_multipart_upload(&self, clean: &str) -> Result<String> {
         let uri = self.canonical_object_uri(clean);
         let empty_hash = sha256_hex(&[]);
@@ -266,12 +286,12 @@ impl S3Driver {
                 "S3 create_multipart_upload unexpected status {status} on '{clean}'"
             )));
         }
-        let xml = resp.text().await.map_err(|e| {
-            SyathirError::Internal(format!(
-                "S3 create_multipart_upload body read error on '{clean}': {}",
-                e.without_url()
-            ))
-        })?;
+        let xml = Self::read_bounded_xml(
+            resp,
+            1024 * 1024,
+            &format!("S3 create_multipart_upload on '{clean}'"),
+        )
+        .await?;
         let start = xml.find("<UploadId>").ok_or_else(|| {
             SyathirError::Internal(format!(
                 "S3 create_multipart_upload response missing <UploadId> on '{clean}'"
@@ -378,7 +398,13 @@ impl S3Driver {
                 ))
             })?;
         let status = resp.status().as_u16();
-        let body = resp.text().await.unwrap_or_default();
+        let body = Self::read_bounded_xml(
+            resp,
+            1024 * 1024,
+            &format!("S3 complete_multipart_upload on '{clean}'"),
+        )
+        .await
+        .unwrap_or_default();
         if !(200..=299).contains(&status) || body.contains("<Error>") {
             return Err(SyathirError::Internal(format!(
                 "S3 complete_multipart_upload failed with status {status} on '{clean}'"

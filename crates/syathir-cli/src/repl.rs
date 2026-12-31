@@ -298,10 +298,11 @@ fn returns_rows(sql: &str) -> bool {
 async fn execute_sql(session: &mut Session, query: &str) -> Result<()> {
     let read_only = is_read_only(query);
     if !read_only && is_production() && !session.allow_write {
+        let app_env = syathir_core::env_or("APP_ENV", "production");
         if !session.interactive {
-            bail!("refusing to run a write statement with APP_ENV=production (pass --allow-write to override)");
+            bail!("refusing to run a write statement with APP_ENV={app_env} (pass --allow-write to override)");
         }
-        print!("\x1b[1;33mAPP_ENV=production: execute write statement? [y/N] \x1b[0m");
+        print!("\x1b[1;33mAPP_ENV={app_env}: execute write statement? [y/N] \x1b[0m");
         io::stdout().flush()?;
         let mut answer = String::new();
         io::stdin().lock().read_line(&mut answer)?;
