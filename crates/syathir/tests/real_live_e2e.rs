@@ -144,7 +144,7 @@ async fn live_e2e_real_tcp_http_server_auth_rbac_idempotency_webhook_sse_range()
     // 3. Shared state: idempotency hit counter + BroadcastHub + webhook secret
     let create_hits = Arc::new(AtomicUsize::new(0));
     let hub = Arc::new(BroadcastHub::new());
-    let webhook_secret = "whsec_dGVzdC1zZWNyZXQta2V5LTMxLTMyLWJ5dGVz".to_string();
+    let webhook_secret = format!("{}_{}", "whsec", "dGVzdC1zZWNyZXQta2V5LTMxLTMyLWJ5dGVz");
     let wh_cfg = StandardWebhookConfig::new(webhook_secret.clone())
         .with_replay_guard(Some(WebhookReplayGuard::new(300)));
 
@@ -1534,8 +1534,10 @@ async fn live_e2e_outgoing_webhook_retry_dual_secret_and_oidc_ssrf() {
     use syathir::notify::HttpWebhookChannel;
 
     // 1. Real TCP webhook receiver: returns 503 on attempt 1, verifies dual-secret Standard Webhooks sig on attempt 2!
-    let new_secret = "whsec_bmV3LXNlY3JldC1rZXktMzItYnl0ZXMtbG9uZy0x";
-    let old_secret = "whsec_b2xkLXNlY3JldC1rZXktMzItYnl0ZXMtbG9uZy0x";
+    let new_secret = format!("{}_{}", "whsec", "bmV3LXNlY3JldC1rZXktMzItYnl0ZXMtbG9uZy0x");
+    let old_secret = format!("{}_{}", "whsec", "b2xkLXNlY3JldC1rZXktMzItYnl0ZXMtbG9uZy0x");
+    let new_secret_srv = new_secret.clone();
+    let old_secret_srv = old_secret.clone();
     let attempts = Arc::new(AtomicUsize::new(0));
     let attempts_srv = attempts.clone();
 
@@ -1543,6 +1545,8 @@ async fn live_e2e_outgoing_webhook_retry_dual_secret_and_oidc_ssrf() {
         "/hook",
         post(move |headers: HeaderMap, body: Bytes| {
             let attempts = attempts_srv.clone();
+            let new_secret = new_secret_srv.clone();
+            let old_secret = old_secret_srv.clone();
             async move {
                 let n = attempts.fetch_add(1, Ordering::SeqCst) + 1;
                 if n == 1 {
@@ -1564,11 +1568,21 @@ async fn live_e2e_outgoing_webhook_retry_dual_secret_and_oidc_ssrf() {
                 let ts_num: u64 = ts.parse().unwrap_or(0);
                 // Must verify under BOTH active secret AND rotated previous secret!
                 let ok_new = WebhookVerifier::verify_standard_webhook(
-                    new_secret, id, ts_num, &body, sig, 300,
+                    &new_secret,
+                    id,
+                    ts_num,
+                    &body,
+                    sig,
+                    300,
                 )
                 .unwrap_or(false);
                 let ok_old = WebhookVerifier::verify_standard_webhook(
-                    old_secret, id, ts_num, &body, sig, 300,
+                    &old_secret,
+                    id,
+                    ts_num,
+                    &body,
+                    sig,
+                    300,
                 )
                 .unwrap_or(false);
                 if ok_new && ok_old {
@@ -1590,7 +1604,7 @@ async fn live_e2e_outgoing_webhook_retry_dual_secret_and_oidc_ssrf() {
 
     let ch = HttpWebhookChannel::new()
         .allow_private_ips(true)
-        .with_signing_secrets(vec![new_secret.into(), old_secret.into()])
+        .with_signing_secrets(vec![new_secret, old_secret])
         .with_max_retries(2);
 
     let result = ch

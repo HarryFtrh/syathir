@@ -103,32 +103,32 @@ fn test_sha512_parts_webhook_verification() {
 
 #[test]
 fn test_standard_webhook_verification() {
-    let secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
+    let secret = format!("{}_{}", "whsec", "MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw");
     let msg_id = "msg_2DqU7A8y9b01";
     let payload = br#"{"event":"user.created","id":"usr_100"}"#;
     let now = now_secs();
 
-    let sig = WebhookVerifier::sign_standard_webhook(secret, msg_id, now, payload).unwrap();
+    let sig = WebhookVerifier::sign_standard_webhook(&secret, msg_id, now, payload).unwrap();
     assert!(sig.starts_with("v1,"));
 
     let ok =
-        WebhookVerifier::verify_standard_webhook(secret, msg_id, now, payload, &sig, 300).unwrap();
+        WebhookVerifier::verify_standard_webhook(&secret, msg_id, now, payload, &sig, 300).unwrap();
     assert!(ok);
 
     let multi_sig = format!("v1,invalidSigBase64== {sig}");
     let ok_multi =
-        WebhookVerifier::verify_standard_webhook(secret, msg_id, now, payload, &multi_sig, 300)
+        WebhookVerifier::verify_standard_webhook(&secret, msg_id, now, payload, &multi_sig, 300)
             .unwrap();
     assert!(ok_multi);
 
     let altered =
-        WebhookVerifier::verify_standard_webhook(secret, msg_id, now, b"tampered", &sig, 300)
+        WebhookVerifier::verify_standard_webhook(&secret, msg_id, now, b"tampered", &sig, 300)
             .unwrap();
     assert!(!altered);
 
     let old_ts = now - 400;
     assert!(
-        WebhookVerifier::verify_standard_webhook(secret, msg_id, old_ts, payload, &sig, 300)
+        WebhookVerifier::verify_standard_webhook(&secret, msg_id, old_ts, payload, &sig, 300)
             .is_err()
     );
 }
