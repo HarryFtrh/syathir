@@ -1,4 +1,4 @@
-# Getting Started with Syathir v3.1.0
+# Getting Started with Syathir v3.2.0
 
 [English](#english) | [Bahasa Indonesia](#bahasa-indonesia)
 

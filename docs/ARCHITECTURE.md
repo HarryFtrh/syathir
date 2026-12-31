@@ -139,7 +139,7 @@ model Order {
 - **Generic Scope Context**: In `syathir-http`, `ScopeContext<M: ScopeMarker>` provides type-safe, generic extraction of scope parameters from request headers, subdomains, or claims.
 
 #### 6. Modular App Extension Traits
-To prevent `AppFramework` from becoming a monolithic "god trait", Syathir splits application capabilities into fine-grained, feature-gated extension traits implemented on `App`:
+To prevent `App` from becoming a monolithic "god trait", Syathir splits application capabilities into fine-grained, feature-gated extension traits implemented on `App`:
 
 - `AppCoreExt`: Shared extension registration (`app.with_extension(...)`); module mounting is provided by `AppModules` (`app.module(...)`) and container access via `app.services()`.
 - `AppDatabaseExt`: Database connection pool registration (`app.with_database(db)`). Feature: `orm`.
@@ -306,7 +306,7 @@ model Order {
 - **Generic Scope Context**: Di `syathir-http`, `ScopeContext<M: ScopeMarker>` menyediakan ekstraksi parameter scope yang type-safe dari header HTTP, subdomain, atau token claims.
 
 #### 6. Modular App Extension Traits
-Untuk mencegah `AppFramework` menjadi "god trait" monolitik, Syathir memecah kemampuan framework menjadi trait ekstensi modular yang diaktifkan melalui Cargo features pada `App`:
+Untuk mencegah `App` menjadi "god trait" monolitik, Syathir memecah kemampuan framework menjadi trait ekstensi modular yang diaktifkan melalui Cargo features pada `App`:
 
 - `AppCoreExt`: Registrasi extension bersama (`app.with_extension(...)`); pemasangan modul disediakan `AppModules` (`app.module(...)`) dan akses container via `app.services()`.
 - `AppDatabaseExt`: Registrasi pool koneksi database (`app.with_database(db)`). Feature: `orm`.

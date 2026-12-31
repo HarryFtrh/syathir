@@ -243,7 +243,7 @@ Setiap kontributor maupun AI agent yang membangun aplikasi di atas Syathir wajib
 8. **Silent Logic Bugs & Cross-Engine SQL Mismatch** — perhatikan dialek Postgres/MySQL/SQLite dan panggil `Record::verify_schema(&db)` di startup/test.
 9. **Cancel-Safety & Drop-Safety Async Rust** — pastikan `Future` yang di-drop saat timeout / `tokio::select!` melepas lock, probe circuit breaker, dan transaksi dengan bersih.
 10. **Idempotency, Retry Storm & Thundering Herd** — lindungi mutasi dengan `IdempotencyStore` / `DatabaseOutbox`, lindungi panggilan eksternal dengan `ServiceCircuitBreaker` + jitter, dan gunakan `SingleFlight`.
-11. **Graceful Shutdown & Zero-Downtime Rolling Deploy** — migrasi expand-contract, set `HTTP_PRE_DRAIN_DELAY_MS` di K8s agar `/ready` flip `503` sebelum menutup listener, drain HTTP + `BackgroundTasks` + `OtlpExporter` + `AuditFileSink`.
+11. **Graceful Shutdown & Zero-Downtime Rolling Deploy** — migrasi expand-contract, set `HTTP_PRE_DRAIN_DELAY_MS` di K8s agar `/ready` flip `503` sebelum menutup listener, drain HTTP + `BackgroundTasks` + `OtlpExporterHandle` + `AuditFileSink`.
 12. **Clock Skew, Timezone & Monotonic Time** — pakai `Instant` untuk TTL lokal, jam server DB/Redis (`TIME`/`NOW()`) untuk lease terdistribusi, dan UTC untuk penyimpanan waktu.
 13. **Observability Hygiene & High-Cardinality Explosion** — redaksi secret/PII di log, mount `metrics_middleware` via `App::route_layer` (`MatchedPath`), larang label unbounded (`user_id`, raw URL, IP) di Prometheus.
 14. **Supply-Chain, Reproducible Build & Feature-Matrix** — kunci `Cargo.lock` (`--locked`), jalankan `syathir doctor` (`cargo-audit`) + `deny.toml`, dan pastikan build minimal, default, serta `--all-features` bebas warning.

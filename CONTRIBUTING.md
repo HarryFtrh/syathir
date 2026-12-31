@@ -66,4 +66,4 @@ bash scripts/publish.sh
 bash scripts/publish.sh --from syathir-http
 ```
 
-Pushing a version tag matching `v*.*.*` (for example `git tag -a v3.0.0 -m "Release v3.0.0" && git push origin v3.0.0`) triggers `.github/workflows/release.yml` to build and attach precompiled `syathir` CLI binaries for Linux, macOS, and Windows.
+Pushing a version tag matching `v*.*.*` (for example `git tag -a v3.2.0 -m "Release v3.2.0" && git push origin v3.2.0`) triggers `.github/workflows/release.yml` to build and attach precompiled `syathir` CLI binaries for Linux, macOS, and Windows.
