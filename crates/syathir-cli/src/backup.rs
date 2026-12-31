@@ -661,9 +661,32 @@ mod tests {
 
     #[test]
     fn backup_sqlite_encrypt_restore_and_retention_roundtrip() {
+        use syathir_orm::{params, Db, RowExt, SqlExt};
+
         let dir = tempfile::tempdir().unwrap();
         let db_file = dir.path().join("app.sqlite");
-        fs::write(&db_file, b"SQLite format 3\0test-payload-data").unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let create_url = format!("sqlite:{}?mode=rwc", db_file.display());
+            let db = Db::connect(&create_url).await.unwrap();
+            db.exec(
+                "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+                params![],
+            )
+            .await
+            .unwrap();
+            db.exec(
+                "INSERT INTO items (id, name) VALUES (1, 'syathir-backup-ok')",
+                params![],
+            )
+            .await
+            .unwrap();
+            db.exec("PRAGMA wal_checkpoint(TRUNCATE)", params![])
+                .await
+                .unwrap();
+            db.conn.close().await.unwrap();
+        });
+
         let secret = "test-backup-secret-key-at-least-32-bytes";
         let db_url = format!("sqlite:{}", db_file.display());
 
@@ -699,10 +722,16 @@ mod tests {
 
         let restored = dir.path().join("restored.sqlite");
         run_restore(dir.path(), &b3, &restored, Some(secret)).unwrap();
-        assert_eq!(
-            fs::read(&restored).unwrap(),
-            b"SQLite format 3\0test-payload-data"
-        );
+        rt.block_on(async {
+            let restored_url = format!("sqlite:{}", restored.display());
+            let db = Db::connect(&restored_url).await.unwrap();
+            let row = db
+                .query_one("SELECT name FROM items WHERE id = 1", params![])
+                .await
+                .unwrap()
+                .expect("restored row must exist");
+            assert_eq!(row.s("name"), "syathir-backup-ok");
+        });
 
         assert!(run_restore(
             dir.path(),
