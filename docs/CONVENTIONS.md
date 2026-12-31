@@ -247,6 +247,7 @@ Setiap kontributor maupun AI agent yang membangun aplikasi di atas Syathir wajib
 12. **Clock Skew, Timezone & Monotonic Time** — pakai `Instant` untuk TTL lokal, jam server DB/Redis (`TIME`/`NOW()`) untuk lease terdistribusi, dan UTC untuk penyimpanan waktu.
 13. **Observability Hygiene & High-Cardinality Explosion** — redaksi secret/PII di log, mount `metrics_middleware` via `App::route_layer` (`MatchedPath`), larang label unbounded (`user_id`, raw URL, IP) di Prometheus.
 14. **Supply-Chain, Reproducible Build & Feature-Matrix** — kunci `Cargo.lock` (`--locked`), jalankan `syathir doctor` (`cargo-audit`) + `deny.toml`, dan pastikan build minimal, default, serta `--all-features` bebas warning.
+15. **Architecture, Folder & Feature Overlap (Anti Tumpang Tindih)** — dilarang membuat dua folder, router, atau jalur migrasi/konfigurasi ganda untuk fungsi yang sama dalam satu aplikasi (mis. satu `db/migrations/` + `db/seeders/`, satu router ops, tanpa helper/perintah CLI yang saling tumpang tindih).
 
 **Batasan yang Tidak Built-In (Rencanakan di Level Aplikasi/Infrastruktur):**
 - **TLS & HTTP/2/3 publik**: terminasi di reverse proxy (Caddy/Nginx/Cloudflare/ALB) di depan `App::serve()` (atau pakai `--features grpc` untuk HTTP/2 gRPC).

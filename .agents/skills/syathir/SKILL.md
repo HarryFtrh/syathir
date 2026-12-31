@@ -52,9 +52,9 @@ Do **not** guess Syathir APIs, traits, macros, env vars, or SQL schemas. Always 
 5. **Graceful Shutdown & Observability**: Mount `metrics_middleware` via `App::route_layer` (so `MatchedPath` is populated), mount `AuditFileSink` via `AppAuditExt::with_audit_sink`, and spawn background work via `state.spawn_background(...)` so `App::serve()` drains everything cleanly on `SIGTERM`.
 6. **Security Defaults**: CSRF uses RFC 6648 header `csrf-token` and cookie `_syathir_csrf`. Keep `DB_AUTO_ENSURE_TABLES=false` in production (`syathir db init-system && syathir db migrate`). Never disable DNS-pinning SSRF checks on outbound HTTP/webhooks/OIDC.
 
-## 14-Point Production Audit Checklist (Mandatory for Agents & Contributors)
+## 15-Point Production Audit Checklist (Mandatory for Agents & Contributors)
 
-Whenever auditing, reviewing, or building features on Syathir, verify **all 14 classes**:
+Whenever auditing, reviewing, or building features on Syathir, verify **all 15 classes**:
 
 1. **Race Condition & Deadlock**: Use fencing tokens (`DistributedLock`, `ScheduleLockDriver`, `DatabaseQueue::ack_fenced`), `FOR UPDATE SKIP LOCKED`, atomic Lua scripts, and consistent lock ordering.
 2. **Big-O & Lock Contention**: Avoid per-request `O(N)` `retain()` storms or `O(N²)` scans; shard hot maps, keep `RwLock`/`Mutex` critical sections short, and never hold locks across `.await`.
@@ -70,6 +70,7 @@ Whenever auditing, reviewing, or building features on Syathir, verify **all 14 c
 12. **Clock Skew, Timezone & Monotonic Time**: Use monotonic `Instant` for local TTLs/limiters and authoritative DB/Redis server clocks (`TIME`/`NOW()`) for distributed leases; store timestamps in UTC.
 13. **Observability Hygiene & High-Cardinality Explosion**: Redact secrets/PII in `Debug`/logs, mount `metrics_middleware` via `App::route_layer` (`MatchedPath`), and never put unbounded values (`user_id`, raw URL, IP) in Prometheus metric labels.
 14. **Supply-Chain, Reproducible Builds & Feature-Matrix Compilation**: Keep `Cargo.lock` pinned (`--locked`), run `cargo audit` / `cargo deny` (`deny.toml`), and verify minimal, default, and `--all-features` builds compile with 0 warnings.
+15. **Architecture, Folder & Feature Overlap (No Duplication / Tumpang Tindih)**: Never generate or maintain two competing folders, routers, or configs for the same concern in one app (e.g., single `db/migrations/` + `db/seeders/`, single ops dashboard router, no duplicate helpers or conflicting CLI paths).
 
 ### Mandatory Post-Feature Review Rule (Never Skip for Newly Added Code)
 

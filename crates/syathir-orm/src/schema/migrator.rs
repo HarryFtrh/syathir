@@ -1,5 +1,41 @@
 use super::*;
 
+/// Defines a Laravel-style Rust [`Migration`] without `#[async_trait]` boilerplate.
+///
+/// ```rust,ignore
+/// syathir::migration!(CreateProductsTable, "001_create_products_table",
+///     up(db) {
+///         Schema::create("products", |t| {
+///             t.id();
+///             t.big_integer("tenant_id").index();
+///             t.rls_tenant("tenant_id");
+///             t.string_len("sku", 64);
+///             t.timestamps();
+///         }).run(db).await
+///     },
+///     down(db) {
+///         Schema::drop_if_exists("products").run(db).await
+///     }
+/// );
+/// ```
+#[macro_export]
+macro_rules! migration {
+    ($struct_name:ident, $mig_name:expr, up($up_db:ident) $up_body:block, down($down_db:ident) $down_body:block $(,)?) => {
+        pub struct $struct_name;
+
+        #[$crate::async_trait_reexport]
+        impl $crate::Migration for $struct_name {
+            fn name(&self) -> &'static str {
+                $mig_name
+            }
+
+            async fn up(&self, $up_db: &$crate::Db) -> $crate::Result<()> $up_body
+
+            async fn down(&self, $down_db: &$crate::Db) -> $crate::Result<()> $down_body
+        }
+    };
+}
+
 /// Trait defining `Migration` behavior for migrator.
 #[async_trait]
 pub trait Migration: Send + Sync {

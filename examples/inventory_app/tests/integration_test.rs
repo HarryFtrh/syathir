@@ -1,7 +1,7 @@
+use inventory_app::migrations;
 use inventory_app::modules::inventory_item::InventoryItemModule;
 use inventory_app::modules::order::OrderModule;
 use inventory_app::modules::user::UserModule;
-use syathir::orm::Schema;
 use syathir::prelude::*;
 use syathir::testing::TestClient;
 
@@ -26,42 +26,10 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
 #[tokio::test]
 async fn cli_generated_user_inventory_and_order_modules_enforce_rbac_and_tenant_scope() {
     let db = Db::memory().await.expect("in-memory sqlite connects");
-    Schema::create("users", |t| {
-        t.id();
-        t.big_integer("tenant_id").index();
-        t.string("email").unique();
-        t.string_len("name", 100);
-        t.string("password");
-        t.string_len("role", 64).default_str("User");
-        t.boolean("is_active").default("true");
-        t.timestamps();
-        t.soft_deletes();
-    })
-    .run(&db)
-    .await
-    .expect("create users table");
-    Schema::create("inventory_items", |t| {
-        t.id();
-        t.big_integer("tenant_id").index();
-        t.string_len("sku", 64);
-        t.string_len("name", 160);
-        t.big_integer("on_hand");
-        t.timestamps();
-    })
-    .run(&db)
-    .await
-    .expect("create inventory_items table");
-    Schema::create("orders", |t| {
-        t.id();
-        t.big_integer("tenant_id").index();
-        t.string_len("sku", 64);
-        t.big_integer("qty");
-        t.string_len("status", 32);
-        t.timestamps();
-    })
-    .run(&db)
-    .await
-    .expect("create orders table");
+    migrations::migrator()
+        .up(&db)
+        .await
+        .expect("Laravel-style db/migrations Blueprint migrations apply cleanly");
 
     // Verify db/seeders/0001_initial_seed.sql runs cleanly via SqlSeeder.
     let seeders_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("db/seeders");

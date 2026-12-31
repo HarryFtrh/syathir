@@ -25,6 +25,8 @@ pub mod seeder;
 pub mod soft_delete;
 pub mod sql;
 
+#[doc(hidden)]
+pub use async_trait::async_trait as async_trait_reexport;
 pub use audit::{AuditEntry, AuditLog, AuditLogger, Auditable};
 #[cfg(feature = "column-encryption")]
 pub use crypto::{
@@ -65,6 +67,8 @@ pub use scoped::{ScopedDb, ScopedTx, StringScopeColumns};
 pub use seeder::{DatabaseSeeder, Faker, FixtureLoader, FixtureReport, FixtureTable, Seeder};
 pub use soft_delete::{SoftDeletable, SoftDeleteQuery};
 pub use sql::{IntoParam, IntoParams, SqlBuilder, SqlExt, Tx};
+#[doc(hidden)]
+pub use syathir_core::Result;
 pub use syathir_core::Result as OrmResult;
 pub use syathir_macros::{FromQueryResult, FromRow as FromRowDerive};
 
@@ -103,7 +107,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::{de::DeserializeOwned, Serialize};
-use syathir_core::{Result, SyathirError};
+use syathir_core::SyathirError;
 use tokio::sync::RwLock;
 
 /// Trait defining `Model` behavior for src.

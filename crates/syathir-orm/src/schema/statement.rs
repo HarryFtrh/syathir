@@ -99,6 +99,7 @@ impl SchemaStatement {
                         stmts.push(s);
                     }
                 }
+                Self::push_postgres_rls_statements(backend, tbl, blueprint, &mut stmts)?;
                 Ok(stmts)
             }
             SchemaOp::Alter { table, blueprint } => {
@@ -176,6 +177,7 @@ impl SchemaStatement {
                         stmts.push(s);
                     }
                 }
+                Self::push_postgres_rls_statements(backend, tbl, blueprint, &mut stmts)?;
                 Ok(stmts)
             }
             SchemaOp::Drop { table, if_exists } => {
@@ -298,6 +300,49 @@ impl SchemaStatement {
         }
     }
 
+    fn push_postgres_rls_statements(
+        backend: DatabaseBackend,
+        tbl: &str,
+        blueprint: &Blueprint,
+        stmts: &mut Vec<String>,
+    ) -> Result<()> {
+        if backend != DatabaseBackend::Postgres || blueprint.rls_scopes.is_empty() {
+            return Ok(());
+        }
+        let mut predicates = Vec::with_capacity(blueprint.rls_scopes.len());
+        for rls in &blueprint.rls_scopes {
+            let col = validate_sql_ident(&rls.column)?;
+            let scope = validate_sql_ident(&rls.scope)?;
+            let guc = if scope.ends_with("_id") {
+                format!("app.current_{scope}")
+            } else {
+                format!("app.current_{scope}_id")
+            };
+            let cast = blueprint
+                .columns
+                .iter()
+                .find(|c| c.name == col)
+                .map_or("::bigint", |c| match c.col_type {
+                    ColType::Uuid => "::uuid",
+                    ColType::String(_) | ColType::Text => "::text",
+                    _ => "::bigint",
+                });
+            predicates.push(format!(
+                "{col} = NULLIF(current_setting('{guc}', true), ''){cast}"
+            ));
+        }
+        let expr = predicates.join(" AND ");
+        stmts.push(format!("ALTER TABLE {tbl} ENABLE ROW LEVEL SECURITY"));
+        stmts.push(format!("ALTER TABLE {tbl} FORCE ROW LEVEL SECURITY"));
+        stmts.push(format!(
+            "DROP POLICY IF EXISTS {tbl}_tenant_isolation_policy ON {tbl}"
+        ));
+        stmts.push(format!(
+            "CREATE POLICY {tbl}_tenant_isolation_policy ON {tbl} FOR ALL USING ({expr}) WITH CHECK ({expr})"
+        ));
+        Ok(())
+    }
+
     pub async fn run<E: DbExec>(self, exec: &E) -> Result<()> {
         let conn = exec.as_query_conn();
         let backend = match conn {
@@ -306,6 +351,44 @@ impl SchemaStatement {
             QueryConn::Replicated(r) => r.primary().conn.get_database_backend(),
         };
         let statements = self.to_sql(backend)?;
+        if backend == DatabaseBackend::Postgres && statements.len() > 1 {
+            match conn {
+                QueryConn::Db(c) => {
+                    let txn = c
+                        .begin()
+                        .await
+                        .map_err(|e| SyathirError::Database(e.to_string()))?;
+                    for sql in statements {
+                        txn.execute(Statement::from_string(backend, sql))
+                            .await
+                            .map_err(|e| SyathirError::Database(e.to_string()))?;
+                    }
+                    txn.commit()
+                        .await
+                        .map_err(|e| SyathirError::Database(e.to_string()))?;
+                    return Ok(());
+                }
+                QueryConn::Replicated(r) => {
+                    r.mark_written();
+                    let txn = r
+                        .write()
+                        .conn
+                        .begin()
+                        .await
+                        .map_err(|e| SyathirError::Database(e.to_string()))?;
+                    for sql in statements {
+                        txn.execute(Statement::from_string(backend, sql))
+                            .await
+                            .map_err(|e| SyathirError::Database(e.to_string()))?;
+                    }
+                    txn.commit()
+                        .await
+                        .map_err(|e| SyathirError::Database(e.to_string()))?;
+                    return Ok(());
+                }
+                QueryConn::Tx(_) => {}
+            }
+        }
         for sql in statements {
             let stmt = Statement::from_string(backend, sql);
             match conn {

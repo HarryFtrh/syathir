@@ -72,6 +72,14 @@ impl MemoryLockBackend {
     }
 }
 
+const MAX_MEMORY_LOCK_TTL: Duration = Duration::from_secs(365 * 86_400);
+
+fn checked_expiry(now: Instant, ttl: Duration) -> Result<Instant> {
+    let clamped = ttl.min(MAX_MEMORY_LOCK_TTL);
+    now.checked_add(clamped)
+        .ok_or_else(|| SyathirError::Validation("Lock TTL overflow".into()))
+}
+
 #[async_trait]
 impl LockBackend for MemoryLockBackend {
     async fn acquire(&self, key: &str, ttl: Duration) -> Result<Option<String>> {
@@ -81,13 +89,14 @@ impl LockBackend for MemoryLockBackend {
     async fn acquire_lease(&self, key: &str, ttl: Duration) -> Result<Option<LockLease>> {
         let mut st = self.state.lock().await;
         let now = Instant::now();
+        let expiry = checked_expiry(now, ttl)?;
         if let Some((_, exp)) = st.locks.get(key) {
             if *exp > now {
                 return Ok(None);
             }
             st.locks.remove(key);
         }
-        if st.locks.len() >= self.max_entries || st.last_prune.elapsed() >= Duration::from_secs(1) {
+        if st.last_prune.elapsed() >= Duration::from_secs(1) {
             st.locks.retain(|_, (_, exp)| *exp > now);
             st.last_prune = now;
         }
@@ -101,7 +110,7 @@ impl LockBackend for MemoryLockBackend {
         })?;
         let fencing_token = st.next_fence;
         let token = format!("{fencing_token}:{}", uuid::Uuid::new_v4());
-        st.locks.insert(key.to_string(), (token.clone(), now + ttl));
+        st.locks.insert(key.to_string(), (token.clone(), expiry));
         Ok(Some(LockLease {
             token,
             fencing_token: Some(fencing_token),
@@ -111,9 +120,10 @@ impl LockBackend for MemoryLockBackend {
     async fn extend(&self, key: &str, token: &str, ttl: Duration) -> Result<bool> {
         let mut st = self.state.lock().await;
         let now = Instant::now();
+        let expiry = checked_expiry(now, ttl)?;
         if let Some((owner, exp)) = st.locks.get_mut(key) {
             if *exp > now && owner == token {
-                *exp = now + ttl;
+                *exp = expiry;
                 return Ok(true);
             }
         }
@@ -405,5 +415,14 @@ mod tests {
             f2 > f1,
             "expected strictly increasing fencing token: {f1} -> {f2}"
         );
+
+        // Huge TTL must be safely clamped instead of panicking on Instant::add overflow.
+        let g_max = lock
+            .acquire("ledger:max-ttl", Duration::MAX)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(g_max.extend(Duration::MAX).await.unwrap());
+        g_max.release().await.unwrap();
     }
 }

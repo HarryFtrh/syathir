@@ -3,7 +3,7 @@ use chrono::Utc;
 use syathir_core::{Result, SyathirError};
 
 use crate::db::Db;
-use crate::driver::{ConnectionTrait, DatabaseBackend, Statement};
+use crate::driver::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
 use crate::query_builder::{DbExec, QueryConn};
 use crate::row_ext::RowExt;
 use crate::validate_sql_ident;
@@ -310,6 +310,12 @@ struct IndexDef {
     where_clause: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+struct RlsScopeDef {
+    column: String,
+    scope: String,
+}
+
 /// `Blueprint` type for schema.
 #[derive(Debug, Default)]
 pub struct Blueprint {
@@ -317,6 +323,7 @@ pub struct Blueprint {
     checks: Vec<(String, String)>,
     indexes: Vec<IndexDef>,
     fulltext_indexes: Vec<Vec<String>>,
+    rls_scopes: Vec<RlsScopeDef>,
     drop_columns: Vec<String>,
     rename_columns: Vec<(String, String)>,
     partition_by: Option<(&'static str, String)>,
@@ -465,6 +472,22 @@ impl Blueprint {
             self.fulltext_indexes
                 .push(cols.iter().map(|c| (*c).to_string()).collect());
         }
+    }
+
+    /// Enables Fail-Closed PostgreSQL Row-Level Security (RLS) on `column` bound to
+    /// `app.current_tenant_id` (no-op on SQLite/MySQL).
+    pub fn rls_tenant(&mut self, column: &str) -> &mut Self {
+        self.rls_scope(column, "tenant")
+    }
+
+    /// Enables Fail-Closed PostgreSQL Row-Level Security (RLS) on `column` bound to
+    /// `app.current_<scope>_id` (no-op on SQLite/MySQL).
+    pub fn rls_scope(&mut self, column: &str, scope: &str) -> &mut Self {
+        self.rls_scopes.push(RlsScopeDef {
+            column: column.to_string(),
+            scope: scope.to_string(),
+        });
+        self
     }
 
     pub fn drop_column(&mut self, name: &str) {
@@ -743,5 +766,43 @@ mod tests {
             t.integer("x").default("coalesce(1, 2");
         });
         assert!(unbalanced.to_sql(DatabaseBackend::Postgres).is_err());
+    }
+
+    #[test]
+    fn blueprint_rls_tenant_emits_fail_closed_postgres_policy_and_is_noop_on_sqlite() {
+        let stmt = Schema::create("products", |t| {
+            t.id();
+            t.big_integer("tenant_id").index();
+            t.rls_tenant("tenant_id");
+            t.string_len("sku", 64);
+        });
+
+        let pg = stmt.to_sql(DatabaseBackend::Postgres).unwrap();
+        assert!(pg
+            .iter()
+            .any(|s| s == "ALTER TABLE products ENABLE ROW LEVEL SECURITY"));
+        assert!(pg
+            .iter()
+            .any(|s| s == "ALTER TABLE products FORCE ROW LEVEL SECURITY"));
+        assert!(pg
+            .iter()
+            .any(|s| s == "DROP POLICY IF EXISTS products_tenant_isolation_policy ON products"));
+        assert!(pg.iter().any(|s| s.contains(
+            "CREATE POLICY products_tenant_isolation_policy ON products FOR ALL USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint)"
+        )));
+
+        // UUID tenant column must cast as ::uuid instead of ::bigint on PostgreSQL.
+        let uuid_stmt = Schema::create("invoices", |t| {
+            t.id();
+            t.uuid("tenant_id").index();
+            t.rls_tenant("tenant_id");
+        });
+        let uuid_pg = uuid_stmt.to_sql(DatabaseBackend::Postgres).unwrap();
+        assert!(uuid_pg.iter().any(|s| s.contains(
+            "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid"
+        )));
+
+        let sqlite = stmt.to_sql(DatabaseBackend::Sqlite).unwrap();
+        assert!(!sqlite.iter().any(|s| s.contains("ROW LEVEL SECURITY")));
     }
 }
