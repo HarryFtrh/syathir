@@ -113,6 +113,12 @@ pub(in crate::routes) async fn resolve_oauth_user_login(
             "OAuth provider did not return an email address",
         );
     };
+    if social_user.id.trim().is_empty() {
+        return json_err(
+            StatusCode::UNAUTHORIZED,
+            "OAuth provider did not return a valid subject identifier",
+        );
+    }
     let expected_marker = oauth_subject_marker(&social_user.id);
     match auth.users().find_by_email(email).await {
         Ok(Some(rec)) => {

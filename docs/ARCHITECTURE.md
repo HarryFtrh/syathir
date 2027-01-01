@@ -99,7 +99,7 @@ impl Module for BillingModule {
 - **REQUIRED**: Communication flows exclusively through `crate::modules::<name>::contracts`:
   ```rust
   use crate::modules::catalog::contracts as catalog_contracts;
-  let product = catalog_api::get_product(&db, product_id).await?;
+  let product = catalog_contracts::get_product(&db, product_id).await?;
   ```
 
 #### 3. Domain Event Bus (`syathir::event::EventBus`)
@@ -266,7 +266,7 @@ impl Module for BillingModule {
 - **WAJIB**: Komunikasi hanya melalui kontrak `crate::modules::<name>::contracts`:
   ```rust
   use crate::modules::catalog::contracts as catalog_contracts;
-  let product = catalog_api::get_product(&db, product_id).await?;
+  let product = catalog_contracts::get_product(&db, product_id).await?;
   ```
 
 #### 3. Domain Event Bus (`syathir::event::EventBus`)

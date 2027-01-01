@@ -257,38 +257,67 @@ fn parse_syathir_version_from_lock(content: &str) -> Option<String> {
     None
 }
 
+fn extract_toml_inline_str(table: &str, key: &str) -> Option<String> {
+    let mut search_from = 0;
+    while let Some(rel) = table[search_from..].find(key) {
+        let idx = search_from + rel;
+        let prev_ok = idx == 0
+            || !table.as_bytes()[idx - 1].is_ascii_alphanumeric()
+                && table.as_bytes()[idx - 1] != b'_';
+        let after = &table[idx + key.len()..];
+        let next_ok = after
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_whitespace() || *b == b'=');
+        if prev_ok && next_ok {
+            let trimmed = after.trim_start();
+            if let Some(after_eq) = trimmed.strip_prefix('=') {
+                let after_eq = after_eq.trim_start();
+                if let Some(stripped) = after_eq.strip_prefix('"') {
+                    if let Some(end) = stripped.find('"') {
+                        return Some(stripped[..end].to_string());
+                    }
+                }
+            }
+        }
+        search_from = idx + key.len();
+    }
+    None
+}
+
 fn parse_syathir_version_from_cargo_toml(content: &str) -> Option<String> {
     for line in content.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with('#') {
             continue;
         }
-        let Some(rest) = trimmed
-            .strip_prefix("syathir ")
-            .or_else(|| trimmed.strip_prefix("syathir="))
-        else {
+        let Some((lhs, rhs)) = trimmed.split_once('=') else {
             continue;
         };
-        let rest = rest.trim().trim_start_matches('=').trim();
+        if lhs.trim() != "syathir" {
+            continue;
+        }
+        let rest = rhs.trim();
         if let Some(stripped) = rest.strip_prefix('"') {
             if let Some(end) = stripped.find('"') {
-                let ver = stripped[..end].trim().trim_start_matches(['^', '~', '=']);
+                let ver = stripped[..end]
+                    .trim()
+                    .trim_start_matches(['^', '~', '=', '>', '<', ' ']);
                 if !ver.is_empty() {
                     return Some(ver.to_string());
                 }
             }
-        } else if let Some(idx) = rest.find("version") {
-            let after = rest[idx + "version".len()..].trim();
-            if let Some(after_eq) = after.strip_prefix('=') {
-                let after_eq = after_eq.trim();
-                if let Some(stripped) = after_eq.strip_prefix('"') {
-                    if let Some(end) = stripped.find('"') {
-                        let ver = stripped[..end].trim().trim_start_matches(['^', '~', '=']);
-                        if !ver.is_empty() {
-                            return Some(ver.to_string());
-                        }
-                    }
-                }
+        } else if let Some(ver) = extract_toml_inline_str(rest, "version") {
+            let clean = ver
+                .trim()
+                .trim_start_matches(['^', '~', '=', '>', '<', ' ']);
+            if !clean.is_empty() {
+                return Some(clean.to_string());
+            }
+        } else if let Some(tag) = extract_toml_inline_str(rest, "tag") {
+            let clean = tag.trim().trim_start_matches(['v', 'V']);
+            if !clean.is_empty() {
+                return Some(clean.to_string());
             }
         }
     }
@@ -714,10 +743,19 @@ version = "3.2.0"
 
         let toml = r#"
 [dependencies]
-syathir = { version = "^3.2.0", features = ["orm"] }
+syathir = { version = ">=3.2.0", features = ["orm"] }
 "#;
         assert_eq!(
             parse_syathir_version_from_cargo_toml(toml).as_deref(),
+            Some("3.2.0")
+        );
+
+        let git_tag_toml = r#"
+[dependencies]
+syathir = { git = "https://github.com/HarryFtrh/syathir.git", tag = "v3.2.0", features = ["inertia"] }
+"#;
+        assert_eq!(
+            parse_syathir_version_from_cargo_toml(git_tag_toml).as_deref(),
             Some("3.2.0")
         );
 

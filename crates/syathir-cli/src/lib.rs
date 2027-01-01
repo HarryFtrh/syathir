@@ -202,11 +202,14 @@ fn resolve_cli_target_path(args: &[String]) -> Option<PathBuf> {
     let mut i = 1;
     while i < args.len() {
         let arg = &args[i];
+        if arg == "--" {
+            break;
+        }
         if let Some(val) = arg.strip_prefix("--path=") {
             if !val.is_empty() {
                 return Some(PathBuf::from(val));
             }
-        } else if (arg == "--path" || arg == "-p") && i + 1 < args.len() {
+        } else if arg == "--path" && i + 1 < args.len() {
             return Some(PathBuf::from(&args[i + 1]));
         }
         i += 1;
@@ -222,7 +225,10 @@ pub fn run() -> Result<()> {
     }
     let target_root = resolve_cli_target_path(&args);
     let cli = Cli::parse_from(args);
-    if !matches!(cli.command, Commands::Lsp | Commands::Doctor { .. }) {
+    if !matches!(
+        cli.command,
+        Commands::About | Commands::Lsp | Commands::Doctor { .. } | Commands::New { .. }
+    ) {
         if let Some(root) = target_root {
             commands::doctor::warn_if_cli_version_mismatched(&root);
         }

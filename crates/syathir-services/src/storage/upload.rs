@@ -328,6 +328,21 @@ impl UploadedFile {
         }
     }
 
+    /// Async wrapper around [`Self::write_to_within`] that offloads filesystem confinement,
+    /// directory creation, and file copy onto Tokio's blocking thread pool.
+    pub async fn write_to_within_async(
+        &self,
+        base_dir: impl Into<PathBuf>,
+        relative_path: impl Into<String>,
+    ) -> Result<PathBuf> {
+        let this = self.clone();
+        let base_dir = base_dir.into();
+        let relative_path = relative_path.into();
+        tokio::task::spawn_blocking(move || this.write_to_within(&base_dir, &relative_path))
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Upload write task panicked: {e}")))?
+    }
+
     /// Safely writes the uploaded file to `relative_path` strictly confined within `base_dir`.
     ///
     /// Rejects empty paths, null bytes, absolute paths (leading `/` or `\`), parent-directory

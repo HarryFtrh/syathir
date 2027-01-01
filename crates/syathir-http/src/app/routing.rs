@@ -419,10 +419,9 @@ async fn serve_upload_file(root: &std::path::Path, raw_rel_path: &str) -> axum::
         return (StatusCode::PAYLOAD_TOO_LARGE, "File exceeds size limit").into_response();
     }
 
-    let path_for_read = canon_file.clone();
-    let read_res = tokio::task::spawn_blocking(move || {
-        use std::io::Read;
-        let file = syathir_core::open_file_nofollow(&path_for_read)?;
+    let path_for_open = canon_file.clone();
+    let open_res = tokio::task::spawn_blocking(move || {
+        let file = syathir_core::open_file_nofollow(&path_for_open)?;
         let meta = file.metadata()?;
         if meta.file_type().is_symlink() || !meta.is_file() {
             return Err(std::io::Error::new(
@@ -430,33 +429,59 @@ async fn serve_upload_file(root: &std::path::Path, raw_rel_path: &str) -> axum::
                 "not a regular file",
             ));
         }
-        let mut buf = Vec::new();
-        file.take(max_bytes.saturating_add(1))
-            .read_to_end(&mut buf)?;
-        if (buf.len() as u64) > max_bytes {
+        let len = meta.len();
+        if len > max_bytes {
             return Err(std::io::Error::other("size_exceeded"));
         }
-        Ok(buf)
+        Ok((file, len))
     })
     .await;
 
-    let bytes = match read_res {
-        Ok(Ok(b)) => b,
+    let (std_file, file_len) = match open_res {
+        Ok(Ok(pair)) => pair,
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::PermissionDenied => {
             return (StatusCode::FORBIDDEN, "Forbidden").into_response();
         }
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
             return (StatusCode::NOT_FOUND, "Not Found").into_response();
         }
+        Ok(Err(e)) if e.to_string() == "size_exceeded" => {
+            return (StatusCode::PAYLOAD_TOO_LARGE, "File exceeds size limit").into_response();
+        }
         _ => return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to read file").into_response(),
     };
+
+    let async_file = tokio::fs::File::from_std(std_file);
+    let stream = futures_util::stream::try_unfold(
+        (async_file, 0u64, max_bytes),
+        |(mut file, mut sent, limit)| async move {
+            use tokio::io::AsyncReadExt;
+            let remaining = limit.saturating_sub(sent);
+            if remaining == 0 {
+                return Ok::<_, std::io::Error>(None);
+            }
+            let chunk_cap = remaining.min(64 * 1024) as usize;
+            let mut buf = vec![0u8; chunk_cap];
+            let n = file.read(&mut buf).await?;
+            if n == 0 {
+                return Ok(None);
+            }
+            buf.truncate(n);
+            sent = sent.saturating_add(n as u64);
+            Ok(Some((axum::body::Bytes::from(buf), (file, sent, limit))))
+        },
+    );
 
     let ext = canon_file
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("");
     let safe_hdrs = crate::security::safe_upload_headers(ext);
-    let mut resp = (StatusCode::OK, bytes).into_response();
+    let mut resp = (StatusCode::OK, axum::body::Body::from_stream(stream)).into_response();
+    if let Ok(len_val) = HeaderValue::from_str(&file_len.to_string()) {
+        resp.headers_mut()
+            .insert(axum::http::header::CONTENT_LENGTH, len_val);
+    }
     for (name, val) in safe_hdrs {
         resp.headers_mut()
             .insert(name, HeaderValue::from_static(val));

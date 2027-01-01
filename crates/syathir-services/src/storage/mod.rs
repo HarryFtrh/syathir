@@ -145,7 +145,13 @@ fn dev_storage_fallback_secret() -> String {
     static DEV_STORAGE_KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
     let bytes = DEV_STORAGE_KEY.get_or_init(|| {
         let mut buf = [0u8; 32];
-        getrandom::fill(&mut buf).expect("OS CSPRNG unavailable for ephemeral dev storage key");
+        if let Err(e) = getrandom::fill(&mut buf) {
+            tracing::error!(error = %e, "OS CSPRNG unavailable for ephemeral dev storage key");
+            let u1 = uuid::Uuid::new_v4();
+            let u2 = uuid::Uuid::new_v4();
+            buf[..16].copy_from_slice(u1.as_bytes());
+            buf[16..].copy_from_slice(u2.as_bytes());
+        }
         buf
     });
     hex::encode(bytes)
