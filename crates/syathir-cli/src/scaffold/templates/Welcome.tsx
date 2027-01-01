@@ -111,8 +111,9 @@ const SYATHIR_FAVICON =
 
 const WELCOME_STYLES = `
 .lamp-reveal-layer { transition: clip-path 1.85s cubic-bezier(0.16, 1, 0.3, 1), opacity 1.3s cubic-bezier(0.16, 1, 0.3, 1); }
-.lamp-hidden { clip-path: circle(0px at calc(100% - 76px) calc(100% - 295px)); opacity: 0; }
-.lamp-revealed { clip-path: circle(165% at calc(100% - 76px) calc(100% - 295px)); opacity: 1; }
+.lamp-hidden { clip-path: circle(0px at calc(100% - 48px) calc(100% - 175px)); opacity: 0; }
+.lamp-revealed { clip-path: circle(175% at calc(100% - 48px) calc(100% - 175px)); opacity: 1; }
+@media (min-width: 640px) { .lamp-hidden { clip-path: circle(0px at calc(100% - 76px) calc(100% - 295px)); } .lamp-revealed { clip-path: circle(165% at calc(100% - 76px) calc(100% - 295px)); } }
 .earth-globe { background: radial-gradient(ellipse 55% 22% at 50% 0%, #1e3a8a 0%, #0b1530 26%, #050814 55%, #020307 100%); border-top: 1.5px solid rgba(147, 197, 253, 0.55); }
 .cord-idle-sway { animation: idleSway 5.5s ease-in-out infinite; }
 @keyframes idleSway { 0%, 100% { transform: rotate(-1.4deg); } 50% { transform: rotate(1.4deg); } }
@@ -129,8 +130,10 @@ const WELCOME_STYLES = `
 .glass-btn { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12); }
 .cta-shimmer::after { content: ''; position: absolute; inset: 0; transform: translateX(-120%) skewX(-20deg); background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.4), transparent); transition: transform 0.85s cubic-bezier(0.16, 1, 0.3, 1); }
 .cta-shimmer:hover::after { transform: translateX(130%) skewX(-20deg); }
-.astrolabe-scene { width: 320px; height: 348px; perspective: 1100px; display: flex; align-items: center; justify-content: center; }
-.astrolabe-rig { position: relative; width: 310px; height: 338px; transform-style: preserve-3d; transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1); }
+.astrolabe-scene { width: 245px; height: 266px; perspective: 1100px; display: flex; align-items: center; justify-content: center; }
+.astrolabe-rig { position: relative; width: 236px; height: 258px; transform-style: preserve-3d; transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1); }
+@media (min-width: 640px) { .astrolabe-scene { width: 295px; height: 320px; } .astrolabe-rig { width: 286px; height: 312px; } }
+@media (min-width: 1024px) { .astrolabe-scene { width: 320px; height: 348px; } .astrolabe-rig { width: 310px; height: 338px; } }
 .astro-layer { position: absolute; inset: 0; pointer-events: none; transform-style: preserve-3d; }
 .layer-mater { transform: translateZ(0px); }
 .layer-tympan { transform: translateZ(7px); }
@@ -488,9 +491,9 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
               </div>
             </div>
 
-            <div className="earth-horizon-wrap absolute inset-x-0 bottom-0 h-[25vh] min-h-[170px]">
+            <div className="earth-horizon-wrap absolute inset-x-0 bottom-0 h-[18vh] min-h-[120px] sm:h-[24vh] sm:min-h-[165px]">
               <div
-                className="earth-globe relative left-1/2 top-8 mx-auto h-[1800px] w-[1800px] -translate-x-1/2 overflow-hidden rounded-full transition-shadow duration-1000"
+                className="earth-globe relative left-1/2 top-6 mx-auto h-[1400px] w-[1400px] -translate-x-1/2 overflow-hidden rounded-full transition-shadow duration-1000 sm:top-8 sm:h-[1800px] sm:w-[1800px]"
                 style={{
                   boxShadow: earthSolar.isDay
                     ? '0 -6px 38px 4px rgba(96, 165, 250, 0.55), 0 -22px 95px 12px rgba(251, 191, 36, 0.25), inset 0 18px 50px rgba(147, 197, 253, 0.42)'
@@ -519,7 +522,7 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
             <div className="absolute inset-0 bg-gradient-to-b from-[#040509]/50 via-transparent to-[#040509]/35" />
           </div>
 
-          <div className="relative z-10 mx-auto flex min-h-screen max-w-6xl flex-col px-6 py-7 pr-20 lg:px-10 lg:pr-28">
+          <div className="relative z-10 mx-auto flex min-h-screen max-w-6xl flex-col px-5 py-5 pb-44 sm:px-6 sm:py-7 sm:pb-12 sm:pr-28 lg:px-10 lg:pr-32">
             <header className="flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-amber-400/25 bg-amber-500/10 text-amber-300 shadow-[0_0_24px_-6px_rgba(245,158,11,0.45)] backdrop-blur-sm">
@@ -601,12 +604,12 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
 
               <section className="relative flex flex-col items-center justify-center lg:col-span-6">
                 <div
-                  className="relative flex h-[360px] w-[360px] cursor-pointer items-center justify-center"
+                  className="relative flex h-[265px] w-[265px] cursor-pointer items-center justify-center sm:h-[325px] sm:w-[325px] lg:h-[360px] lg:w-[360px]"
                   onMouseMove={onAstroMove}
                   onMouseLeave={onAstroLeave}
                   onClick={() => setPulseKey((k) => k + 1)}
                 >
-                  <div className="celestial-rays rays-dark pointer-events-none absolute h-80 w-80 rounded-full opacity-35 blur-md" />
+                  <div className="celestial-rays rays-dark pointer-events-none absolute h-60 w-60 rounded-full opacity-35 blur-md sm:h-72 sm:w-72 lg:h-80 lg:w-80" />
                   {pulseKey > 0 && (
                     <>
                       <div key={`p1-${pulseKey}`} className="astro-pulse pointer-events-none absolute h-24 w-24 rounded-full border border-amber-300/80" />
@@ -761,7 +764,7 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
                   </div>
                 </div>
 
-                <div className="mt-2 flex items-center gap-3.5 font-mono text-[10.5px] tracking-wider text-zinc-400/80">
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 font-mono text-[10px] tracking-wider text-zinc-400/80 sm:text-[10.5px]">
                   <button
                     type="button"
                     title="Click to cycle city (Jakarta / Los Angeles / Makkah / Tokyo)"
@@ -782,21 +785,21 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
         </div>
 
         {/* VINTAGE STANDING BRASS FLOOR LAMP */}
-        <div className="fixed bottom-2 right-2 z-50 flex flex-col items-center select-none sm:bottom-3 sm:right-6">
+        <div className="fixed bottom-1.5 right-1.5 z-50 flex flex-col items-center select-none sm:bottom-3 sm:right-5">
           <div className="relative flex flex-col items-center">
             <div
-              className={`pointer-events-none absolute left-1/2 top-24 h-56 w-64 -translate-x-1/2 rounded-full blur-2xl transition-all duration-[1500ms] ${isLit ? 'scale-100 opacity-95' : 'scale-50 opacity-0'}`}
+              className={`pointer-events-none absolute left-1/2 top-[22%] h-36 w-40 -translate-x-1/2 rounded-full blur-2xl transition-all duration-[1500ms] sm:h-52 sm:w-60 ${isLit ? 'scale-100 opacity-95' : 'scale-50 opacity-0'}`}
               style={{
                 background:
                   'radial-gradient(ellipse at 50% 0%, rgba(254, 240, 138, 0.55), rgba(245, 158, 11, 0.22) 52%, transparent 80%)',
               }}
             />
             <div
-              className={`pointer-events-none absolute bottom-0 left-1/2 h-5 w-28 -translate-x-1/2 rounded-full blur-md transition-opacity duration-1000 ${isLit ? 'opacity-65' : 'opacity-15'}`}
+              className={`pointer-events-none absolute bottom-0 left-1/2 h-4 w-20 -translate-x-1/2 rounded-full blur-md transition-opacity duration-1000 sm:h-5 sm:w-28 ${isLit ? 'opacity-65' : 'opacity-15'}`}
               style={{ background: 'radial-gradient(ellipse, rgba(251, 191, 36, 0.45), transparent 72%)' }}
             />
 
-            <svg className="pointer-events-none h-[360px] w-[134px] drop-shadow-[0_14px_24px_rgba(0,0,0,0.85)] sm:h-[410px] sm:w-[148px]" viewBox="0 0 140 410" fill="none" aria-hidden="true">
+            <svg className="pointer-events-none h-[245px] w-[88px] drop-shadow-[0_14px_24px_rgba(0,0,0,0.85)] sm:h-[345px] sm:w-[126px] lg:h-[410px] lg:w-[148px]" viewBox="0 0 140 410" fill="none" aria-hidden="true">
               <defs>
                 <linearGradient id="brass-metal" x1="48" y1="0" x2="92" y2="0" gradientUnits="userSpaceOnUse">
                   <stop offset="0%" stopColor={isLit ? '#452408' : '#17110b'} />
@@ -923,7 +926,7 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
               tabIndex={0}
               aria-checked={isLit}
               aria-label="Pull vintage lamp chain"
-              className={`group absolute left-[63.5%] top-[109px] z-50 flex origin-top cursor-grab flex-col items-center focus:outline-none active:cursor-grabbing ${cordSwing ? 'cord-pendulum' : !isDraggingCord ? 'cord-idle-sway' : ''}`}
+              className={`group absolute left-[63.5%] top-[27.2%] z-50 flex origin-top cursor-grab flex-col items-center focus:outline-none active:cursor-grabbing ${cordSwing ? 'cord-pendulum' : !isDraggingCord ? 'cord-idle-sway' : ''}`}
               onPointerDown={onCordPointerDown}
               onPointerMove={onCordPointerMove}
               onPointerUp={onCordPointerUp}

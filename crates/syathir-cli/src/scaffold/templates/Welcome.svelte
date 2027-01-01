@@ -405,9 +405,9 @@
         </div>
       </div>
 
-      <div class="earth-horizon-wrap absolute inset-x-0 bottom-0 h-[25vh] min-h-[170px]">
+      <div class="earth-horizon-wrap absolute inset-x-0 bottom-0 h-[18vh] min-h-[120px] sm:h-[24vh] sm:min-h-[165px]">
         <div
-          class="earth-globe relative left-1/2 top-8 mx-auto h-[1800px] w-[1800px] -translate-x-1/2 overflow-hidden rounded-full transition-shadow duration-1000"
+          class="earth-globe relative left-1/2 top-6 mx-auto h-[1400px] w-[1400px] -translate-x-1/2 overflow-hidden rounded-full transition-shadow duration-1000 sm:top-8 sm:h-[1800px] sm:w-[1800px]"
           style="box-shadow: {earthSolar.isDay ? '0 -6px 38px 4px rgba(96, 165, 250, 0.55), 0 -22px 95px 12px rgba(251, 191, 36, 0.25), inset 0 18px 50px rgba(147, 197, 253, 0.42)' : '0 -5px 32px 2px rgba(59, 130, 246, 0.40), 0 -18px 75px 6px rgba(30, 58, 138, 0.35), inset 0 14px 40px rgba(96, 165, 250, 0.28)'};"
         >
           <div
@@ -428,7 +428,7 @@
       <div class="absolute inset-0 bg-gradient-to-b from-[#040509]/50 via-transparent to-[#040509]/35"></div>
     </div>
 
-    <div class="relative z-10 mx-auto flex min-h-screen max-w-6xl flex-col px-6 py-7 pr-20 lg:px-10 lg:pr-28">
+    <div class="relative z-10 mx-auto flex min-h-screen max-w-6xl flex-col px-5 py-5 pb-44 sm:px-6 sm:py-7 sm:pb-12 sm:pr-28 lg:px-10 lg:pr-32">
       <header class="flex items-center justify-between">
         <div class="flex items-center gap-3">
           <div class="flex h-9 w-9 items-center justify-center rounded-xl border border-amber-400/25 bg-amber-500/10 text-amber-300 shadow-[0_0_24px_-6px_rgba(245,158,11,0.45)] backdrop-blur-sm">
@@ -515,13 +515,13 @@
             role="button"
             tabindex="0"
             aria-label="Interactive 3D Astrolabe"
-            class="relative flex h-[360px] w-[360px] cursor-pointer items-center justify-center focus:outline-none"
+            class="relative flex h-[265px] w-[265px] cursor-pointer items-center justify-center focus:outline-none sm:h-[325px] sm:w-[325px] lg:h-[360px] lg:w-[360px]"
             onmousemove={onAstroMove}
             onmouseleave={onAstroLeave}
             onclick={pulseAstrolabe}
             onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && pulseAstrolabe()}
           >
-            <div class="celestial-rays rays-dark pointer-events-none absolute h-80 w-80 rounded-full opacity-35 blur-md"></div>
+            <div class="celestial-rays rays-dark pointer-events-none absolute h-60 w-60 rounded-full opacity-35 blur-md sm:h-72 sm:w-72 lg:h-80 lg:w-80"></div>
 
             {#if pulseKey > 0}
               {#key pulseKey}
@@ -674,7 +674,7 @@
             </div>
           </div>
 
-          <div class="mt-2 flex items-center gap-3.5 font-mono text-[10.5px] tracking-wider text-zinc-400/80">
+          <div class="mt-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 font-mono text-[10px] tracking-wider text-zinc-400/80 sm:text-[10.5px]">
             <button
               type="button"
               title="Click to cycle city (Jakarta / Los Angeles / Makkah / Tokyo)"
@@ -693,18 +693,18 @@
   </div>
 
   <!-- VINTAGE STANDING BRASS FLOOR LAMP -->
-  <div class="fixed bottom-2 right-2 z-50 flex flex-col items-center select-none sm:bottom-3 sm:right-6">
+  <div class="fixed bottom-1.5 right-1.5 z-50 flex flex-col items-center select-none sm:bottom-3 sm:right-5">
     <div class="relative flex flex-col items-center">
       <div
-        class="pointer-events-none absolute left-1/2 top-24 h-56 w-64 -translate-x-1/2 rounded-full blur-2xl transition-all duration-[1500ms] {isLit ? 'scale-100 opacity-95' : 'scale-50 opacity-0'}"
+        class="pointer-events-none absolute left-1/2 top-[22%] h-36 w-40 -translate-x-1/2 rounded-full blur-2xl transition-all duration-[1500ms] sm:h-52 sm:w-60 {isLit ? 'scale-100 opacity-95' : 'scale-50 opacity-0'}"
         style="background: radial-gradient(ellipse at 50% 0%, rgba(254, 240, 138, 0.55), rgba(245, 158, 11, 0.22) 52%, transparent 80%);"
       ></div>
       <div
-        class="pointer-events-none absolute bottom-0 left-1/2 h-5 w-28 -translate-x-1/2 rounded-full blur-md transition-opacity duration-1000 {isLit ? 'opacity-65' : 'opacity-15'}"
+        class="pointer-events-none absolute bottom-0 left-1/2 h-4 w-20 -translate-x-1/2 rounded-full blur-md transition-opacity duration-1000 sm:h-5 sm:w-28 {isLit ? 'opacity-65' : 'opacity-15'}"
         style="background: radial-gradient(ellipse, rgba(251, 191, 36, 0.45), transparent 72%);"
       ></div>
 
-      <svg class="pointer-events-none h-[360px] w-[134px] drop-shadow-[0_14px_24px_rgba(0,0,0,0.85)] sm:h-[410px] sm:w-[148px]" viewBox="0 0 140 410" fill="none" aria-hidden="true">
+      <svg class="pointer-events-none h-[245px] w-[88px] drop-shadow-[0_14px_24px_rgba(0,0,0,0.85)] sm:h-[345px] sm:w-[126px] lg:h-[410px] lg:w-[148px]" viewBox="0 0 140 410" fill="none" aria-hidden="true">
         <defs>
           <linearGradient id="brass-metal" x1="48" y1="0" x2="92" y2="0" gradientUnits="userSpaceOnUse">
             <stop offset="0%" stop-color={isLit ? '#452408' : '#17110b'} />
@@ -827,7 +827,7 @@
         tabindex="0"
         aria-checked={isLit}
         aria-label="Pull vintage lamp chain"
-        class="group absolute left-[63.5%] top-[109px] z-50 flex origin-top cursor-grab flex-col items-center focus:outline-none active:cursor-grabbing {cordSwing ? 'cord-pendulum' : !isDraggingCord ? 'cord-idle-sway' : ''}"
+        class="group absolute left-[63.5%] top-[27.2%] z-50 flex origin-top cursor-grab flex-col items-center focus:outline-none active:cursor-grabbing {cordSwing ? 'cord-pendulum' : !isDraggingCord ? 'cord-idle-sway' : ''}"
         onpointerdown={onCordPointerDown}
         onpointermove={onCordPointerMove}
         onpointerup={onCordPointerUp}
@@ -879,12 +879,16 @@
     transition: clip-path 1.85s cubic-bezier(0.16, 1, 0.3, 1), opacity 1.3s cubic-bezier(0.16, 1, 0.3, 1);
   }
   .lamp-hidden {
-    clip-path: circle(0px at calc(100% - 76px) calc(100% - 295px));
+    clip-path: circle(0px at calc(100% - 48px) calc(100% - 175px));
     opacity: 0;
   }
   .lamp-revealed {
-    clip-path: circle(165% at calc(100% - 76px) calc(100% - 295px));
+    clip-path: circle(175% at calc(100% - 48px) calc(100% - 175px));
     opacity: 1;
+  }
+  @media (min-width: 640px) {
+    .lamp-hidden { clip-path: circle(0px at calc(100% - 76px) calc(100% - 295px)); }
+    .lamp-revealed { clip-path: circle(165% at calc(100% - 76px) calc(100% - 295px)); }
   }
   .earth-globe {
     background: radial-gradient(ellipse 55% 22% at 50% 0%, #1e3a8a 0%, #0b1530 26%, #050814 55%, #020307 100%);
@@ -942,8 +946,16 @@
     transition: transform 0.85s cubic-bezier(0.16, 1, 0.3, 1);
   }
   :global(.cta-shimmer:hover::after) { transform: translateX(130%) skewX(-20deg); }
-  .astrolabe-scene { width: 320px; height: 348px; perspective: 1100px; display: flex; align-items: center; justify-content: center; }
-  .astrolabe-rig { position: relative; width: 310px; height: 338px; transform-style: preserve-3d; transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1); }
+  .astrolabe-scene { width: 245px; height: 266px; perspective: 1100px; display: flex; align-items: center; justify-content: center; }
+  .astrolabe-rig { position: relative; width: 236px; height: 258px; transform-style: preserve-3d; transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1); }
+  @media (min-width: 640px) {
+    .astrolabe-scene { width: 295px; height: 320px; }
+    .astrolabe-rig { width: 286px; height: 312px; }
+  }
+  @media (min-width: 1024px) {
+    .astrolabe-scene { width: 320px; height: 348px; }
+    .astrolabe-rig { width: 310px; height: 338px; }
+  }
   .astro-layer { position: absolute; inset: 0; pointer-events: none; transform-style: preserve-3d; }
   .layer-mater { transform: translateZ(0px); }
   .layer-tympan { transform: translateZ(7px); }
