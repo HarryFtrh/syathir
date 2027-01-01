@@ -879,6 +879,12 @@ mod tests {
         assert!(svelte_pkg.contains("@lucide/svelte"));
         assert!(!svelte_pkg.contains("@sveltejs/kit"));
         assert!(!svelte_pkg.contains("@sveltejs/adapter-static"));
+        assert!(svelte_app.join("tsconfig.json").is_file());
+        let svelte_tsconfig = fs::read_to_string(svelte_app.join("tsconfig.json")).unwrap();
+        assert!(svelte_tsconfig.contains("\"@/*\": [\"./web/*\"]"));
+        assert!(svelte_tsconfig.contains("\"#lib/*\": [\"./web/lib/*\"]"));
+        assert!(vue_app.join("tsconfig.json").is_file());
+        assert!(vue_app.join("web/env.d.ts").is_file());
         let svelte_vite = fs::read_to_string(svelte_app.join("vite.config.js")).unwrap();
         assert!(svelte_vite.contains("#lib"));
     }

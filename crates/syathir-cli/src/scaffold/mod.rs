@@ -479,6 +479,7 @@ async fn main() -> Result<()> {{
     "autoprefixer": "^10.4.19",
     "svelte": "^5.0.0",
     "tailwindcss": "^3.4.4",
+    "typescript": "^5.7.0",
     "vite": "^5.3.0"
   }}
 }}
@@ -610,6 +611,7 @@ export default {
     "@vitejs/plugin-vue": "^5.0.0",
     "autoprefixer": "^10.4.19",
     "tailwindcss": "^3.4.4",
+    "typescript": "^5.7.0",
     "vite": "^5.3.0",
     "vue": "^3.4.30"
   }}
@@ -664,6 +666,7 @@ export default {
         if let Some(ui_template) = vexa_ui_template {
             vexa::pull_vexa_ui_into_inertia(ui_template, &root, &slug)?;
         }
+        write_inertia_tsconfig(&root, is_svelte, is_react, vexa_ui_template.is_some())?;
     }
 
     fs::create_dir_all(src.join("modules"))?;
@@ -902,6 +905,66 @@ model User {
         "  * Security check: run `syathir doctor` (checks .env git hygiene & cargo-audit CVEs).\n"
     );
     root_guard.disarm();
+    Ok(())
+}
+
+fn write_inertia_tsconfig(
+    root: &Path,
+    is_svelte: bool,
+    is_react: bool,
+    has_vexa_ui: bool,
+) -> Result<()> {
+    let jsx_line = if is_react {
+        "    \"jsx\": \"react-jsx\",\n"
+    } else if !is_svelte {
+        "    \"jsx\": \"preserve\",\n"
+    } else {
+        ""
+    };
+    let paths_block = if is_svelte && has_vexa_ui {
+        "      \"@/*\": [\"./web/*\"],\n      \"#lib/*\": [\"./web/lib/*\"]"
+    } else {
+        "      \"@/*\": [\"./web/*\"]"
+    };
+    let include_block = if is_react {
+        "[\"web/**/*.ts\", \"web/**/*.d.ts\", \"web/**/*.tsx\"]"
+    } else if is_svelte {
+        "[\"web/**/*.ts\", \"web/**/*.d.ts\", \"web/**/*.svelte\"]"
+    } else {
+        "[\"web/**/*.ts\", \"web/**/*.d.ts\", \"web/**/*.vue\"]"
+    };
+
+    fs::write(
+        root.join("tsconfig.json"),
+        format!(
+            r#"{{
+  "compilerOptions": {{
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "allowJs": true,
+{jsx_line}    "baseUrl": ".",
+    "paths": {{
+{paths_block}
+    }}
+  }},
+  "include": {include_block}
+}}
+"#
+        ),
+    )?;
+
+    let env_dts = if !is_svelte && !is_react {
+        "/// <reference types=\"vite/client\" />\n\ndeclare module '*.vue' {\n  import type { DefineComponent } from 'vue';\n  const component: DefineComponent<Record<string, unknown>, Record<string, unknown>, unknown>;\n  export default component;\n}\n"
+    } else {
+        "/// <reference types=\"vite/client\" />\n"
+    };
+    fs::write(root.join("web/env.d.ts"), env_dts)?;
     Ok(())
 }
 
