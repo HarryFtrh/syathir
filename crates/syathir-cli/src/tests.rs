@@ -38,8 +38,12 @@ fn test_new_app_creates_all_bins() {
     assert!(app_dir.join("schema.syathir").exists());
     assert!(app_dir.join("package.json").exists());
     assert!(app_dir.join("vite.config.js").exists());
-    assert!(app_dir.join("tailwind.config.js").exists());
-    assert!(app_dir.join("postcss.config.js").exists());
+    assert!(!app_dir.join("tailwind.config.js").exists());
+    assert!(!app_dir.join("postcss.config.js").exists());
+    let vite_cfg = fs::read_to_string(app_dir.join("vite.config.js")).unwrap();
+    assert!(vite_cfg.contains("@tailwindcss/vite"));
+    let app_css = fs::read_to_string(app_dir.join("web/app.css")).unwrap();
+    assert!(app_css.contains(r#"@import "tailwindcss";"#));
     assert!(app_dir.join("web/app.js").exists());
     assert!(app_dir.join("web/pages/Welcome.svelte").exists());
     assert!(app_dir.join("web/pages/Dashboard.svelte").exists());

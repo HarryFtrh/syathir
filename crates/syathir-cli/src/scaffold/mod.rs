@@ -481,18 +481,7 @@ async fn main() -> Result<()> {{
         fs::create_dir_all(&public_dir)?;
         fs::write(
             public_dir.join("favicon.svg"),
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
-  <defs>
-    <linearGradient id="syathir-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38bdf8" />
-      <stop offset="100%" stop-color="#818cf8" />
-    </linearGradient>
-  </defs>
-  <rect width="32" height="32" rx="8" fill="#090d16"/>
-  <path d="M8 22L16 6L24 22L16 18L8 22Z" fill="url(#syathir-grad)"/>
-  <circle cx="16" cy="14" r="2.5" fill="#ffffff" />
-</svg>
-"##,
+            include_str!("templates/favicon.svg"),
         )?;
         fs::write(public_dir.join("robots.txt"), "User-agent: *\nAllow: /\n")?;
     }
@@ -522,22 +511,22 @@ async fn main() -> Result<()> {{
     "knip": "knip"
   }},
   "devDependencies": {{
-    "@eslint/js": "^9.18.0",
-    "@inertiajs/svelte": "^2.0.0",
-    "@sveltejs/vite-plugin-svelte": "^4.0.0",
-    "autoprefixer": "^10.4.19",
-    "eslint": "^9.18.0",
+    "@eslint/js": "^10.0.1",
+    "@inertiajs/svelte": "^3.12.0",
+    "@sveltejs/vite-plugin-svelte": "^6.0.0",
+    "@tailwindcss/vite": "^4.1.0",
+    "eslint": "^10.17.0",
+    "eslint-plugin-svelte": "^3.0.0",
     "globals": "^16.0.0",
-    "eslint-plugin-svelte": "^2.46.0",
-    "knip": "^5.43.0",
-    "prettier": "^3.4.2",
-    "prettier-plugin-svelte": "^3.3.2",
-    "svelte": "^5.0.0",
+    "knip": "^6.59.0",
+    "prettier": "^3.10.3",
+    "prettier-plugin-svelte": "^3.4.0",
+    "svelte": "^5.25.0",
     "svelte-check": "^4.1.0",
-    "tailwindcss": "^3.4.4",
-    "typescript": "^5.7.0",
-    "typescript-eslint": "^8.20.0",
-    "vite": "^5.3.0"
+    "tailwindcss": "^4.3.5",
+    "typescript": "^6.0.0",
+    "typescript-eslint": "^8.79.0",
+    "vite": "^8.4.6"
   }}
 }}
 "#
@@ -548,10 +537,11 @@ async fn main() -> Result<()> {{
             root.join("vite.config.js"),
             r"import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
 import { fileURLToPath, URL } from 'node:url';
 
 export default defineConfig({
-  plugins: [svelte()],
+  plugins: [svelte(), tailwindcss()],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./web', import.meta.url)),
@@ -566,21 +556,6 @@ export default defineConfig({
     },
   },
 });
-",
-        )?;
-
-        fs::write(
-            root.join("tailwind.config.js"),
-            r"/** @type {import('tailwindcss').Config} */
-export default {
-  content: [
-    './web/**/*.{svelte,js,ts}',
-  ],
-  theme: {
-    extend: {},
-  },
-  plugins: [],
-};
 ",
         )?;
     } else if is_react {
@@ -602,23 +577,23 @@ export default {
     "knip": "knip"
   }},
   "devDependencies": {{
-    "@eslint/js": "^9.18.0",
-    "@inertiajs/react": "^2.0.0",
-    "@types/react": "^18.3.3",
-    "@types/react-dom": "^18.3.0",
-    "@vitejs/plugin-react": "^4.3.1",
-    "autoprefixer": "^10.4.19",
-    "eslint": "^9.18.0",
+    "@eslint/js": "^10.0.1",
+    "@inertiajs/react": "^3.12.0",
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^5.2.0",
     "globals": "^16.0.0",
-    "eslint-plugin-react-hooks": "^5.1.0",
-    "knip": "^5.43.0",
-    "prettier": "^3.4.2",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "tailwindcss": "^3.4.4",
-    "typescript": "^5.7.0",
-    "typescript-eslint": "^8.20.0",
-    "vite": "^5.3.0"
+    "knip": "^6.59.0",
+    "prettier": "^3.10.3",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^6.0.0",
+    "typescript-eslint": "^8.79.0",
+    "vite": "^8.4.6"
   }}
 }}
 "#
@@ -629,10 +604,11 @@ export default {
             root.join("vite.config.js"),
             r"import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import { fileURLToPath, URL } from 'node:url';
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./web', import.meta.url)),
@@ -647,21 +623,6 @@ export default defineConfig({
     },
   },
 });
-",
-        )?;
-
-        fs::write(
-            root.join("tailwind.config.js"),
-            r"/** @type {import('tailwindcss').Config} */
-export default {
-  content: [
-    './web/**/*.{js,ts,jsx,tsx}',
-  ],
-  theme: {
-    extend: {},
-  },
-  plugins: [],
-};
 ",
         )?;
     } else {
@@ -683,21 +644,21 @@ export default {
     "knip": "knip"
   }},
   "devDependencies": {{
-    "@eslint/js": "^9.18.0",
-    "@inertiajs/vue3": "^2.0.0",
-    "@vitejs/plugin-vue": "^5.0.0",
-    "autoprefixer": "^10.4.19",
-    "eslint": "^9.18.0",
+    "@eslint/js": "^10.0.1",
+    "@inertiajs/vue3": "^3.12.0",
+    "@tailwindcss/vite": "^4.1.0",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "eslint": "^10.17.0",
+    "eslint-plugin-vue": "^10.14.0",
     "globals": "^16.0.0",
-    "eslint-plugin-vue": "^9.32.0",
-    "knip": "^5.43.0",
-    "prettier": "^3.4.2",
-    "tailwindcss": "^3.4.4",
-    "typescript": "^5.7.0",
-    "typescript-eslint": "^8.20.0",
-    "vite": "^5.3.0",
-    "vue": "^3.4.30",
-    "vue-tsc": "^2.2.0"
+    "knip": "^6.59.0",
+    "prettier": "^3.10.3",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^6.0.0",
+    "typescript-eslint": "^8.79.0",
+    "vite": "^8.4.6",
+    "vue": "^3.5.48",
+    "vue-tsc": "^3.4.5"
   }}
 }}
 "#
@@ -708,10 +669,11 @@ export default {
             root.join("vite.config.js"),
             r"import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
+import tailwindcss from '@tailwindcss/vite';
 import { fileURLToPath, URL } from 'node:url';
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [vue(), tailwindcss()],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./web', import.meta.url)),
@@ -726,21 +688,6 @@ export default defineConfig({
     },
   },
 });
-",
-        )?;
-
-        fs::write(
-            root.join("tailwind.config.js"),
-            r"/** @type {import('tailwindcss').Config} */
-export default {
-  content: [
-    './web/**/*.{vue,js,ts,jsx,tsx}',
-  ],
-  theme: {
-    extend: {},
-  },
-  plugins: [],
-};
 ",
         )?;
     }
@@ -845,10 +792,6 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
     )?;
     if is_inertia {
         fs::create_dir_all(root.join("public"))?;
-        fs::write(
-            root.join("public/favicon.svg"),
-            include_str!("templates/favicon.svg"),
-        )?;
     }
 
     let pkg_ver = env!("CARGO_PKG_VERSION");

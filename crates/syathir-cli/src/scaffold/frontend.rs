@@ -4,17 +4,6 @@ use std::path::Path;
 use anyhow::Result;
 
 pub(super) fn scaffold_frontend_pages(root: &Path, is_svelte: bool, is_react: bool) -> Result<()> {
-    fs::write(
-        root.join("postcss.config.js"),
-        r"export default {
-  plugins: {
-    tailwindcss: {},
-    autoprefixer: {},
-  },
-};
-",
-    )?;
-
     let res_js = root.join("web");
     let res_pages = res_js.join("pages");
     let res_css = res_js.clone();
@@ -22,10 +11,7 @@ pub(super) fn scaffold_frontend_pages(root: &Path, is_svelte: bool, is_react: bo
     fs::create_dir_all(&res_pages)?;
     fs::create_dir_all(&res_css)?;
 
-    fs::write(
-        res_css.join("app.css"),
-        "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n",
-    )?;
+    fs::write(res_css.join("app.css"), "@import \"tailwindcss\";\n")?;
 
     if is_svelte {
         fs::write(

@@ -216,6 +216,7 @@ fn write_inertia_prettier(root: &Path, is_svelte: bool) -> Result<()> {
             ".svelte-kit/\n",
             "coverage/\n",
             "Cargo.lock\n",
+            "bun.lock\n",
             "package-lock.json\n",
             "pnpm-lock.yaml\n",
             ".syathir.lock\n",
