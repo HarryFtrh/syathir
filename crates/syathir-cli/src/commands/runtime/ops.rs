@@ -1,6 +1,6 @@
 use crate::*;
 
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+#[cfg(any(windows, test))]
 pub(crate) fn validate_windows_mklink_path(path: &Path) -> Result<()> {
     let raw = path.to_string_lossy();
     if raw.chars().any(|ch| {

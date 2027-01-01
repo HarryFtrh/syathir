@@ -87,7 +87,7 @@ impl std::fmt::Debug for OAuthCallbackRequest {
     }
 }
 
-#[cfg_attr(not(any(feature = "oauth", test)), allow(dead_code))]
+#[cfg(any(feature = "oauth", test))]
 pub(in crate::routes) fn oauth_subject_marker(subject_id: &str) -> String {
     let trimmed = subject_id.trim();
     if trimmed.len() <= 200 {
@@ -99,7 +99,7 @@ pub(in crate::routes) fn oauth_subject_marker(subject_id: &str) -> String {
     }
 }
 
-#[cfg_attr(not(any(feature = "oauth", test)), allow(dead_code))]
+#[cfg(any(feature = "oauth", test))]
 pub(in crate::routes) async fn resolve_oauth_user_login(
     auth: &Auth,
     state_store: &crate::OAuthStateStore,
@@ -163,7 +163,7 @@ pub(in crate::routes) async fn resolve_oauth_user_login(
     }
 }
 
-#[cfg_attr(not(any(feature = "oauth", test)), allow(dead_code))]
+#[cfg(any(feature = "oauth", test))]
 pub(in crate::routes) async fn finish_oauth_user_login(
     auth: &Auth,
     state_store: &crate::OAuthStateStore,

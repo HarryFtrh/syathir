@@ -369,7 +369,7 @@ pub(crate) fn is_cloud_metadata_ip(ip: &std::net::IpAddr) -> bool {
 /// Pre-validate a sidecar URL (`Inertia SSR`, `Gotenberg`) so literal cloud
 /// metadata IP URLs (which `reqwest`'s custom `dns_resolver` does not intercept)
 /// and metadata hostnames are always rejected before any connection is opened.
-#[cfg_attr(not(any(feature = "ssr", feature = "pdf", test)), allow(dead_code))]
+#[cfg(any(feature = "ssr", feature = "pdf", test))]
 pub(crate) fn validate_not_cloud_metadata_url(url: &str) -> Result<(), String> {
     let parsed = reqwest::Url::parse(url).map_err(|e| format!("Invalid sidecar URL: {e}"))?;
     let Some(host) = parsed.host_str() else {

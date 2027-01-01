@@ -9,14 +9,11 @@ use crate::search::query::{RawSearchResult, SearchQuery};
 
 /// Hidden payload field used to preserve the caller's original document ID
 /// when a tenant-scoped document is stored under a collision-free composite ID.
-#[cfg_attr(
-    not(any(
-        feature = "elasticsearch",
-        feature = "opensearch",
-        feature = "meilisearch"
-    )),
-    allow(dead_code)
-)]
+#[cfg(any(
+    feature = "elasticsearch",
+    feature = "opensearch",
+    feature = "meilisearch"
+))]
 pub(crate) const INTERNAL_DOC_ID_FIELD: &str = "_syathir_doc_id";
 
 #[cfg(any(

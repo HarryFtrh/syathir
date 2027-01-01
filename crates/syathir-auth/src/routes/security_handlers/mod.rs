@@ -4,7 +4,6 @@ mod passkey;
 mod totp;
 mod verify;
 
-#[cfg_attr(not(any(feature = "oauth", test)), allow(dead_code))]
 #[cfg(test)]
 pub(super) use oauth::{finish_oauth_user_login, resolve_oauth_user_login};
 pub use oauth::{oauth_authorize, oauth_callback, OAuthCallbackRequest};
