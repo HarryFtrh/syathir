@@ -386,8 +386,9 @@ impl IntoResponse for InertiaResponse {
                 .insert(header::VARY, HeaderValue::from_static("X-Inertia"));
             r
         } else {
+            let safe_script_json = escape_json_for_script(&json_str);
             let app_element = format!(
-                r#"<div id="app" data-page='{}'></div>"#,
+                r#"<script data-page="app" type="application/json">{safe_script_json}</script><div id="app" data-page='{}'></div>"#,
                 crate::security::escape_html(&json_str)
             );
             let mut html_content = if self.root_template.contains("@vite") {
@@ -417,4 +418,21 @@ impl IntoResponse for InertiaResponse {
         }
         res
     }
+}
+
+/// Escapes `<`, `>`, `&`, U+2028, and U+2029 so serialized JSON can be safely embedded
+/// inside `<script data-page="app" type="application/json">...</script>` (Inertia v3).
+fn escape_json_for_script(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for ch in json.chars() {
+        match ch {
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '&' => out.push_str("\\u0026"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            other => out.push(other),
+        }
+    }
+    out
 }
