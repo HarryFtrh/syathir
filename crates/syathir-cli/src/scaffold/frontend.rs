@@ -142,7 +142,7 @@ createInertiaApp({
         fs::write(
             res_auth.join("Login.svelte"),
             r#"<script>
-  let { errors = {}, canResetPassword = true, status = null } = $props();
+  let { status = null } = $props();
 
   let email = $state('');
   let password = $state('');
@@ -245,7 +245,9 @@ router.on('before', (event) => {
 
 createInertiaApp({
   resolve: (name) => {
-    const pages = import.meta.glob('./pages/**/*.tsx', { eager: true });
+    const pages = import.meta.glob<{ default: React.ComponentType }>('./pages/**/*.tsx', {
+      eager: true,
+    });
     return pages[`./pages/${name}.tsx`];
   },
   setup({ el, App, props }) {

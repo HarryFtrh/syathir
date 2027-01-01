@@ -378,7 +378,7 @@ pub(super) fn write_svelte_kit(res_js: &Path) -> Result<()> {
     <table class="min-w-full divide-y divide-slate-800 text-left text-sm">
       <thead class="bg-slate-900/80 text-xs uppercase tracking-wider text-slate-400">
         <tr>
-          {#each columns as col}
+          {#each columns as col (col.key)}
             <th
               class="px-4 py-3 {col.sortable ? 'cursor-pointer select-none hover:text-white' : ''}"
               onclick={() => col.sortable && toggleSort(col.key)}
@@ -394,9 +394,9 @@ pub(super) fn write_svelte_kit(res_js: &Path) -> Result<()> {
             <td colspan={columns.length} class="px-4 py-8 text-center text-slate-500">{emptyText}</td>
           </tr>
         {:else}
-          {#each filtered as row}
+          {#each filtered as row, rowIdx (row.id ?? rowIdx)}
             <tr class="hover:bg-slate-900/50">
-              {#each columns as col}
+              {#each columns as col (col.key)}
                 <td class="px-4 py-3">{row[col.key] ?? ''}</td>
               {/each}
             </tr>

@@ -1,6 +1,6 @@
 <script>
   import { onDestroy, onMount } from 'svelte';
-  import { inertia } from '@inertiajs/svelte';
+  import { Link } from '@inertiajs/svelte';
 
   let { title = 'Syathir', message = 'Precision in Motion' } = $props();
 
@@ -451,13 +451,12 @@
           >
             Docs
           </a>
-          <a
+          <Link
             href="/login"
-            use:inertia
             class="glass-btn rounded-full border border-white/[0.14] bg-white/[0.05] px-4 py-2 font-medium text-zinc-100 backdrop-blur-md transition-all duration-300 ease-out hover:-translate-y-px hover:border-amber-300/35 hover:bg-white/[0.1] hover:text-amber-100 hover:shadow-[0_8px_24px_-8px_rgba(251,191,36,0.3)] focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-300/60 active:translate-y-0"
           >
             Log in
-          </a>
+          </Link>
         </nav>
       </header>
 
@@ -477,14 +476,13 @@
           </p>
 
           <div class="mt-8 flex flex-wrap items-center gap-3.5">
-            <a
+            <Link
               href="/login"
-              use:inertia
               class="cta-primary cta-shimmer group relative inline-flex items-center gap-2.5 overflow-hidden rounded-full bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-6 py-3 text-sm font-semibold text-zinc-950 transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-0.5 hover:brightness-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/70 active:translate-y-0 active:scale-[0.985]"
             >
               <span>Start Building</span>
               <span class="inline-block transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:translate-x-1" aria-hidden="true">&rarr;</span>
-            </a>
+            </Link>
 
             <a
               href="https://github.com/HarryFtrh/syathir"
@@ -928,14 +926,14 @@
     12% { opacity: 0; transform: translate3d(-240px, 98px, 0) rotate(-22deg) scaleX(0.7); }
     100% { opacity: 0; transform: translate3d(-240px, 98px, 0) rotate(-22deg) scaleX(0.7); }
   }
-  .cta-primary {
+  :global(.cta-primary) {
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 12px 32px -10px rgba(251, 191, 36, 0.55);
   }
-  .cta-primary:hover {
+  :global(.cta-primary:hover) {
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 16px 38px -8px rgba(251, 191, 36, 0.72);
   }
-  .glass-btn { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12); }
-  .cta-shimmer::after {
+  :global(.glass-btn) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12); }
+  :global(.cta-shimmer::after) {
     content: '';
     position: absolute;
     inset: 0;
@@ -943,7 +941,7 @@
     background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.4), transparent);
     transition: transform 0.85s cubic-bezier(0.16, 1, 0.3, 1);
   }
-  .cta-shimmer:hover::after { transform: translateX(130%) skewX(-20deg); }
+  :global(.cta-shimmer:hover::after) { transform: translateX(130%) skewX(-20deg); }
   .astrolabe-scene { width: 320px; height: 348px; perspective: 1100px; display: flex; align-items: center; justify-content: center; }
   .astrolabe-rig { position: relative; width: 310px; height: 338px; transform-style: preserve-3d; transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1); }
   .astro-layer { position: absolute; inset: 0; pointer-events: none; transform-style: preserve-3d; }
