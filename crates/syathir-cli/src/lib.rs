@@ -198,16 +198,33 @@ fn run_queue_cmd(action: QueueCmd) -> Result<()> {
     Ok(())
 }
 
+fn resolve_cli_target_path(args: &[String]) -> Option<PathBuf> {
+    let mut i = 1;
+    while i < args.len() {
+        let arg = &args[i];
+        if let Some(val) = arg.strip_prefix("--path=") {
+            if !val.is_empty() {
+                return Some(PathBuf::from(val));
+            }
+        } else if (arg == "--path" || arg == "-p") && i + 1 < args.len() {
+            return Some(PathBuf::from(&args[i + 1]));
+        }
+        i += 1;
+    }
+    std::env::current_dir().ok()
+}
+
 pub fn run() -> Result<()> {
     let mut args: Vec<String> = std::env::args().collect();
 
     if args.len() > 1 && args[1] == "syathir" {
         args.remove(1);
     }
+    let target_root = resolve_cli_target_path(&args);
     let cli = Cli::parse_from(args);
     if !matches!(cli.command, Commands::Lsp | Commands::Doctor { .. }) {
-        if let Ok(cwd) = std::env::current_dir() {
-            commands::doctor::warn_if_cli_version_mismatched(&cwd);
+        if let Some(root) = target_root {
+            commands::doctor::warn_if_cli_version_mismatched(&root);
         }
     }
     match cli.command {

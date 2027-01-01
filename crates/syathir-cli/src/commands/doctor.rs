@@ -312,12 +312,8 @@ pub(crate) fn detect_project_framework_version(root: &Path) -> Option<String> {
     None
 }
 
-fn update_cli_hint(root: &Path) -> &'static str {
-    if find_workspace_file(root, "crates/syathir-cli/Cargo.toml").is_some() {
-        "cargo install --path crates/syathir-cli --force"
-    } else {
-        "cargo install syathir-cli --force"
-    }
+fn update_cli_hint() -> &'static str {
+    "cargo install --git https://github.com/HarryFtrh/syathir syathir-cli --force"
 }
 
 pub(crate) fn evaluate_cli_version(
@@ -349,11 +345,7 @@ pub(crate) fn evaluate_cli_version(
 pub(crate) fn check_cli_version(root: &Path) -> DoctorCheck {
     let cli_version = env!("CARGO_PKG_VERSION");
     let project_version = detect_project_framework_version(root);
-    evaluate_cli_version(
-        cli_version,
-        project_version.as_deref(),
-        update_cli_hint(root),
-    )
+    evaluate_cli_version(cli_version, project_version.as_deref(), update_cli_hint())
 }
 
 pub(crate) fn warn_if_cli_version_mismatched(root: &Path) {
@@ -362,7 +354,7 @@ pub(crate) fn warn_if_cli_version_mismatched(root: &Path) {
         return;
     };
     if project_version != cli_version {
-        let hint = update_cli_hint(root);
+        let hint = update_cli_hint();
         eprintln!(
             "\x1b[1;33m⚠ Syathir CLI (v{cli_version}) does not match project framework (v{project_version}).\x1b[0m\n  Update CLI: {hint}"
         );
@@ -547,7 +539,7 @@ pub(crate) fn evaluate_container_runtime(
         DoctorCheck {
             name: "container_runtime".into(),
             status: CheckStatus::Warn,
-            detail: "Kiri CLI detected, but daemon/context is not active (run `kiri setup` or start the Kiri service)".into(),
+            detail: "Kiri CLI detected, but engine is not running (run `kiri engine start` or open Kiri)".into(),
         }
     } else {
         DoctorCheck {
@@ -559,7 +551,8 @@ pub(crate) fn evaluate_container_runtime(
 }
 
 fn check_container_runtime() -> DoctorCheck {
-    let kiri_active = command_succeeds("docker", &["--context", "kiri", "info"])
+    let kiri_active = command_succeeds("kiri", &["engine", "status"])
+        || command_succeeds("docker", &["--context", "kiri", "info"])
         || command_succeeds("kiri", &["info"]);
     let kiri_cli = kiri_active || command_succeeds("kiri", &["--version"]);
     let docker_active = !kiri_active && command_succeeds("docker", &["info"]);
@@ -690,7 +683,7 @@ mod tests {
 
         let kiri_stopped = evaluate_container_runtime(false, true, false, false);
         assert_eq!(kiri_stopped.status, CheckStatus::Warn);
-        assert!(kiri_stopped.detail.contains("kiri setup"));
+        assert!(kiri_stopped.detail.contains("kiri engine start"));
 
         let docker_ok = evaluate_container_runtime(false, false, true, false);
         assert_eq!(docker_ok.status, CheckStatus::Ok);
