@@ -258,11 +258,13 @@ fn write_inertia_knip(root: &Path, is_svelte: bool, is_react: bool) -> Result<()
 fn write_inertia_eslint(root: &Path, is_svelte: bool, is_react: bool) -> Result<()> {
     let eslint_cfg = if is_svelte {
         r"import js from '@eslint/js';
+import globals from 'globals';
 import tseslint from 'typescript-eslint';
 import svelte from 'eslint-plugin-svelte';
 
 export default [
   { ignores: ['target/**', 'node_modules/**', 'public/build/**'] },
+  { languageOptions: { globals: { ...globals.browser } } },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   ...svelte.configs['flat/recommended'],
@@ -278,11 +280,13 @@ export default [
 "
     } else if is_react {
         r"import js from '@eslint/js';
+import globals from 'globals';
 import tseslint from 'typescript-eslint';
 import reactHooks from 'eslint-plugin-react-hooks';
 
 export default [
   { ignores: ['target/**', 'node_modules/**', 'public/build/**'] },
+  { languageOptions: { globals: { ...globals.browser } } },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
@@ -296,11 +300,13 @@ export default [
 "
     } else {
         r"import js from '@eslint/js';
+import globals from 'globals';
 import tseslint from 'typescript-eslint';
 import vue from 'eslint-plugin-vue';
 
 export default [
   { ignores: ['target/**', 'node_modules/**', 'public/build/**'] },
+  { languageOptions: { globals: { ...globals.browser } } },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   ...vue.configs['flat/recommended'],
@@ -313,6 +319,7 @@ export default [
     },
     rules: {
       'vue/multi-word-component-names': 'off',
+      'vue/prop-name-casing': 'off',
     },
   },
 ];

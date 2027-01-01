@@ -478,6 +478,10 @@ fn write_vexa_inertia_package_json(
         serde_json::Value::String("^9.18.0".to_string()),
     );
     dev_deps.insert(
+        "globals".to_string(),
+        serde_json::Value::String("^16.0.0".to_string()),
+    );
+    dev_deps.insert(
         "knip".to_string(),
         serde_json::Value::String("^5.43.0".to_string()),
     );

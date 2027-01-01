@@ -1,9 +1,11 @@
 import js from '@eslint/js';
+import globals from 'globals';
 import tseslint from 'typescript-eslint';
 import vue from 'eslint-plugin-vue';
 
 export default [
   { ignores: ['target/**', 'node_modules/**', 'public/build/**'] },
+  { languageOptions: { globals: { ...globals.browser } } },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   ...vue.configs['flat/recommended'],
@@ -16,6 +18,7 @@ export default [
     },
     rules: {
       'vue/multi-word-component-names': 'off',
+      'vue/prop-name-casing': 'off',
     },
   },
 ];
