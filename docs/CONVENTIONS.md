@@ -40,7 +40,7 @@ src/
     mod.rs
     <module_name>/
       mod.rs          # Module lifecycle & router registration (implements Module)
-      api.rs          # ONLY permitted cross-module public contract & events
+      contracts.rs    # ONLY permitted cross-module public contract & events
       controllers.rs  # Axum HTTP controllers & route handlers
       models.rs       # Domain models & database entities
       repositories.rs # Typed database queries backed by DbExec & Record
@@ -69,7 +69,7 @@ App::new()
     .await?;
 ```
 
-- When module A needs data from module B: `use crate::modules::payments::api;`
+- When module A needs data from module B: `use crate::modules::payments::contracts;`
 - **Strict Prohibition**: Never import internal layer files (`controllers`, `models`, `repositories`, `requests`, `resources`, `services`) across modules.
 - When extraction is required: `syathir split module payments` scaffolds `services/payments/`.
 
@@ -151,7 +151,7 @@ src/
     mod.rs
     <nama_modul>/
       mod.rs          # Implementasi siklus hidup & registrasi router modul (implements Module)
-      api.rs          # SATU-SATUNYA kontrak publik yang boleh diakses modul lain
+      contracts.rs    # SATU-SATUNYA kontrak publik yang boleh diakses modul lain
       controllers.rs  # Controller & handler endpoint Axum
       models.rs       # Model domain & entitas database
       repositories.rs # Query database bertipe dengan DbExec & Record
@@ -180,7 +180,7 @@ App::new()
     .await?;
 ```
 
-- Ketika modul A membutuhkan data dari modul B: `use crate::modules::payments::api;`
+- Ketika modul A membutuhkan data dari modul B: `use crate::modules::payments::contracts;`
 - **Larangan Keras**: Dilarang mengimpor file lapisan internal (`controllers`, `models`, `repositories`, `requests`, `resources`, `services`) lintas modul.
 - Saat pemisahan dibutuhkan: `syathir split module payments` men-generate folder `services/payments/`.
 

@@ -704,7 +704,7 @@ export default defineConfig({
     fs::create_dir_all(src.join("modules"))?;
     fs::write(
         src.join("modules/mod.rs"),
-        "// Bounded contexts — `syathir schema generate` or `syathir add module <name>`\n// Cross-module imports: only `crate::modules::<name>::api`.\n",
+        "// Bounded contexts — `syathir schema generate` or `syathir add module <name>`\n// Cross-module imports: only `crate::modules::<name>::contracts`.\n",
     )?;
 
     let migrations_dir = root.join("db/migrations");
@@ -782,7 +782,7 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
             r#"# {slug} — Syathir v{pkg_ver} Agent & Engineering Guide
 
 ## Architecture & Conventions
-- **Modular Monolith**: Organize domain slices under `src/modules/<domain>/` (`mod.rs`, `api.rs`, `controllers.rs`, `models.rs`, `repositories.rs`, `requests.rs`, `resources.rs`, `services.rs`). Never import another module's private internal layers — communicate only via `api.rs`, `Contract<T>`, or `EventBus`/`DatabaseOutbox`. Verify with `syathir check`.
+- **Modular Monolith**: Organize domain slices under `src/modules/<domain>/` (`mod.rs`, `contracts.rs`, `controllers.rs`, `models.rs`, `repositories.rs`, `requests.rs`, `resources.rs`, `services.rs`). Never import another module's private internal layers — communicate only via `contracts.rs`, `Contract<T>`, or `EventBus`/`DatabaseOutbox`. Verify with `syathir check`.
 - **Frontend Modes & Client Integration**:
   - **Inertia (`--frontend vue|svelte|react`)**: all pages live under the single canonical `web/pages/` directory (never create `src/modules/*/pages/`). Add `--vexa-ui` (with `vue` or `svelte`) to selectively pull Vexa `styles/` + 65 `V*` components + Tailwind CSS v4 into `web/`.
   - **Vexa SPA + API (`--frontend vexa-vue|vexa-svelte`)**: pure API Rust backend (no `inertia`) + Vexa SPA in `web/` (`web/src/views/` or `web/src/routes/`).

@@ -179,14 +179,14 @@ fn test_modular_domain_driven_generation() {
     assert!(!files.is_empty());
 
     assert!(root.join("src/modules/order/mod.rs").exists());
-    assert!(root.join("src/modules/order/api.rs").exists());
+    assert!(root.join("src/modules/order/contracts.rs").exists());
     assert!(root.join("src/modules/order/models.rs").exists());
     assert!(root.join("src/modules/order/repositories.rs").exists());
     assert!(root.join("src/modules/order/requests.rs").exists());
     assert!(root.join("src/modules/order/resources.rs").exists());
     assert!(root.join("src/modules/order/controllers.rs").exists());
     let order_mod = std::fs::read_to_string(root.join("src/modules/order/mod.rs")).unwrap();
-    assert!(order_mod.contains("pub mod api;"));
+    assert!(order_mod.contains("pub mod contracts;"));
     assert!(order_mod.contains("mod models;"));
     assert!(!order_mod.contains("pub mod models;"));
 

@@ -54,7 +54,7 @@ async fn rpc_{mname}(
     (
         syathir::http::StatusCode::NOT_IMPLEMENTED,
         syathir::http::Json(serde_json::json!({{
-            "error": "Wire `crate::module::api::{mname}` handler here"
+            "error": "Wire `crate::module::contracts::{mname}` handler here"
         }})),
     )
 }}
@@ -151,7 +151,7 @@ pub(super) fn render_grpc_main_rs(
         .entered();
         let _payload = request.into_inner();
         Err(Status::unimplemented(
-            "Wire `crate::module::api::{mname}` handler here",
+            "Wire `crate::module::contracts::{mname}` handler here",
         ))
     }}
 "#
@@ -347,7 +347,7 @@ pub(super) fn render_http_client_rs(
             let mname = &m.name;
             format!(
                 r#"
-    /// Remote HTTP RPC proxy for `{slug}::api::{mname}`.
+    /// Remote HTTP RPC proxy for `{slug}::contracts::{mname}`.
     pub async fn {mname}(
         &self,
         payload: &serde_json::Value,

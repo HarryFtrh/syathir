@@ -26,7 +26,7 @@ pub(crate) fn add_module(name: &str, root: &Path) -> Result<()> {
     fs::write(
         mod_dir.join("mod.rs"),
         format!(
-            r#"pub mod api;
+            r#"pub mod contracts;
 
 mod controllers;
 mod models;
@@ -48,9 +48,11 @@ define_module!(
     )?;
 
     fs::write(
-        mod_dir.join("api.rs"),
+        mod_dir.join("contracts.rs"),
         format!(
-            r#"pub use super::models::{pascal}Summary;
+            r#"//! Public bounded-context contracts for `{slug}` — cross-module imports go ONLY through here.
+
+pub use super::models::{pascal}Summary;
 use syathir::core::Result;
 
 pub async fn status() -> Result<{pascal}Summary> {{
@@ -267,7 +269,7 @@ export default function Index() {{
         fs::create_dir_all(root.join("src/modules"))?;
         fs::write(
             &modules_mod,
-            "// Bounded contexts — cross-module imports only via `::api`.\n",
+            "// Bounded contexts — cross-module imports only via `::contracts`.\n",
         )?;
     }
     let mut mods = fs::read_to_string(&modules_mod)?;
@@ -287,7 +289,7 @@ export default function Index() {{
     } else {
         println!("  Mount manually: .modules(&[&modules::{slug}::{type_name}])");
     }
-    println!("  Import: use crate::modules::{slug}::api;");
+    println!("  Import: use crate::modules::{slug}::contracts;");
     println!("  Split:  syathir split module {slug}");
     Ok(())
 }

@@ -51,7 +51,7 @@ syathir schema generate --api --modular
 
 This generates:
 - SQL migrations in `db/migrations/` (no manual SQL writing needed)
-- Isolated domain modules in `src/modules/inventory_item/` and `src/modules/order/` (`models.rs`, `requests.rs`, `resources.rs`, `repositories.rs`, `controllers.rs`, `api.rs`, `mod.rs`) with `AuthUser` RBAC, `ScopedDb` tenant isolation, and `FormReq` validation already wired
+- Isolated domain modules in `src/modules/inventory_item/` and `src/modules/order/` (`models.rs`, `requests.rs`, `resources.rs`, `repositories.rs`, `controllers.rs`, `contracts.rs`, `mod.rs`) with `AuthUser` RBAC, `ScopedDb` tenant isolation, and `FormReq` validation already wired
 - Automatic `.modules(...)` registration in `src/main.rs`
 
 Apply migrations and start the server:
@@ -68,7 +68,7 @@ Keep generated CRUD as-is, and only add custom domain logic where your module ne
 - **`DatabaseOutbox::from_db(&db)` + `record_in_tx(&tx, ...)`** to save data and domain events in the same database transaction
 - **`ApprovalChain`** when sensitive adjustments require multiple manager approvals
 
-All custom code still stays inside `src/modules/<domain>/`, and any cross-module call goes strictly through `api.rs`.
+All custom code still stays inside `src/modules/<domain>/`, and any cross-module call goes strictly through `contracts.rs`.
 
 ### Step 5 — Verify Before Switching Traffic
 
@@ -118,7 +118,7 @@ syathir schema generate --api --modular
 
 Perintah ini langsung menghasilkan:
 - File migrasi database di `db/migrations/` (tidak perlu tulis SQL manual)
-- Modul terisolasi di `src/modules/inventory_item/` dan `src/modules/order/` (`models.rs`, `requests.rs`, `resources.rs`, `repositories.rs`, `controllers.rs`, `api.rs`, `mod.rs`) yang sudah dilengkapi RBAC (`AuthUser`), isolasi tenant (`ScopedDb`), dan validasi input (`FormReq`)
+- Modul terisolasi di `src/modules/inventory_item/` dan `src/modules/order/` (`models.rs`, `requests.rs`, `resources.rs`, `repositories.rs`, `controllers.rs`, `contracts.rs`, `mod.rs`) yang sudah dilengkapi RBAC (`AuthUser`), isolasi tenant (`ScopedDb`), dan validasi input (`FormReq`)
 - Registrasi `.modules(...)` otomatis di `src/main.rs`
 
 Jalankan migrasi dan server:
@@ -135,7 +135,7 @@ CRUD standar sudah siap pakai. Kamu tinggal menambahkan logika bisnis khusus di 
 - **`DatabaseOutbox::from_db(&db)` + `record_in_tx(&tx, ...)`** untuk menyimpan data dan event dalam 1 transaksi database yang sama
 - **`ApprovalChain`** jika perubahan data sensitif butuh persetujuan lebih dari satu atasan
 
-Semua kode tetap rapi di dalam `src/modules/<nama>/`, dan komunikasi antar-modul hanya boleh lewat `api.rs`.
+Semua kode tetap rapi di dalam `src/modules/<nama>/`, dan komunikasi antar-modul hanya boleh lewat `contracts.rs`.
 
 ### Langkah 5 — Verifikasi Sebelum Pindah Trafik
 

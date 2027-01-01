@@ -17,7 +17,7 @@ pub(super) fn audit_sql_statement(
             if let Some(owner) = table_owners.get(tbl) {
                 if owner != current_mod {
                     report.errors.push(format!(
-                        "Cross-module raw SQL access in `{rel}` (line {line_no}): module `{current_mod}` queries table `{tbl}` owned by module `{owner}`; use `crate::modules::{owner}::api` instead."
+                        "Cross-module raw SQL access in `{rel}` (line {line_no}): module `{current_mod}` queries table `{tbl}` owned by module `{owner}`; use `crate::modules::{owner}::contracts` instead."
                     ));
                 }
             }

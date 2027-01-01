@@ -16,6 +16,35 @@ fn test_diagnostic_report_clean() {
 }
 
 #[test]
+fn test_module_boundary_allows_contracts_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let sales = dir.path().join("src/modules/sales");
+    let inv = dir.path().join("src/modules/inventory");
+    fs::create_dir_all(&sales).unwrap();
+    fs::create_dir_all(&inv).unwrap();
+    fs::write(inv.join("mod.rs"), "pub mod contracts;\n").unwrap();
+    fs::write(inv.join("contracts.rs"), "pub fn reserve() {}\n").unwrap();
+    fs::write(
+        sales.join("mod.rs"),
+        "use crate::modules::inventory::contracts::reserve;\nuse crate::modules::enums::Role;\n",
+    )
+    .unwrap();
+
+    let mut ok_report = DiagnosticReport::default();
+    validate_module_boundaries(dir.path(), &mut ok_report);
+    assert!(
+        ok_report.is_clean(),
+        "expected clean report for `contracts`, got: {:?}",
+        ok_report.errors
+    );
+    assert!(
+        ok_report.warnings.is_empty(),
+        "expected no warnings for `contracts`, got: {:?}",
+        ok_report.warnings
+    );
+}
+
+#[test]
 fn test_module_boundary_allows_api_and_rejects_internal_import() {
     let dir = tempfile::tempdir().unwrap();
     let sales = dir.path().join("src/modules/sales");

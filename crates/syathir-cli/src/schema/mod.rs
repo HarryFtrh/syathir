@@ -190,22 +190,22 @@ pub fn generate_from_schema(
             fs::write(&ctrl_path, ctrl_rs)?;
             generated.push(ctrl_path);
 
-            let api_path = domain_dir.join("api.rs");
-            if !api_path.exists() {
+            let contracts_path = domain_dir.join("contracts.rs");
+            if !contracts_path.exists() {
                 fs::write(
-                    &api_path,
+                    &contracts_path,
                     format!(
-                        "//! Public bounded-context API for `{snake}` — cross-module imports go ONLY through here.\n\npub use super::models::{};\npub use super::resources::{}Resource;\n",
+                        "//! Public bounded-context contracts for `{snake}` — cross-module imports go ONLY through here.\n\npub use super::models::{};\npub use super::resources::{}Resource;\n",
                         model.name, model.name
                     ),
                 )?;
-                generated.push(api_path);
+                generated.push(contracts_path);
             }
 
             let mod_rs = codegen::rust::generate_module_rs(model, &stub_manager);
             let mod_path = domain_dir.join("mod.rs");
             let mod_content = format!(
-                "pub mod api;\n\nmod controllers;\nmod models;\nmod repositories;\nmod requests;\nmod resources;\n\n{mod_rs}\n"
+                "pub mod contracts;\n\nmod controllers;\nmod models;\nmod repositories;\nmod requests;\nmod resources;\n\n{mod_rs}\n"
             );
             fs::write(&mod_path, mod_content)?;
             generated.push(mod_path);

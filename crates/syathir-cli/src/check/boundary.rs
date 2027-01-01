@@ -8,9 +8,9 @@ use syn::visit::{self, Visit};
 use super::{collect_rs_files, CheckConfig, DiagnosticReport};
 
 const ALLOWED_PUBLIC_SUBMODS: &[&str] = &[
-    "api",
-    "contract",
     "contracts",
+    "contract",
+    "api",
     "events",
     "dto",
     "dtos",
@@ -212,7 +212,7 @@ fn check_mod_rs_visibility(
                 declared_private_mods.insert(name.clone());
                 if let Some(vis_str) = format_public_visibility(&item_mod.vis) {
                     report.warnings.push(format!(
-                        "Module `{mod_name}` exposes `{vis_str} mod {name};` publicly — keep internals private and re-export only through `pub mod api;`"
+                        "Module `{mod_name}` exposes `{vis_str} mod {name};` publicly — keep internals private and re-export only through `pub mod contracts;`"
                     ));
                 }
             }
@@ -254,7 +254,7 @@ fn check_mod_rs_visibility(
                     *boundary_violations += 1;
                     let use_path = ru.segments.join("::");
                     report.errors.push(format!(
-                        "Module `{mod_name}` re-exports private internals via `{vis_str} use {use_path};` in `mod.rs` — re-export only through `pub mod api;`"
+                        "Module `{mod_name}` re-exports private internals via `{vis_str} use {use_path};` in `mod.rs` — re-export only through `pub mod contracts;`"
                     ));
                 }
             }
@@ -761,11 +761,11 @@ pub(super) fn validate_module_boundaries_with(
                 if sub.is_empty() {
                     continue;
                 }
-                if sub.first().map(String::as_str) != Some("api") {
+                if !matches!(sub.first().map(String::as_str), Some("contracts" | "api")) {
                     boundary_violations += 1;
                     let sym = sub.join("::");
                     report.errors.push(format!(
-                        "Module boundary violation in `{}`: `{mod_name}` imports `{crate_modules_prefix}::{target}::{sym}` directly instead of `{crate_modules_prefix}::{target}::api::*`",
+                        "Module boundary violation in `{}`: `{mod_name}` imports `{crate_modules_prefix}::{target}::{sym}` directly instead of `{crate_modules_prefix}::{target}::contracts::*`",
                         rel.display()
                     ));
                 }

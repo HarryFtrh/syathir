@@ -92,7 +92,7 @@ pub(super) fn extract_module_contract(mod_src: &Path) -> ExtractedContract {
     let mut seen_methods = BTreeSet::new();
     let mut seen_structs = BTreeSet::new();
 
-    for candidate in ["api.rs", "contract.rs"] {
+    for candidate in ["contracts.rs", "contract.rs", "api.rs"] {
         let path = mod_src.join(candidate);
         if let Ok(src) = fs::read_to_string(&path) {
             parse_contract_file(&src, &mut contract, &mut seen_methods, &mut seen_structs);

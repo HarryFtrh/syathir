@@ -103,7 +103,7 @@ tokio = {{ version = "1", features = ["full"] }}
     )?;
 
     // Generate typed client facade in the monolith (`<modules_dir>/<slug>/client.rs`)
-    // so existing callers can switch from in-process `api.rs` to remote HTTP/gRPC cleanly.
+    // so existing callers can switch from in-process `contracts.rs` to remote HTTP/gRPC cleanly.
     let client_path = mod_src.join("client.rs");
     if !client_path.exists() {
         let client_rs = if grpc {
@@ -116,7 +116,7 @@ tokio = {{ version = "1", features = ["full"] }}
 
     let grpc_section = if grpc {
         format!(
-            "3. Inspect `proto/{slug}.proto` (generated from `api.rs` / `contract.rs` AST) and wire the RPC handlers in `src/main.rs`.\n"
+            "3. Inspect `proto/{slug}.proto` (generated from `contracts.rs` AST) and wire the RPC handlers in `src/main.rs`.\n"
         )
     } else {
         String::new()
@@ -140,7 +140,7 @@ Extracted from the Syathir modular monolith.
 
 1. Review the extracted module sources in `src/module/` and verify any external crate dependencies in `Cargo.toml`.
 2. Run `cargo check` inside `services/{slug}/` and start on its own port (`APP_PORT=8100`).
-{grpc_section}4. In the monolith, route `modules::{slug}::api` calls through `modules::{slug}::client::{pascal}Client`.
+{grpc_section}4. In the monolith, route `modules::{slug}::contracts` calls through `modules::{slug}::client::{pascal}Client`.
 5. Enable mTLS / service-to-service auth between the monolith and this service beyond localhost.
 
 Other modules stay in the monolith — only `{slug}` moves.

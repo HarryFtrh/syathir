@@ -38,7 +38,7 @@ A single deployment binary, a single process, and a unified database connection 
                         PostgreSQL 17 Database
 ```
 
-- **In-Process Communication**: Inter-module calls run through public `api.rs` functions, Rust traits, or typed `EventBus`, eliminating network hops and serialization overhead.
+- **In-Process Communication**: Inter-module calls run through public `contracts.rs` functions, Rust traits, or typed `EventBus`, eliminating network hops and serialization overhead.
 - **ACID Transactional Integrity**: Cross-domain workflows can participate in atomic database transactions without distributed two-phase commit overhead.
 - **Resource Efficiency**: A single self-contained binary running in ~20–50 MB RAM with consolidated connection pooling.
 
@@ -96,9 +96,9 @@ impl Module for BillingModule {
 
 #### 2. Strict Cross-Module Contracts
 - **FORBIDDEN**: Direct imports of internal models or private persistence logic (`use crate::modules::catalog::domain::*`).
-- **REQUIRED**: Communication flows exclusively through `crate::modules::<name>::api`:
+- **REQUIRED**: Communication flows exclusively through `crate::modules::<name>::contracts`:
   ```rust
-  use crate::modules::catalog::api as catalog_api;
+  use crate::modules::catalog::contracts as catalog_contracts;
   let product = catalog_api::get_product(&db, product_id).await?;
   ```
 
@@ -205,7 +205,7 @@ Satu executable binary mandiri, satu proses aplikasi, dan satu pool koneksi data
                         Database PostgreSQL 17
 ```
 
-- **Komunikasi In-Process Cepat**: Pemanggilan antar-modul berjalan melalui fungsi publik `api.rs`, trait Rust, atau `EventBus` dalam satu proses, tanpa beban serialisasi JSON/Protobuf atau hop jaringan.
+- **Komunikasi In-Process Cepat**: Pemanggilan antar-modul berjalan melalui fungsi publik `contracts.rs`, trait Rust, atau `EventBus` dalam satu proses, tanpa beban serialisasi JSON/Protobuf atau hop jaringan.
 - **Integritas Transaksi ACID**: Alur kerja lintas domain dapat berjalan di dalam transaksi database atomik tanpa kerumitan *two-phase commit* terdistribusi.
 - **Efisiensi Sumber Daya**: File binary mandiri yang hemat memori (~20–50 MB RAM) dengan satu pool koneksi database terpusat.
 
@@ -263,9 +263,9 @@ impl Module for BillingModule {
 
 #### 2. Kontrak Publik Antar-Modul yang Ketat
 - **DILARANG**: Mengimpor model internal atau logika persistensi privat modul lain (`use crate::modules::catalog::domain::*`).
-- **WAJIB**: Komunikasi hanya melalui kontrak `crate::modules::<name>::api`:
+- **WAJIB**: Komunikasi hanya melalui kontrak `crate::modules::<name>::contracts`:
   ```rust
-  use crate::modules::catalog::api as catalog_api;
+  use crate::modules::catalog::contracts as catalog_contracts;
   let product = catalog_api::get_product(&db, product_id).await?;
   ```
 

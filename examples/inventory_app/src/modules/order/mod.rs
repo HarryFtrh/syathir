@@ -1,4 +1,4 @@
-pub mod api;
+pub mod contracts;
 
 mod controllers;
 mod models;

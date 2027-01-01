@@ -587,7 +587,7 @@ fn test_add_module_vertical_slice_standard_api_and_inertia() {
     let api_root = dir.path().join("api_mod_app");
     add_module("Sales", &api_root).unwrap();
     assert!(api_root.join("src/modules/sales/mod.rs").exists());
-    assert!(api_root.join("src/modules/sales/api.rs").exists());
+    assert!(api_root.join("src/modules/sales/contracts.rs").exists());
     assert!(api_root.join("src/modules/sales/models.rs").exists());
     assert!(api_root.join("src/modules/sales/repositories.rs").exists());
     assert!(api_root.join("src/modules/sales/controllers.rs").exists());
@@ -596,7 +596,7 @@ fn test_add_module_vertical_slice_standard_api_and_inertia() {
     assert!(!api_root.join("src/modules/sales/pages").exists());
     let api_mod_rs = fs::read_to_string(api_root.join("src/modules/sales/mod.rs")).unwrap();
     assert!(api_mod_rs.contains("define_module!"));
-    assert!(api_mod_rs.contains("pub mod api;"));
+    assert!(api_mod_rs.contains("pub mod contracts;"));
     assert!(api_mod_rs.contains("mod models;"));
     assert!(api_mod_rs.contains("mod repositories;"));
     assert!(api_mod_rs.contains("mod controllers;"));
@@ -645,7 +645,7 @@ fn test_add_module_vertical_slice_standard_api_and_inertia() {
     let vue_root = dir.path().join("vue_mod_app");
     add_module("Billing", &vue_root).unwrap();
     assert!(vue_root.join("src/modules/billing/mod.rs").exists());
-    assert!(vue_root.join("src/modules/billing/api.rs").exists());
+    assert!(vue_root.join("src/modules/billing/contracts.rs").exists());
     assert!(vue_root.join("src/modules/billing/models.rs").exists());
     assert!(vue_root
         .join("src/modules/billing/repositories.rs")
@@ -960,9 +960,9 @@ fn test_split_module_syn_ast_proto_extraction_and_code_copy() {
 
     add_module("Billing", &root).unwrap();
 
-    // Rich api.rs with pub structs, pub trait methods, and pub async fn signatures
+    // Rich contracts.rs with pub structs, pub trait methods, and pub async fn signatures
     fs::write(
-        root.join("src/modules/billing/api.rs"),
+        root.join("src/modules/billing/contracts.rs"),
         r"
 use syathir::core::Result;
 
@@ -1175,7 +1175,7 @@ fn test_split_module_disambiguates_colliding_proto_message_names() {
 
     add_module("Payments", &root).unwrap();
     fs::write(
-        root.join("src/modules/payments/api.rs"),
+        root.join("src/modules/payments/contracts.rs"),
         r"
 use syathir::core::Result;
 

@@ -45,7 +45,7 @@ Do **not** guess Syathir APIs, traits, macros, env vars, or SQL schemas. Always 
 
 ## Mandatory Engineering Invariants
 
-1. **Modular Monolith Boundaries**: Place domain code under `src/modules/<domain>/`. Never import another module's internal `models`/`repositories`/`services` directly — communicate via `api.rs`, `Contract<T>`, or `EventBus`/`DatabaseOutbox`. Verify with `syathir check`.
+1. **Modular Monolith Boundaries**: Place domain code under `src/modules/<domain>/`. Never import another module's internal `models`/`repositories`/`services` directly — communicate via `contracts.rs`, `Contract<T>`, or `EventBus`/`DatabaseOutbox`. Verify with `syathir check`.
 2. **Zero Unsafe & Strict Lints**: Preserve `#![forbid(unsafe_code)]`, `cargo fmt --all -- --check`, and zero warnings under `cargo clippy --workspace --all-features -- -D warnings`.
 3. **Async Safety**: Never call blocking `hash_password`/`verify_password`, `parse_xlsx`, or `PdfDocument::render` on Tokio request workers — use `hash_password_async`, `verify_password_async`, `parse_xlsx_async`, `PdfDocument::render_async` / `into_response_async`, and `UploadedFile::validate_max_size_async`.
 4. **Multi-Tenant Safety**: Propagate `IsolationScopes` and use `ScopedDb` / `#[scope(tenant)]` + PostgreSQL RLS. Use `Record::COL_*` / `Record::C_*` / `Record::COLUMNS` instead of raw column string literals where possible, and `escape_like_prefix()` for prefix `LIKE` queries.
@@ -113,14 +113,14 @@ Do not pretend Syathir ships everything out-of-the-box. When an application requ
 - **Errors**: `SyathirError::Forbidden` is a **unit variant** (no payload). For custom HTTP 403 messages in handlers, use `forbidden("...")` or `ApiError::forbidden_with("...")`.
 - **Validation & `syathir check` Rules**:
   - Use `#[derive(Validate)]` + `ValidatedJson<T>` / `FormReq<T>` (raw `Json<T>` fails `syathir check` unless annotated `// syathir:allow-raw-json`). Apps using `#[derive(Validate)]` need `validator = { version = "0.21", features = ["derive"] }` in `Cargo.toml` (auto-added by `syathir new`).
-  - Keep `mod models;` private inside `src/modules/<domain>/mod.rs`; expose cross-module APIs only through `pub mod api;`.
+  - Keep `mod models;` private inside `src/modules/<domain>/mod.rs`; expose cross-module contracts only through `pub mod contracts;`.
   - Include a valid `schema.syathir` at the app root (`scope tenant` declared at top, `@primary` on every model).
 - **Common Field & Constructor Names**:
   - `Page<T>.items` & `KeysetPage<T>.items` (not `.data`); `QueryBuilder::get_as::<Model>()` for `Serialize`-able structs (`rows()` returns `Vec<QueryResult>`).
   - `DatabaseOutbox::from_db(&db)` (not `::new`), `RetentionRunner::new(db.conn.clone()).add_rule(...)` returning `Vec<RetentionReport>` with `.deleted_rows`.
   - `TestClient::new(router).with_header("k", "v").post_json("/path", &body).await` (headers go on `TestClient`, not on the returned future).
   - Top-level enterprise re-exports: `use syathir::{DistributedLock, ApprovalChain, ApprovalStep, ApprovalDecision, ApprovalStatus, ServiceCircuitBreaker, StateMachine, RetentionRunner, EntitlementManager, Plan};`.
-  - `syathir split module <name> --grpc` parses `src/modules/<name>/api.rs` via `syn` AST and automatically skips injected infra params (`Db`, `Tx`, `ScopedDb`, `DistributedLock`, `DatabaseOutbox`, `Cache`, `Queue`, `EventBus`, etc.) when generating `proto/<name>.proto`.
+  - `syathir split module <name> --grpc` parses `src/modules/<name>/contracts.rs` via `syn` AST and automatically skips injected infra params (`Db`, `Tx`, `ScopedDb`, `DistributedLock`, `DatabaseOutbox`, `Cache`, `Queue`, `EventBus`, etc.) when generating `proto/<name>.proto`.
 
 ## Verification Checklist
 

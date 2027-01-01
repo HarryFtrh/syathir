@@ -1,4 +1,0 @@
-//! Public bounded-context API for `order` — cross-module imports go ONLY through here.
-
-pub use super::models::Order;
-pub use super::resources::OrderResource;
