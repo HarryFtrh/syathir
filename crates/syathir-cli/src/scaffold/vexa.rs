@@ -162,9 +162,10 @@ pub(crate) fn clone_vexa_template(template: VexaTemplate, target_dir: &Path) -> 
     Ok(())
 }
 
-/// Selectively pulls Vexa UI assets (`styles/`, `components/ui/`, `Icon`, `composables/` or `stores/`, `utils/`)
-/// from the Vexa `starter` branch into an Inertia app's `web/` directory, wiring Tailwind CSS v4
-/// (`@tailwindcss/vite`) and UI dependencies without bringing over SPA routers or SvelteKit routes.
+/// Selectively pulls Vexa UI assets (`styles/`, `components/ui/`, `Icon`, `utils/`, plus Svelte
+/// rune `stores/`) from the Vexa `starter` branch into an Inertia app's `web/` directory, wiring
+/// Tailwind CSS v4 (`@tailwindcss/vite`) and UI dependencies without bringing over SPA routers,
+/// Pinia stores, or colliding Inertia composables.
 pub(crate) fn pull_vexa_ui_into_inertia(
     template: VexaTemplate,
     root: &Path,
@@ -192,8 +193,12 @@ pub(crate) fn pull_vexa_ui_into_inertia(
                 "src/components/Icon.vue",
                 &web_dir.join("components/Icon.vue"),
             )?;
-            copy_optional_dir(&tmp_dir, "src/composables", &web_dir.join("composables"))?;
             copy_optional_dir(&tmp_dir, "src/utils", &web_dir.join("utils"))?;
+
+            // Remove lightweight starter duplicates so `web/components/ui/` is the single UI kit.
+            // Keep `web/composables/useAbility.js` & `web/directives/can.js` intact for Inertia.
+            let _ = fs::remove_file(web_dir.join("components/VDataTable.vue"));
+            let _ = fs::remove_file(web_dir.join("components/VModal.vue"));
 
             let app_css = if web_dir.join("styles/main.css").is_file() {
                 "@import \"./styles/main.css\";\n".to_string()
@@ -245,6 +250,10 @@ export default defineConfig({
             )?;
             copy_optional_dir(&tmp_dir, "src/lib/stores", &web_dir.join("lib/stores"))?;
             copy_optional_dir(&tmp_dir, "src/lib/utils", &web_dir.join("lib/utils"))?;
+
+            // Remove lightweight starter duplicates so `web/lib/components/ui/` is the single UI kit.
+            let _ = fs::remove_file(web_dir.join("components/Modal.svelte"));
+            let _ = fs::remove_file(web_dir.join("components/DataTable.svelte"));
 
             // Shim `#lib/utils/paths` for Inertia (which does not use SvelteKit's `$app/paths`).
             let utils_dir = web_dir.join("lib/utils");
@@ -730,8 +739,8 @@ mod tests {
         .unwrap();
         fs::write(vue_repo.join("src/components/Icon.vue"), "<template />\n").unwrap();
         fs::write(
-            vue_repo.join("src/composables/useToast.ts"),
-            "export const toast = {};\n",
+            vue_repo.join("src/composables/useAbility.ts"),
+            "import { useAbilityStore } from '@/stores/ability'; export const useAbility = () => useAbilityStore();\n",
         )
         .unwrap();
         fs::write(
@@ -774,7 +783,10 @@ mod tests {
             .join("web/components/ui/primitives/VButton.vue")
             .is_file());
         assert!(vue_app.join("web/components/Icon.vue").is_file());
-        assert!(vue_app.join("web/composables/useToast.ts").is_file());
+        assert!(vue_app.join("web/composables/useAbility.js").is_file());
+        assert!(!vue_app.join("web/composables/useAbility.ts").exists());
+        assert!(!vue_app.join("web/components/VDataTable.vue").exists());
+        assert!(!vue_app.join("web/components/VModal.vue").exists());
         assert!(vue_app.join("web/utils/cn.ts").is_file());
         assert!(!vue_app.join("web/views").exists());
         assert!(!vue_app.join("web/router").exists());
@@ -855,6 +867,8 @@ mod tests {
             .is_file());
         assert!(svelte_app.join("web/lib/components/Icon.svelte").is_file());
         assert!(svelte_app.join("web/lib/stores/toast.svelte.ts").is_file());
+        assert!(!svelte_app.join("web/components/Modal.svelte").exists());
+        assert!(!svelte_app.join("web/components/DataTable.svelte").exists());
         assert!(!svelte_app.join("web/routes").exists());
         let paths_shim = fs::read_to_string(svelte_app.join("web/lib/utils/paths.ts")).unwrap();
         assert!(!paths_shim.contains("$app/paths"));
