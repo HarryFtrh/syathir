@@ -442,6 +442,15 @@ async fn main() -> Result<()> {{
     let app = syathir::boot_with_config(cfg.app).await?;
 
     let app = app
+        .get("/", |inertia: Inertia| async move {{
+            inertia.render(
+                "Welcome",
+                json!({{
+                    "title": "{slug}",
+                    "message": "Precision in Motion"
+                }}),
+            )
+        }})
         .get("/login", |inertia: Inertia| async move {{
             inertia.render("Auth/Login", json!({{ "canResetPassword": true }}))
         }})
