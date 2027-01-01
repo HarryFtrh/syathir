@@ -176,4 +176,24 @@ mod enterprise_tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn purpose_tokens_reject_secrets_shorter_than_32_bytes() {
+        let short_16 = "0123456789abcdef";
+        assert_eq!(short_16.len(), 16);
+        let short_31 = "0123456789abcdef0123456789abcde";
+        assert_eq!(short_31.len(), 31);
+        let valid_32 = "0123456789abcdef0123456789abcdef";
+        assert_eq!(valid_32.len(), 32);
+
+        assert!(generate_magic_link_token("a@b.com", 300, short_16).is_err());
+        assert!(generate_magic_link_token("a@b.com", 300, short_31).is_err());
+        assert!(generate_email_verification_token("a@b.com", 300, short_16).is_err());
+        assert!(generate_email_verification_token("a@b.com", 300, short_31).is_err());
+
+        let tok = generate_magic_link_token("a@b.com", 300, valid_32).unwrap();
+        assert!(verify_magic_link_token(&tok, short_16).is_err());
+        assert!(verify_magic_link_token(&tok, short_31).is_err());
+        assert_eq!(verify_magic_link_token(&tok, valid_32).unwrap(), "a@b.com");
+    }
 }

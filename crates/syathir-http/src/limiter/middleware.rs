@@ -4,8 +4,8 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
-use crate::limiter::driver::RateLimitStatus;
-use crate::limiter::manager::{Limiter, TieredLimiter};
+use crate::limiter::driver::{LimiterDriver, RateLimitStatus};
+use crate::limiter::manager::{FailurePolicy, Limiter, TieredLimiter};
 
 fn insert_rate_limit_headers(
     headers: &mut axum::http::HeaderMap,
@@ -60,6 +60,19 @@ fn rate_limit_exceeded_response(status: &RateLimitStatus, window_secs: u64) -> R
     res
 }
 
+fn rate_limiter_unavailable_response() -> Response {
+    crate::problem::ProblemDetails::new(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable")
+        .r#type(syathir_core::problem_type_uri("rate-limiter-unavailable"))
+        .detail("Rate limiter backend is temporarily unavailable. Please retry later.")
+        .extension("error", json!("Service Unavailable"))
+        .extension(
+            "message",
+            json!("Rate limiter backend is temporarily unavailable."),
+        )
+        .with_api_envelope()
+        .into_response()
+}
+
 fn is_health_probe_path(path: &str) -> bool {
     matches!(
         path,
@@ -79,10 +92,32 @@ pub async fn rate_limit_middleware(
     let window_secs = limiter.window.as_secs().max(1);
     let status = match limiter.check(&key).await {
         Ok(s) => s,
-        Err(e) => {
-            tracing::error!(error = %e, "Rate limiter error; failing open");
-            return next.run(req).await;
-        }
+        Err(e) => match &limiter.failure_policy {
+            FailurePolicy::FailOpen => {
+                tracing::error!(error = %e, "Rate limiter error; failing open");
+                return next.run(req).await;
+            }
+            FailurePolicy::FailClosed => {
+                tracing::error!(error = %e, "Rate limiter error; failing closed");
+                return rate_limiter_unavailable_response();
+            }
+            FailurePolicy::FallbackMemory(mem) => {
+                tracing::warn!(
+                    error = %e,
+                    "Rate limiter backend error; falling back to local in-memory limiter"
+                );
+                match mem.hit(&key, limiter.limit, limiter.window).await {
+                    Ok(s) => s,
+                    Err(mem_err) => {
+                        tracing::error!(
+                            error = %mem_err,
+                            "Fallback in-memory rate limiter error; failing closed"
+                        );
+                        return rate_limiter_unavailable_response();
+                    }
+                }
+            }
+        },
     };
 
     if !status.allowed {
@@ -114,10 +149,32 @@ pub async fn tiered_rate_limit_middleware(
     let window_secs = tier.window.as_secs().max(1);
     let status = match limiter.check(&tier).await {
         Ok(s) => s,
-        Err(e) => {
-            tracing::error!(error = %e, "Tiered rate limiter error; failing open");
-            return next.run(req).await;
-        }
+        Err(e) => match &limiter.failure_policy {
+            FailurePolicy::FailOpen => {
+                tracing::error!(error = %e, "Tiered rate limiter error; failing open");
+                return next.run(req).await;
+            }
+            FailurePolicy::FailClosed => {
+                tracing::error!(error = %e, "Tiered rate limiter error; failing closed");
+                return rate_limiter_unavailable_response();
+            }
+            FailurePolicy::FallbackMemory(mem) => {
+                tracing::warn!(
+                    error = %e,
+                    "Tiered rate limiter backend error; falling back to local in-memory limiter"
+                );
+                match mem.hit(&tier.key, tier.limit, tier.window).await {
+                    Ok(s) => s,
+                    Err(mem_err) => {
+                        tracing::error!(
+                            error = %mem_err,
+                            "Fallback in-memory tiered rate limiter error; failing closed"
+                        );
+                        return rate_limiter_unavailable_response();
+                    }
+                }
+            }
+        },
     };
 
     if !status.allowed {
@@ -253,5 +310,121 @@ mod tests {
         assert_eq!(r3.status(), StatusCode::OK);
         assert_eq!(r3.headers().get("ratelimit-limit").unwrap(), "2");
         assert_eq!(r3.headers().get("ratelimit-remaining").unwrap(), "1");
+    }
+
+    struct FailingDriver;
+
+    #[async_trait::async_trait]
+    impl LimiterDriver for FailingDriver {
+        async fn hit(
+            &self,
+            _key: &str,
+            _limit: u64,
+            _window: std::time::Duration,
+        ) -> syathir_core::Result<RateLimitStatus> {
+            Err(syathir_core::SyathirError::Internal(
+                "simulated backend outage".into(),
+            ))
+        }
+
+        async fn reset(&self, _key: &str) -> syathir_core::Result<()> {
+            Err(syathir_core::SyathirError::Internal(
+                "simulated backend outage".into(),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn rate_limit_middleware_fail_closed_returns_503_json() {
+        let limiter = Limiter::per_minute(5)
+            .with_driver(std::sync::Arc::new(FailingDriver))
+            .with_failure_policy(FailurePolicy::FailClosed);
+        let app = Router::new()
+            .route("/ping", get(|| async { "pong" }))
+            .layer(axum::middleware::from_fn_with_state(
+                limiter,
+                rate_limit_middleware,
+            ));
+
+        let res = app
+            .oneshot(Request::builder().uri("/ping").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(res.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let val: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(val["status"], 503);
+    }
+
+    #[tokio::test]
+    async fn rate_limit_middleware_default_fallback_memory_enforces_limit() {
+        let limiter = Limiter::per_minute(1)
+            .by_header("x-client-id")
+            .with_driver(std::sync::Arc::new(FailingDriver));
+        let app = Router::new()
+            .route("/ping", get(|| async { "pong" }))
+            .layer(axum::middleware::from_fn_with_state(
+                limiter,
+                rate_limit_middleware,
+            ));
+
+        let r1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/ping")
+                    .header("x-client-id", "c1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+
+        let r2 = app
+            .oneshot(
+                Request::builder()
+                    .uri("/ping")
+                    .header("x-client-id", "c1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn tiered_rate_limit_middleware_honors_fail_closed_and_fallback_memory() {
+        let fail_closed = TieredLimiter::new(|_: &Request| RateLimitTier::per_minute("basic", 1))
+            .with_driver(std::sync::Arc::new(FailingDriver))
+            .with_failure_policy(FailurePolicy::FailClosed);
+        let app_closed = Router::new().route("/data", get(|| async { "ok" })).layer(
+            axum::middleware::from_fn_with_state(fail_closed, tiered_rate_limit_middleware),
+        );
+        let res = app_closed
+            .oneshot(Request::builder().uri("/data").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let fallback = TieredLimiter::new(|_: &Request| RateLimitTier::per_minute("basic", 1))
+            .with_driver(std::sync::Arc::new(FailingDriver));
+        let app_fallback = Router::new().route("/data", get(|| async { "ok" })).layer(
+            axum::middleware::from_fn_with_state(fallback, tiered_rate_limit_middleware),
+        );
+        let r1 = app_fallback
+            .clone()
+            .oneshot(Request::builder().uri("/data").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+        let r2 = app_fallback
+            .oneshot(Request::builder().uri("/data").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), StatusCode::TOO_MANY_REQUESTS);
     }
 }

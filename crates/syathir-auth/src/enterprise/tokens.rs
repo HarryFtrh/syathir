@@ -251,9 +251,9 @@ fn consumed_purpose_jtis() -> &'static std::sync::Mutex<std::collections::HashMa
 }
 
 fn sign_purpose_token(purpose: &str, subject: &str, ttl_secs: u64, secret: &str) -> Result<String> {
-    if secret.len() < 16 {
+    if secret.len() < 32 {
         return Err(SyathirError::Config(
-            "Signing secret must be at least 16 bytes".into(),
+            "Signing secret must be at least 32 bytes".into(),
         ));
     }
     let ttl_i64 = i64::try_from(ttl_secs).unwrap_or(i64::MAX);
@@ -278,9 +278,9 @@ fn verify_purpose_token_parts(
     token: &str,
     secret: &str,
 ) -> Result<(String, i64, Option<String>)> {
-    if secret.len() < 16 {
+    if secret.len() < 32 {
         return Err(SyathirError::Config(
-            "Signing secret must be at least 16 bytes".into(),
+            "Signing secret must be at least 32 bytes".into(),
         ));
     }
     let (encoded_payload, encoded_sig) = token.split_once('.').ok_or(SyathirError::Unauthorized)?;

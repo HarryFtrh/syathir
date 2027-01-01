@@ -11,10 +11,18 @@ pub async fn log_request(req: Request, next: Next) -> Response {
     response
 }
 
+pub const DEFAULT_BASELINE_CSP: &str =
+    "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
+
+pub const DEFAULT_DEV_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline' http://localhost:5173 http://127.0.0.1:5173; style-src 'self' 'unsafe-inline' http://localhost:5173 http://127.0.0.1:5173; connect-src 'self' http://localhost:5173 http://127.0.0.1:5173 ws://localhost:5173 ws://127.0.0.1:5173; img-src 'self' data: blob: http://localhost:5173 http://127.0.0.1:5173; font-src 'self' data: http://localhost:5173 http://127.0.0.1:5173; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
+
 pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
-    let sec_config = req
+    let app_state = req
         .extensions()
         .get::<std::sync::Arc<syathir_core::AppState>>()
+        .cloned();
+    let sec_config = app_state
+        .as_ref()
         .map(|s| s.app_config.security.clone())
         .or_else(|| {
             req.extensions()
@@ -22,6 +30,38 @@ pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
                 .cloned()
         })
         .unwrap_or_default();
+
+    let is_prod = app_state
+        .as_ref()
+        .is_some_and(|s| s.app_config.server.env.is_production_like())
+        || syathir_core::is_production_like();
+
+    let peer_is_trusted = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .is_some_and(|ci| {
+            if let Some(ref state) = app_state {
+                syathir_core::proxy::is_trusted_proxy(
+                    &ci.0.ip(),
+                    &state.app_config.server.trusted_proxies,
+                )
+            } else {
+                let trusted = syathir_core::config::parse_trusted_proxies_from_env();
+                syathir_core::proxy::is_trusted_proxy(&ci.0.ip(), &trusted)
+            }
+        });
+
+    let is_https = req
+        .uri()
+        .scheme_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case("https"))
+        || (peer_is_trusted
+            && req
+                .headers()
+                .get("x-forwarded-proto")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|p| p.split(',').next())
+                .is_some_and(|p| p.trim().eq_ignore_ascii_case("https")));
 
     let mut response = next.run(req).await;
     let headers = response.headers_mut();
@@ -50,19 +90,21 @@ pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
         );
     }
 
-    let hsts_val = if sec_config.hsts_include_subdomains {
-        format!(
-            "max-age={}; includeSubDomains",
-            sec_config.hsts_max_age_secs
-        )
-    } else {
-        format!("max-age={}", sec_config.hsts_max_age_secs)
-    };
-    if let Ok(val) = axum::http::HeaderValue::from_str(&hsts_val) {
-        headers.insert(
-            axum::http::header::HeaderName::from_static("strict-transport-security"),
-            val,
-        );
+    if sec_config.hsts_max_age_secs > 0 && (is_prod || is_https) {
+        let hsts_val = if sec_config.hsts_include_subdomains {
+            format!(
+                "max-age={}; includeSubDomains",
+                sec_config.hsts_max_age_secs
+            )
+        } else {
+            format!("max-age={}", sec_config.hsts_max_age_secs)
+        };
+        if let Ok(val) = axum::http::HeaderValue::from_str(&hsts_val) {
+            headers.insert(
+                axum::http::header::HeaderName::from_static("strict-transport-security"),
+                val,
+            );
+        }
     }
 
     if let Ok(val) = axum::http::HeaderValue::from_str(&sec_config.permissions_policy) {
@@ -105,14 +147,26 @@ pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
         }
     }
 
-    if let Some(ref csp) = sec_config.csp {
-        if !headers.contains_key(axum::http::header::HeaderName::from_static(
-            "content-security-policy",
-        )) {
-            if let Ok(val) = axum::http::HeaderValue::from_str(csp) {
+    let csp_header_name = axum::http::header::HeaderName::from_static("content-security-policy");
+    if !headers.contains_key(&csp_header_name) {
+        match sec_config.csp.as_deref() {
+            Some(csp) => {
+                let trimmed = csp.trim();
+                if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("off") {
+                    if let Ok(val) = axum::http::HeaderValue::from_str(trimmed) {
+                        headers.insert(csp_header_name, val);
+                    }
+                }
+            }
+            None => {
+                let default_csp = if is_prod {
+                    DEFAULT_BASELINE_CSP
+                } else {
+                    DEFAULT_DEV_CSP
+                };
                 headers.insert(
-                    axum::http::header::HeaderName::from_static("content-security-policy"),
-                    val,
+                    csp_header_name,
+                    axum::http::HeaderValue::from_static(default_csp),
                 );
             }
         }
@@ -234,5 +288,70 @@ mod tests {
             .to_str()
             .unwrap();
         assert!(csp.contains("default-src 'self'"));
+    }
+
+    #[tokio::test]
+    async fn security_headers_middleware_emits_baseline_csp_and_gates_hsts() {
+        let app = Router::new()
+            .route("/secure", get(|| async { "safe" }))
+            .layer(from_fn(security_headers_middleware))
+            .layer(axum::Extension(syathir_core::SecurityConfig::default()));
+
+        // Plain HTTP in local/dev: emits baseline CSP, omits HSTS
+        let http_res = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/secure")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            http_res.headers().get("content-security-policy").unwrap(),
+            DEFAULT_DEV_CSP
+        );
+        assert!(http_res
+            .headers()
+            .get("strict-transport-security")
+            .is_none());
+
+        // HTTPS URI: emits HSTS
+        let https_res = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("https://example.test/secure")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(https_res
+            .headers()
+            .get("strict-transport-security")
+            .is_some());
+
+        // Explicit SECURITY_CSP=off suppresses CSP
+        let app_no_csp = Router::new()
+            .route("/secure", get(|| async { "safe" }))
+            .layer(from_fn(security_headers_middleware))
+            .layer(axum::Extension(syathir_core::SecurityConfig {
+                csp: Some("off".to_string()),
+                ..Default::default()
+            }));
+        let no_csp_res = app_no_csp
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/secure")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(no_csp_res
+            .headers()
+            .get("content-security-policy")
+            .is_none());
     }
 }

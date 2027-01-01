@@ -14,19 +14,10 @@ pub trait Hasher: Send + Sync {
 }
 
 /// `Argon2Hasher` type for hasher.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Argon2Hasher {
     params: argon2::Params,
     allow_plaintext_dev: bool,
-}
-
-impl Default for Argon2Hasher {
-    fn default() -> Self {
-        Self {
-            params: argon2::Params::default(),
-            allow_plaintext_dev: !syathir_core::is_production_like(),
-        }
-    }
 }
 
 impl Argon2Hasher {
@@ -77,7 +68,7 @@ impl Hasher for Argon2Hasher {
         if password.len() > max_password_len() {
             return false;
         }
-        if hash_or_plain.starts_with("$argon2") {
+        if hash_or_plain.starts_with("$argon2id$") {
             if let Ok(parsed_hash) = PasswordHash::new(hash_or_plain) {
                 let argon2 = Argon2::new(
                     argon2::Algorithm::Argon2id,
@@ -89,9 +80,14 @@ impl Hasher for Argon2Hasher {
                     .is_ok();
             }
             false
+        } else if hash_or_plain.starts_with("$argon2") {
+            tracing::warn!("Rejected non-Argon2id password hash variant");
+            false
         } else {
             if !self.allow_plaintext_dev {
-                tracing::error!("Plaintext password comparison rejected in production environment");
+                tracing::error!(
+                    "Plaintext password comparison rejected (plaintext fallback is disabled)"
+                );
                 return false;
             }
 
@@ -175,9 +171,48 @@ mod tests {
     }
 
     #[test]
+    fn test_plaintext_rejected_by_default() {
+        assert!(!Argon2Hasher::default().verify("plain", "plain"));
+        assert!(!verify_password("plain", "plain"));
+    }
+
+    #[test]
     fn test_constant_time_fallback_for_plaintext() {
         let plain = "plaintext-dev-password";
-        assert!(verify_password(plain, plain));
-        assert!(!verify_password(plain, "wrong"));
+        let hasher = Argon2Hasher::default().with_plaintext_fallback(true);
+        assert!(hasher.verify(plain, plain));
+        assert!(!hasher.verify(plain, "wrong"));
+    }
+
+    #[test]
+    fn test_non_argon2id_variants_rejected() {
+        let raw = "super-secret-password-123!";
+        let argon2i_hash = Argon2::new(
+            argon2::Algorithm::Argon2i,
+            argon2::Version::V0x13,
+            argon2::Params::default(),
+        )
+        .hash_password(raw.as_bytes())
+        .unwrap()
+        .to_string();
+        let argon2d_hash = Argon2::new(
+            argon2::Algorithm::Argon2d,
+            argon2::Version::V0x13,
+            argon2::Params::default(),
+        )
+        .hash_password(raw.as_bytes())
+        .unwrap()
+        .to_string();
+
+        assert!(argon2i_hash.starts_with("$argon2i$"));
+        assert!(argon2d_hash.starts_with("$argon2d$"));
+
+        let default_hasher = Argon2Hasher::default();
+        assert!(!default_hasher.verify(&argon2i_hash, raw));
+        assert!(!default_hasher.verify(&argon2d_hash, raw));
+
+        let dev_hasher = Argon2Hasher::default().with_plaintext_fallback(true);
+        assert!(!dev_hasher.verify(&argon2i_hash, raw));
+        assert!(!dev_hasher.verify(&argon2d_hash, raw));
     }
 }

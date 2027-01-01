@@ -328,6 +328,186 @@ impl UploadedFile {
         }
     }
 
+    /// Safely writes the uploaded file to `relative_path` strictly confined within `base_dir`.
+    ///
+    /// Rejects empty paths, null bytes, absolute paths (leading `/` or `\`), parent-directory
+    /// traversal (`..`), Windows drive prefixes, and any symlink along the path. Uses `O_NOFOLLOW`
+    /// on Unix when opening the destination file.
+    pub fn write_to_within(&self, base_dir: &Path, relative_path: &str) -> Result<PathBuf> {
+        if relative_path.is_empty() {
+            return Err(SyathirError::Validation(
+                "Upload destination relative path cannot be empty".to_string(),
+            ));
+        }
+        if relative_path.contains('\0') {
+            return Err(SyathirError::Validation(
+                "Null byte detected in upload destination path".to_string(),
+            ));
+        }
+        if relative_path.starts_with('/') || relative_path.starts_with('\\') {
+            return Err(SyathirError::Validation(
+                "Absolute path is forbidden in upload destination".to_string(),
+            ));
+        }
+        let raw_bytes = relative_path.as_bytes();
+        if raw_bytes.len() >= 2 && raw_bytes[0].is_ascii_alphabetic() && raw_bytes[1] == b':' {
+            return Err(SyathirError::Validation(
+                "Windows drive prefix is forbidden in upload destination".to_string(),
+            ));
+        }
+        for seg in relative_path.split(['/', '\\']) {
+            if seg == ".." {
+                return Err(SyathirError::Validation(
+                    "Path traversal ('..') detected in upload destination path".to_string(),
+                ));
+            }
+        }
+
+        let rel = Path::new(relative_path);
+        let mut normal_count = 0usize;
+        for component in rel.components() {
+            match component {
+                std::path::Component::Normal(_) => normal_count += 1,
+                std::path::Component::ParentDir => {
+                    return Err(SyathirError::Validation(
+                        "Path traversal ('..') detected in upload destination path".to_string(),
+                    ));
+                }
+                std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                    return Err(SyathirError::Validation(
+                        "Absolute or prefixed path is forbidden in upload destination".to_string(),
+                    ));
+                }
+                std::path::Component::CurDir => {
+                    return Err(SyathirError::Validation(
+                        "Relative current-dir segment ('.') is forbidden in upload destination"
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+        if normal_count == 0 {
+            return Err(SyathirError::Validation(
+                "Upload destination path must contain a filename".to_string(),
+            ));
+        }
+
+        let canon_base = std::fs::canonicalize(base_dir)
+            .map_err(|e| SyathirError::Validation(format!("Invalid upload base directory: {e}")))?;
+        if !canon_base.is_dir() {
+            return Err(SyathirError::Validation(
+                "Upload base path must be a directory".to_string(),
+            ));
+        }
+
+        // Check every path component under base_dir for symlinks before creating directories.
+        let mut cur = canon_base.clone();
+        for component in rel.components() {
+            cur.push(component);
+            if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+                if meta.file_type().is_symlink() {
+                    return Err(SyathirError::Validation(
+                        "Symlink detected in upload destination path".to_string(),
+                    ));
+                }
+            }
+        }
+
+        let parent = cur.parent().ok_or_else(|| {
+            SyathirError::Validation("Invalid upload destination path".to_string())
+        })?;
+        std::fs::create_dir_all(parent)?;
+
+        // Re-verify no component became a symlink and canonical parent stays within canon_base.
+        let mut verify_cur = canon_base.clone();
+        for component in rel.components() {
+            verify_cur.push(component);
+            if let Ok(meta) = std::fs::symlink_metadata(&verify_cur) {
+                if meta.file_type().is_symlink() {
+                    return Err(SyathirError::Validation(
+                        "Symlink detected in upload destination path".to_string(),
+                    ));
+                }
+            }
+        }
+
+        let canon_parent = std::fs::canonicalize(parent)?;
+        if !canon_parent.starts_with(&canon_base) {
+            return Err(SyathirError::Validation(
+                "Resolved upload destination escapes base directory".to_string(),
+            ));
+        }
+
+        let file_name = cur.file_name().ok_or_else(|| {
+            SyathirError::Validation("Upload destination must be a file path".to_string())
+        })?;
+        let final_path = canon_parent.join(file_name);
+        if !final_path.starts_with(&canon_base) || final_path == canon_base {
+            return Err(SyathirError::Validation(
+                "Resolved upload destination escapes base directory".to_string(),
+            ));
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(&final_path) {
+            if meta.file_type().is_symlink() {
+                return Err(SyathirError::Validation(
+                    "Refusing to write upload through a symlink destination".to_string(),
+                ));
+            }
+        }
+
+        let mut std_opts = std::fs::OpenOptions::new();
+        std_opts.write(true).create(true).truncate(true);
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std_opts.custom_flags(crate::storage::O_NOFOLLOW);
+        }
+
+        let mut out = std_opts.open(&final_path).map_err(|e| {
+            #[cfg(target_os = "linux")]
+            if e.raw_os_error() == Some(40) {
+                return SyathirError::Validation(
+                    "Symlink escape detected in upload destination".to_string(),
+                );
+            }
+            #[cfg(any(
+                target_os = "macos",
+                target_os = "freebsd",
+                target_os = "openbsd",
+                target_os = "netbsd",
+                target_os = "dragonfly"
+            ))]
+            if e.raw_os_error() == Some(62) {
+                return SyathirError::Validation(
+                    "Symlink escape detected in upload destination".to_string(),
+                );
+            }
+            SyathirError::Io(e)
+        })?;
+
+        use std::io::Write;
+        match &self.storage {
+            FileStorage::Memory(b) => {
+                out.write_all(b)?;
+                out.flush()?;
+            }
+            FileStorage::Spooled(src_path) => {
+                let mut src = std::fs::File::open(src_path)?;
+                std::io::copy(&mut src, &mut out)?;
+                out.flush()?;
+            }
+        }
+
+        Ok(final_path)
+    }
+
     pub async fn write_to(&self, destination_path: impl AsRef<Path>) -> Result<()> {
         let dest = destination_path.as_ref();
         let path_str = dest.to_string_lossy();
@@ -617,5 +797,54 @@ mod mime_regression_tests {
 
         let svg = mem_upload("evil.png", "image/png", b"<svg onload=\"alert(1)\"></svg>");
         assert!(svg.validate_mime_types(&["image/png"]).is_err());
+    }
+
+    #[test]
+    fn write_to_within_enforces_base_dir_confinement() {
+        let base = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let file = mem_upload("doc.txt", "text/plain", b"safe-content");
+
+        // Valid nested relative path succeeds.
+        let written = file
+            .write_to_within(base.path(), "nested/dir/doc.txt")
+            .unwrap();
+        assert!(written.starts_with(std::fs::canonicalize(base.path()).unwrap()));
+        assert_eq!(std::fs::read(&written).unwrap(), b"safe-content");
+
+        // Rejects empty, null bytes, absolute paths, Windows drive prefixes, and traversal.
+        assert!(file.write_to_within(base.path(), "").is_err());
+        assert!(file.write_to_within(base.path(), "a\0b.txt").is_err());
+        assert!(file.write_to_within(base.path(), "/etc/passwd").is_err());
+        assert!(file.write_to_within(base.path(), "\\etc\\passwd").is_err());
+        assert!(file
+            .write_to_within(base.path(), "C:\\Windows\\win.ini")
+            .is_err());
+        assert!(file.write_to_within(base.path(), "C:evil.txt").is_err());
+        assert!(file.write_to_within(base.path(), "../escape.txt").is_err());
+        assert!(file
+            .write_to_within(base.path(), "nested/../../escape.txt")
+            .is_err());
+        assert!(file
+            .write_to_within(base.path(), "nested\\..\\escape.txt")
+            .is_err());
+
+        // Rejects intermediate and leaf symlinks on Unix.
+        #[cfg(unix)]
+        {
+            let link_dir = base.path().join("escape_link");
+            std::os::unix::fs::symlink(outside.path(), &link_dir).unwrap();
+            assert!(file
+                .write_to_within(base.path(), "escape_link/pwned.txt")
+                .is_err());
+            assert!(!outside.path().join("pwned.txt").exists());
+
+            let leaf_target = outside.path().join("target.txt");
+            std::fs::write(&leaf_target, b"original").unwrap();
+            let leaf_link = base.path().join("leaf_link.txt");
+            std::os::unix::fs::symlink(&leaf_target, &leaf_link).unwrap();
+            assert!(file.write_to_within(base.path(), "leaf_link.txt").is_err());
+            assert_eq!(std::fs::read(&leaf_target).unwrap(), b"original");
+        }
     }
 }

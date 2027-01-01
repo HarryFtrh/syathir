@@ -141,9 +141,9 @@ impl<D: Driver> EncryptedDisk<D> {
 
     pub fn from_secret(inner: D, secret: &str) -> Result<Self> {
         let trimmed = secret.trim();
-        if trimmed.len() < 16 {
+        if trimmed.len() < 32 {
             return Err(SyathirError::Config(
-                "EncryptedDisk secret must be at least 16 characters".into(),
+                "EncryptedDisk secret must be at least 32 characters".into(),
             ));
         }
         let key = syathir_core::derive_domain_key(trimmed, syathir_core::KeyDomain::Storage);
@@ -814,7 +814,8 @@ mod tests {
     #[tokio::test]
     async fn encrypted_disk_roundtrip_random_nonce_and_tamper_detection() {
         let disk =
-            EncryptedDisk::from_secret(MemoryDisk::default(), "super-secret-app-key").unwrap();
+            EncryptedDisk::from_secret(MemoryDisk::default(), "super-secret-app-key-32-bytes-ok")
+                .unwrap();
 
         let plaintext = b"confidential invoice pdf bytes";
         disk.put("invoices/inv-01.pdf", plaintext).await.unwrap();
@@ -921,8 +922,15 @@ mod tests {
     async fn encrypted_disk_rejects_short_secret_and_enforces_stream_limit() {
         assert!(EncryptedDisk::from_secret(MemoryDisk::default(), "").is_err());
         assert!(EncryptedDisk::from_secret(MemoryDisk::default(), "too-short").is_err());
+        assert!(EncryptedDisk::from_secret(MemoryDisk::default(), "16-byte-secret!!").is_err());
+        assert!(EncryptedDisk::from_secret(
+            MemoryDisk::default(),
+            "31-byte-secret-that-is-too-shrt"
+        )
+        .is_err());
         let disk =
-            EncryptedDisk::from_secret(MemoryDisk::default(), "super-secret-app-key").unwrap();
+            EncryptedDisk::from_secret(MemoryDisk::default(), "super-secret-app-key-32-bytes-ok")
+                .unwrap();
 
         let oversized = vec![0xABu8; 2048];
         let mut cursor = std::io::Cursor::new(oversized.as_slice());

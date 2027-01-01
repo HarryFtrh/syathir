@@ -129,8 +129,8 @@ pub use import::{
     XlsxSheet, XlsxWorkbook,
 };
 pub use limiter::{
-    rate_limit_middleware, tiered_rate_limit_middleware, KeyExtractor, Limiter, LimiterDriver,
-    MemoryLimiter, RateLimitStatus, RateLimitTier, TierResolver, TieredLimiter,
+    rate_limit_middleware, tiered_rate_limit_middleware, FailurePolicy, KeyExtractor, Limiter,
+    LimiterDriver, MemoryLimiter, RateLimitStatus, RateLimitTier, TierResolver, TieredLimiter,
 };
 pub use maintenance::{maintenance_middleware, MaintenanceConfig, MaintenancePayload};
 pub use middleware::{

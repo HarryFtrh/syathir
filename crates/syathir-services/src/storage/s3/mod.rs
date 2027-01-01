@@ -7,7 +7,9 @@ mod sigv4;
 mod xml;
 
 #[cfg(feature = "s3")]
-use sigv4::{is_loopback_host, resolve_s3_endpoint, sha256_hex, validate_s3_identifier};
+use sigv4::{
+    is_loopback_host, resolve_s3_endpoint, sha256_hex, strip_host_port, validate_s3_identifier,
+};
 #[cfg(feature = "s3")]
 use xml::{escape_xml_text, parse_list_objects_v2_xml, unescape_xml};
 
@@ -174,6 +176,63 @@ async fn read_up_to(
     Ok(())
 }
 
+/// Returns `true` if `ip` belongs to a cloud instance metadata / link-local range
+/// (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, or IPv4-mapped equivalents)
+/// while still permitting loopback and private RFC-1918 addresses for MinIO/LocalStack.
+#[cfg(feature = "s3")]
+pub(super) fn is_cloud_metadata_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.is_link_local();
+            }
+            let segs = v6.segments();
+            let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
+            let is_aws_imds_v6 = segs == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254];
+            is_link_local || is_aws_imds_v6
+        }
+    }
+}
+
+/// DNS resolver for S3 clients that blocks cloud metadata IPs while allowing
+/// loopback and private-network endpoints (e.g., MinIO, LocalStack, internal S3 gateways).
+#[cfg(feature = "s3")]
+struct MetadataBlockingDnsResolver;
+
+#[cfg(feature = "s3")]
+impl reqwest::dns::Resolve for MetadataBlockingDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+                .collect();
+            if addrs.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("DNS resolution returned no addresses for '{host}'"),
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            for addr in &addrs {
+                if is_cloud_metadata_ip(addr.ip()) {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!(
+                            "S3 endpoint '{host}' resolved to blocked cloud metadata IP {}",
+                            addr.ip()
+                        ),
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
+                }
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 #[cfg(feature = "s3")]
 impl S3Driver {
     pub fn new(config: S3Config) -> Result<Self> {
@@ -186,6 +245,13 @@ impl S3Driver {
         }
 
         let (scheme, host, base_path) = resolve_s3_endpoint(&config)?;
+        if let Ok(ip) = strip_host_port(&host).parse::<std::net::IpAddr>() {
+            if is_cloud_metadata_ip(ip) {
+                return Err(SyathirError::Config(format!(
+                    "S3 endpoint IP '{ip}' is in a blocked cloud metadata range"
+                )));
+            }
+        }
 
         let connect_timeout_secs = syathir_core::env_parse("S3_CONNECT_TIMEOUT_SECS", 10u64)
             .unwrap_or(10)
@@ -196,7 +262,8 @@ impl S3Driver {
         let mut builder = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(connect_timeout_secs))
             .timeout(std::time::Duration::from_secs(timeout_secs))
-            .redirect(reqwest::redirect::Policy::none());
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(std::sync::Arc::new(MetadataBlockingDnsResolver));
 
         if is_loopback_host(&host) {
             builder = builder.no_proxy();

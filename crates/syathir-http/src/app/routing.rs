@@ -219,6 +219,10 @@ impl App {
         self.layer(from_fn(crate::middleware::security_headers_middleware))
     }
 
+    /// Mount a static file directory at `prefix`.
+    ///
+    /// **Security:** For trusted build/static assets only (JS/CSS/images bundled with your app).
+    /// Do NOT use this for untrusted user-uploaded files — use [`Self::with_upload_dir`] instead.
     pub fn with_static_dir(mut self, prefix: &str, dir: impl AsRef<std::path::Path>) -> Self {
         use tower_http::services::ServeDir;
         let prefix = if prefix.starts_with('/') {
@@ -227,6 +231,36 @@ impl App {
             format!("/{prefix}")
         };
         self.router = self.router.nest_service(&prefix, ServeDir::new(dir));
+        self
+    }
+
+    /// Mount a hardened directory for serving user-uploaded files at `url_prefix`.
+    ///
+    /// Enforces canonical root confinement, rejects `..`, null bytes, backslashes,
+    /// percent-encoded traversal, and symlinks (per-component `lstat` check + `O_NOFOLLOW`
+    /// on Unix), and attaches [`crate::security::safe_upload_headers`] (`X-Content-Type-Options: nosniff`,
+    /// `Content-Security-Policy: sandbox`, plus `Content-Disposition: attachment` for active
+    /// web types such as HTML/SVG/JS).
+    pub fn with_upload_dir(mut self, url_prefix: &str, dir: impl Into<std::path::PathBuf>) -> Self {
+        let trimmed = url_prefix.trim().trim_end_matches('/');
+        let clean_prefix = if trimmed.is_empty() || trimmed == "/" {
+            "/uploads".to_string()
+        } else if trimmed.starts_with('/') {
+            trimmed.to_string()
+        } else {
+            format!("/{trimmed}")
+        };
+        let route_pattern = format!("{clean_prefix}/{{*path}}");
+        let root = std::sync::Arc::new(dir.into());
+        self.router = self.router.route(
+            &route_pattern,
+            crate::routing::get(
+                move |axum::extract::Path(rel_path): axum::extract::Path<String>| {
+                    let root = root.clone();
+                    async move { serve_upload_file(&root, &rel_path).await }
+                },
+            ),
+        );
         self
     }
 
@@ -315,7 +349,163 @@ async fn default_fallback_handler(
         .into_response()
 }
 
+async fn serve_upload_file(root: &std::path::Path, raw_rel_path: &str) -> axum::response::Response {
+    use axum::http::{header, HeaderValue, StatusCode};
+    use axum::response::IntoResponse;
+
+    let rel = raw_rel_path.trim_start_matches('/');
+    let lower = rel.to_ascii_lowercase();
+    if rel.is_empty()
+        || rel.contains("..")
+        || rel.contains('\\')
+        || rel.contains('\0')
+        || rel.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || lower.contains("%00")
+    {
+        return (StatusCode::BAD_REQUEST, "Invalid upload path").into_response();
+    }
+
+    let mut segments = Vec::new();
+    for comp in std::path::Path::new(rel).components() {
+        match comp {
+            std::path::Component::Normal(seg) => segments.push(seg.to_os_string()),
+            _ => return (StatusCode::BAD_REQUEST, "Invalid upload path").into_response(),
+        }
+    }
+    if segments.is_empty() {
+        return (StatusCode::BAD_REQUEST, "Invalid upload path").into_response();
+    }
+
+    let Ok(canon_root) = tokio::fs::canonicalize(root).await else {
+        return (StatusCode::NOT_FOUND, "Not Found").into_response();
+    };
+
+    // Walk every path component with symlink_metadata to reject symlinks at any depth.
+    let mut current = canon_root.clone();
+    for seg in &segments {
+        current.push(seg);
+        let Ok(meta) = tokio::fs::symlink_metadata(&current).await else {
+            return (StatusCode::NOT_FOUND, "Not Found").into_response();
+        };
+        if meta.file_type().is_symlink() {
+            return (
+                StatusCode::FORBIDDEN,
+                "Symlinks are not permitted in upload directory",
+            )
+                .into_response();
+        }
+    }
+
+    let Ok(final_meta) = tokio::fs::symlink_metadata(&current).await else {
+        return (StatusCode::NOT_FOUND, "Not Found").into_response();
+    };
+    if !final_meta.is_file() {
+        return (StatusCode::NOT_FOUND, "Not Found").into_response();
+    }
+
+    let Ok(canon_file) = tokio::fs::canonicalize(&current).await else {
+        return (StatusCode::NOT_FOUND, "Not Found").into_response();
+    };
+    if !canon_file.starts_with(&canon_root) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+
+    let max_bytes: u64 = syathir_core::env_parse("UPLOAD_SERVE_MAX_BYTES", 32 * 1024 * 1024u64)
+        .unwrap_or(32 * 1024 * 1024);
+    if final_meta.len() > max_bytes {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "File exceeds size limit").into_response();
+    }
+
+    let path_for_read = canon_file.clone();
+    let read_res = tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let file = syathir_core::open_file_nofollow(&path_for_read)?;
+        let meta = file.metadata()?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "not a regular file",
+            ));
+        }
+        let mut buf = Vec::new();
+        file.take(max_bytes.saturating_add(1))
+            .read_to_end(&mut buf)?;
+        if (buf.len() as u64) > max_bytes {
+            return Err(std::io::Error::other("size_exceeded"));
+        }
+        Ok(buf)
+    })
+    .await;
+
+    let bytes = match read_res {
+        Ok(Ok(b)) => b,
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+        }
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            return (StatusCode::NOT_FOUND, "Not Found").into_response();
+        }
+        _ => return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to read file").into_response(),
+    };
+
+    let ext = canon_file
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    let safe_hdrs = crate::security::safe_upload_headers(ext);
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    for (name, val) in safe_hdrs {
+        resp.headers_mut()
+            .insert(name, HeaderValue::from_static(val));
+    }
+
+    let ext_lower = ext.to_ascii_lowercase();
+    if matches!(
+        ext_lower.as_str(),
+        "html" | "htm" | "xhtml" | "svg" | "svgz" | "js" | "mjs" | "cjs" | "xml"
+    ) {
+        resp.headers_mut().insert(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_static("attachment"),
+        );
+    }
+
+    resp
+}
+
+fn default_dev_cors_origins() -> Vec<String> {
+    if let Ok(raw) = std::env::var("CORS_DEV_ORIGINS") {
+        let parsed: Vec<String> = raw
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    vec![
+        "http://localhost:3000".into(),
+        "http://localhost:5173".into(),
+        "http://localhost:5174".into(),
+        "http://localhost:4173".into(),
+        "http://localhost:4174".into(),
+        "http://localhost:8000".into(),
+        "http://127.0.0.1:3000".into(),
+        "http://127.0.0.1:5173".into(),
+        "http://127.0.0.1:5174".into(),
+        "http://127.0.0.1:8000".into(),
+    ]
+}
+
 impl App {
+    /// Mount the `PUBLIC_DIR` directory (default `public`) as a static file service and fallback.
+    ///
+    /// **Security:** For trusted build/static assets only (compiled frontend bundles, favicons, etc.).
+    /// Do NOT store or serve untrusted user uploads here — use [`Self::with_upload_dir`] instead.
     pub fn with_public_dir(mut self) -> Self {
         use axum::handler::HandlerWithoutStateExt;
         use tower_http::services::ServeDir;
@@ -417,8 +607,20 @@ impl App {
                 }
             }
         } else {
+            let patterns: Arc<Vec<String>> = Arc::new(
+                default_dev_cors_origins()
+                    .into_iter()
+                    .filter(|p| !(allow_credentials && p.trim() == "*"))
+                    .collect(),
+            );
             let mut layer = CorsLayer::new()
-                .allow_origin(tower_http::cors::AllowOrigin::mirror_request())
+                .allow_origin(tower_http::cors::AllowOrigin::predicate(
+                    move |origin: &HeaderValue, _req_parts| {
+                        origin.to_str().is_ok_and(|o| {
+                            patterns.iter().any(|pat| origin_matches_pattern(o, pat))
+                        })
+                    },
+                ))
                 .allow_methods(methods);
             if self.state.app_config.cors.allowed_headers.is_empty() {
                 layer = layer.allow_headers(tower_http::cors::AllowHeaders::mirror_request());
@@ -500,25 +702,7 @@ impl App {
     }
 
     pub fn with_cors_dev_origins(self, extra_origins: &[&str]) -> Self {
-        let mut origins: Vec<String> = if let Ok(raw) = std::env::var("CORS_DEV_ORIGINS") {
-            raw.split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect()
-        } else {
-            vec![
-                "http://localhost:3000".into(),
-                "http://localhost:5173".into(),
-                "http://localhost:5174".into(),
-                "http://localhost:4173".into(),
-                "http://localhost:4174".into(),
-                "http://localhost:8000".into(),
-                "http://127.0.0.1:3000".into(),
-                "http://127.0.0.1:5173".into(),
-                "http://127.0.0.1:5174".into(),
-                "http://127.0.0.1:8000".into(),
-            ]
-        };
+        let mut origins = default_dev_cors_origins();
         origins.extend(extra_origins.iter().map(|s| (*s).to_string()));
         let refs: Vec<&str> = origins.iter().map(String::as_str).collect();
         self.with_cors_origins(&refs)
@@ -799,5 +983,155 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("password authentication failed"));
+    }
+
+    #[tokio::test]
+    async fn with_defaults_does_not_reflect_arbitrary_origin_with_credentials() {
+        use tower::ServiceExt;
+
+        let mut cfg = syathir_core::AppConfig::default();
+        cfg.cors.allowed_origins.clear();
+        cfg.cors.allow_credentials = true;
+
+        let router = App::with_app_config(cfg)
+            .with_defaults()
+            .route("/api/ping", crate::routing::get(|| async { "pong" }))
+            .into_router();
+
+        // Arbitrary untrusted origin must NOT be reflected with credentials
+        let evil_req = axum::http::Request::builder()
+            .uri("/api/ping")
+            .header("origin", "https://evil.example")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let evil_res = router.clone().oneshot(evil_req).await.unwrap();
+        assert!(evil_res
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none());
+
+        // Local dev origin IS allowed
+        let dev_req = axum::http::Request::builder()
+            .uri("/api/ping")
+            .header("origin", "http://localhost:5173")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let dev_res = router.oneshot(dev_req).await.unwrap();
+        assert_eq!(
+            dev_res
+                .headers()
+                .get("access-control-allow-origin")
+                .unwrap(),
+            "http://localhost:5173"
+        );
+        assert_eq!(
+            dev_res
+                .headers()
+                .get("access-control-allow-credentials")
+                .unwrap(),
+            "true"
+        );
+    }
+
+    #[tokio::test]
+    async fn with_upload_dir_sets_hardened_headers_and_rejects_symlinks() {
+        use tower::ServiceExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let uploads_dir = tmp.path().join("uploads");
+        std::fs::create_dir_all(&uploads_dir).unwrap();
+        std::fs::write(uploads_dir.join("note.txt"), b"hello").unwrap();
+        std::fs::write(uploads_dir.join("xss.html"), b"<script>alert(1)</script>").unwrap();
+        std::fs::write(uploads_dir.join("icon.svg"), b"<svg onload=alert(1)/>").unwrap();
+
+        let outside_secret = tmp.path().join("secret.txt");
+        std::fs::write(&outside_secret, b"top-secret").unwrap();
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside_secret, uploads_dir.join("leak.txt")).unwrap();
+
+        let router = App::new()
+            .with_upload_dir("/uploads", &uploads_dir)
+            .into_router();
+
+        // Normal file: sandboxed + nosniff
+        let ok_res = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/uploads/note.txt")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_res.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            ok_res.headers().get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
+        assert_eq!(
+            ok_res.headers().get("content-security-policy").unwrap(),
+            "sandbox"
+        );
+
+        // Active HTML/SVG files get Content-Disposition: attachment + octet-stream
+        for name in ["xss.html", "icon.svg"] {
+            let res = router
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(format!("/uploads/{name}"))
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), axum::http::StatusCode::OK);
+            assert_eq!(
+                res.headers().get("content-type").unwrap(),
+                "application/octet-stream"
+            );
+            assert_eq!(
+                res.headers().get("x-content-type-options").unwrap(),
+                "nosniff"
+            );
+            assert_eq!(
+                res.headers().get("content-security-policy").unwrap(),
+                "sandbox"
+            );
+            assert_eq!(
+                res.headers().get("content-disposition").unwrap(),
+                "attachment"
+            );
+        }
+
+        // Symlink inside uploads dir is rejected with 403 Forbidden
+        #[cfg(unix)]
+        {
+            let sym_res = router
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri("/uploads/leak.txt")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(sym_res.status(), axum::http::StatusCode::FORBIDDEN);
+        }
+
+        // Path traversal is rejected
+        let trav_res = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/uploads/%2e%2e/secret.txt")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(trav_res.status(), axum::http::StatusCode::BAD_REQUEST);
     }
 }

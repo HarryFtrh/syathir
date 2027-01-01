@@ -338,7 +338,8 @@ mod tests {
     #[tokio::test]
     async fn secure_upload_enforces_webp_magic_bytes_and_encrypts_at_rest() {
         let enc = Arc::new(
-            EncryptedDisk::from_secret(MemoryDisk::default(), "test-key-16-bytes-long!").unwrap(),
+            EncryptedDisk::from_secret(MemoryDisk::default(), "test-key-32-bytes-long-for-aes!!")
+                .unwrap(),
         );
         let uploader = SecureUpload::new(enc.clone(), "avatars")
             .webp_mode(ImageWebpMode::StrictWebpOnly)

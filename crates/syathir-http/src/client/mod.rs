@@ -314,6 +314,131 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
     }
 }
 
+/// Returns `true` if `ip` belongs to a cloud instance metadata range:
+/// `169.254.0.0/16` (AWS/GCP/Azure IMDSv1/v2, ECS metadata),
+/// `fe80::/10` (IPv6 link-local), or `fd00:ec2::254` (AWS IPv6 IMDS),
+/// including IPv4-mapped/compatible/NAT64/6to4 IPv6 encodings.
+pub(crate) fn is_cloud_metadata_ip(ip: &std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return mapped.is_link_local();
+            }
+            let segs = v6.segments();
+            // IPv6 link-local fe80::/10
+            if (segs[0] & 0xffc0) == 0xfe80 {
+                return true;
+            }
+            // AWS EC2 IPv6 IMDS fd00:ec2::254
+            if *v6 == std::net::Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254) {
+                return true;
+            }
+            // IPv4-compatible (::/96) or NAT64 (64:ff9b::/96) embedding 169.254.0.0/16
+            let is_v4_compat = segs[0..6].iter().all(|&s| s == 0);
+            let is_nat64 =
+                segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6].iter().all(|&s| s == 0);
+            if is_v4_compat || is_nat64 {
+                let embedded = std::net::Ipv4Addr::new(
+                    (segs[6] >> 8) as u8,
+                    (segs[6] & 0xff) as u8,
+                    (segs[7] >> 8) as u8,
+                    (segs[7] & 0xff) as u8,
+                );
+                if embedded.is_link_local() {
+                    return true;
+                }
+            }
+            // 6to4 (2002::/16) embedding 169.254.0.0/16
+            if segs[0] == 0x2002 {
+                let embedded = std::net::Ipv4Addr::new(
+                    (segs[1] >> 8) as u8,
+                    (segs[1] & 0xff) as u8,
+                    (segs[2] >> 8) as u8,
+                    (segs[2] & 0xff) as u8,
+                );
+                if embedded.is_link_local() {
+                    return true;
+                }
+            }
+            false
+        }
+    }
+}
+
+/// Pre-validate a sidecar URL (`Inertia SSR`, `Gotenberg`) so literal cloud
+/// metadata IP URLs (which `reqwest`'s custom `dns_resolver` does not intercept)
+/// and metadata hostnames are always rejected before any connection is opened.
+#[cfg_attr(not(any(feature = "ssr", feature = "pdf", test)), allow(dead_code))]
+pub(crate) fn validate_not_cloud_metadata_url(url: &str) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("Invalid sidecar URL: {e}"))?;
+    let Some(host) = parsed.host_str() else {
+        return Err("Sidecar URL is missing a host".into());
+    };
+    let lower = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if lower == "metadata.google.internal" || lower == "metadata.goog" || lower == "instance-data" {
+        return Err(format!("Blocked cloud metadata hostname '{host}'"));
+    }
+    if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
+        if is_cloud_metadata_ip(&ip) {
+            return Err(format!("Blocked cloud metadata IP address '{ip}'"));
+        }
+    }
+    Ok(())
+}
+
+/// DNS resolver for internal sidecar HTTP clients (e.g. Inertia SSR, Gotenberg)
+/// that permits loopback and private RFC1918/ULA sidecar addresses while blocking
+/// cloud metadata endpoints (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`).
+pub(crate) struct MetadataBlockingDnsResolver;
+
+impl reqwest::dns::Resolve for MetadataBlockingDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let lower = host.trim_end_matches('.').to_ascii_lowercase();
+            if lower == "metadata.google.internal"
+                || lower == "metadata.goog"
+                || lower == "instance-data"
+            {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("Blocked cloud metadata hostname '{host}'"),
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+                .collect();
+            if addrs.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::AddrNotAvailable,
+                    format!("No addresses resolved for '{host}'"),
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            for addr in &addrs {
+                if is_cloud_metadata_ip(&addr.ip()) {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!(
+                            "Blocked cloud metadata IP address '{}' resolved for '{host}'",
+                            addr.ip()
+                        ),
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
+                }
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 fn is_sensitive_header(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),

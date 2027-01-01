@@ -17,6 +17,35 @@ pub const WINDOW_PER_HOUR: Duration = Duration::from_secs(3600);
 
 pub type KeyExtractor = Arc<dyn Fn(&Request) -> String + Send + Sync>;
 
+/// Controls how [`Limiter`] and [`TieredLimiter`] middleware behave when the
+/// underlying rate-limiter driver returns an error (e.g., Redis outage).
+#[derive(Clone)]
+pub enum FailurePolicy {
+    /// Log the backend error and allow the request through without rate limiting.
+    FailOpen,
+    /// Reject the request with `503 Service Unavailable`.
+    FailClosed,
+    /// Fall back to a local in-memory [`MemoryLimiter`] so rate limits remain
+    /// enforced per-instance during backend outages.
+    FallbackMemory(Arc<MemoryLimiter>),
+}
+
+impl Default for FailurePolicy {
+    fn default() -> Self {
+        Self::FallbackMemory(Arc::new(MemoryLimiter::new()))
+    }
+}
+
+impl std::fmt::Debug for FailurePolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::FailOpen => f.write_str("FailurePolicy::FailOpen"),
+            Self::FailClosed => f.write_str("FailurePolicy::FailClosed"),
+            Self::FallbackMemory(_) => f.write_str("FailurePolicy::FallbackMemory(..)"),
+        }
+    }
+}
+
 #[derive(Clone)]
 enum IpKeyStrategy {
     Ip,
@@ -38,6 +67,7 @@ pub struct Limiter {
     pub(crate) window: Duration,
     pub(crate) key_extractor: KeyExtractor,
     pub(crate) trusted_proxies: Vec<String>,
+    pub(crate) failure_policy: FailurePolicy,
     custom_trusted_proxies: bool,
     ip_strategy: Option<IpKeyStrategy>,
 }
@@ -51,6 +81,7 @@ impl Limiter {
             window,
             key_extractor: make_identity_extractor(),
             trusted_proxies: trusted,
+            failure_policy: FailurePolicy::default(),
             custom_trusted_proxies: false,
             ip_strategy: None,
         }
@@ -75,6 +106,11 @@ impl Limiter {
 
     pub fn with_driver(mut self, driver: Arc<dyn LimiterDriver>) -> Self {
         self.driver = driver;
+        self
+    }
+
+    pub fn with_failure_policy(mut self, policy: FailurePolicy) -> Self {
+        self.failure_policy = policy;
         self
     }
 
@@ -431,6 +467,7 @@ pub type TierResolver = Arc<dyn Fn(&Request) -> RateLimitTier + Send + Sync>;
 pub struct TieredLimiter {
     pub(crate) driver: Arc<dyn LimiterDriver>,
     pub(crate) resolver: TierResolver,
+    pub(crate) failure_policy: FailurePolicy,
 }
 
 impl TieredLimiter {
@@ -441,11 +478,17 @@ impl TieredLimiter {
         Self {
             driver: Arc::new(MemoryLimiter::new()),
             resolver: Arc::new(resolver),
+            failure_policy: FailurePolicy::default(),
         }
     }
 
     pub fn with_driver(mut self, driver: Arc<dyn LimiterDriver>) -> Self {
         self.driver = driver;
+        self
+    }
+
+    pub fn with_failure_policy(mut self, policy: FailurePolicy) -> Self {
+        self.failure_policy = policy;
         self
     }
 

@@ -408,7 +408,14 @@ pub(super) async fn serve_spa_fallback(
                             .and_then(|e| e.to_str())
                             .unwrap_or("");
                         let mime = static_mime_for_ext(ext);
-                        return ([(header::CONTENT_TYPE, mime)], bytes).into_response();
+                        return (
+                            [
+                                (header::CONTENT_TYPE, mime),
+                                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                            ],
+                            bytes,
+                        )
+                            .into_response();
                     }
                 }
             }
@@ -430,7 +437,14 @@ pub(super) async fn serve_spa_fallback(
     })
     .await;
     match fallback_res {
-        Ok(Ok(html)) => Html(html).into_response(),
+        Ok(Ok(html)) => {
+            let mut resp = Html(html).into_response();
+            resp.headers_mut().insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                axum::http::HeaderValue::from_static("nosniff"),
+            );
+            resp
+        }
         _ => (StatusCode::NOT_FOUND, "Not Found").into_response(),
     }
 }

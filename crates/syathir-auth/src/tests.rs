@@ -23,7 +23,7 @@ async fn me(AuthUser(user): AuthUser) -> Json<User> {
 async fn login_and_me_roundtrip() {
     let auth = Auth::memory(MemoryUserProvider::from_users([(
         User::new(1, "a@b.c", "Ada"),
-        "secret",
+        hash_password("secret").unwrap(),
     )]));
 
     let app = Router::new()
@@ -71,7 +71,7 @@ async fn login_and_me_roundtrip() {
 async fn token_store_subject_resolved_via_provider() {
     let users = Arc::new(MemoryUserProvider::from_users([(
         User::new(42, "x@y.z", "X"),
-        "pw",
+        hash_password("pw").unwrap(),
     )])) as Arc<dyn UserProvider>;
     let store = Arc::new(MemoryTokenStore::new()) as Arc<dyn TokenStore>;
     let auth = Auth::with_all(
@@ -102,7 +102,7 @@ async fn token_store_subject_resolved_via_provider() {
 async fn memory_token_ttl_expires() {
     let users = Arc::new(MemoryUserProvider::from_users([(
         User::new(7, "t@t.t", "T"),
-        "pw",
+        hash_password("pw").unwrap(),
     )])) as Arc<dyn UserProvider>;
     let store = Arc::new(MemoryTokenStore::with_ttl(
         std::time::Duration::from_millis(30),
@@ -131,7 +131,10 @@ async fn inactive_account_login_rejected() {
     let mut user = User::new(10, "banned@example.com", "Banned");
     user.is_active = false;
 
-    let auth = Auth::memory(MemoryUserProvider::from_users([(user, "secret")]));
+    let auth = Auth::memory(MemoryUserProvider::from_users([(
+        user,
+        hash_password("secret").unwrap(),
+    )]));
     let res = auth
         .attempt(&Credentials {
             email: "banned@example.com".into(),
@@ -145,7 +148,10 @@ async fn inactive_account_login_rejected() {
 #[tokio::test]
 async fn logout_all_sessions_revoked() {
     let user = User::new(99, "multi@example.com", "Multi");
-    let auth = Auth::memory(MemoryUserProvider::from_users([(user.clone(), "pass")]));
+    let auth = Auth::memory(MemoryUserProvider::from_users([(
+        user.clone(),
+        hash_password("pass").unwrap(),
+    )]));
 
     let (t1, _) = auth
         .attempt(&Credentials {
@@ -248,7 +254,8 @@ fn test_gate_and_authorizable_rbac() {
 async fn deactivated_user_token_rejected_and_revoked() {
     let provider = MemoryUserProvider::new();
     let active_user = User::new(55, "user55@example.com", "User 55");
-    provider.insert(active_user.clone(), "password123").await;
+    let pw_hash = hash_password("password123").unwrap();
+    provider.insert(active_user.clone(), pw_hash.clone()).await;
 
     let store = Arc::new(MemoryTokenStore::new());
     let auth = Auth::with_all(
@@ -268,7 +275,7 @@ async fn deactivated_user_token_rejected_and_revoked() {
     assert!(auth.user_from_token(&token).await.unwrap().is_some());
 
     provider
-        .insert(active_user.with_active(false), "password123")
+        .insert(active_user.with_active(false), pw_hash)
         .await;
 
     assert!(auth.user_from_token(&token).await.unwrap().is_none());

@@ -657,7 +657,7 @@ async fn test_security_headers_dynamic_config() {
     let router = app.into_router();
 
     let req = Request::builder()
-        .uri("/test-sec")
+        .uri("https://localhost/test-sec")
         .body(Body::empty())
         .unwrap();
 

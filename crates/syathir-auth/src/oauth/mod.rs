@@ -156,6 +156,9 @@ impl OAuth {
 
     #[cfg(feature = "oauth")]
     pub fn with_client(mut self, client: reqwest::Client) -> Self {
+        tracing::warn!(
+            "OAuth::with_client() replaces the default SSRF-hardened HTTP client (SafeOAuthDnsResolver and disabled redirects); ensure the custom client enforces equivalent outbound protections"
+        );
         self.client = client;
         self
     }

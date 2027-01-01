@@ -26,6 +26,9 @@ fn ssr_http_client() -> Option<&'static reqwest::Client> {
             match reqwest::Client::builder()
                 .timeout(std::time::Duration::from_millis(timeout_ms))
                 .redirect(reqwest::redirect::Policy::none())
+                .dns_resolver(std::sync::Arc::new(
+                    crate::client::MetadataBlockingDnsResolver,
+                ))
                 .build()
             {
                 Ok(c) => Some(c),
@@ -253,6 +256,15 @@ impl Inertia {
         if !res.is_inertia && self.config.ssr_enabled {
             #[cfg(feature = "ssr")]
             {
+                if let Err(err) =
+                    crate::client::validate_not_cloud_metadata_url(&self.config.ssr_url)
+                {
+                    tracing::warn!(
+                        "Blocked Inertia SSR URL '{}': {err}; falling back to client-side rendering",
+                        self.config.ssr_url
+                    );
+                    return Ok(res);
+                }
                 let Some(client) = ssr_http_client() else {
                     return Ok(res);
                 };

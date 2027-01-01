@@ -182,10 +182,12 @@ fn test_storage_url_and_mime_type_detection() {
 #[tokio::test]
 async fn test_local_disk_url_and_temporary_url_roundtrip() {
     let tmp = tempfile::tempdir().unwrap();
+    let secret = "unit-test-storage-secret-32-bytes!";
+    let wrong_secret = "wrong-storage-secret-32-bytes-ok!!";
     let disk = Disk::new(Arc::new(
         LocalDisk::new(tmp.path())
             .with_base_url("https://cdn.example.com/storage/")
-            .with_secret("unit-test-secret"),
+            .with_secret(secret),
     ));
 
     assert_eq!(
@@ -212,26 +214,21 @@ async fn test_local_disk_url_and_temporary_url_roundtrip() {
         "invoices/inv_1.pdf",
         expires,
         &sig,
-        "unit-test-secret"
+        secret
     ));
     assert!(!verify_temporary_url(
         "invoices/other.pdf",
         expires,
         &sig,
-        "unit-test-secret"
+        secret
     ));
     assert!(!verify_temporary_url(
         "invoices/inv_1.pdf",
         expires,
         &sig,
-        "wrong-secret"
+        wrong_secret
     ));
-    assert!(!verify_temporary_url(
-        "invoices/inv_1.pdf",
-        1,
-        &sig,
-        "unit-test-secret"
-    ));
+    assert!(!verify_temporary_url("invoices/inv_1.pdf", 1, &sig, secret));
 
     let upload_url = disk
         .temporary_upload_url("uploads/direct.bin", std::time::Duration::from_secs(300))
@@ -252,20 +249,141 @@ async fn test_local_disk_url_and_temporary_url_roundtrip() {
         "uploads/direct.bin",
         up_expires,
         &up_sig,
-        "unit-test-secret"
+        secret
     ));
     assert!(!verify_temporary_upload_url(
         "uploads/tampered.bin",
         up_expires,
         &up_sig,
-        "unit-test-secret"
+        secret
     ));
     assert!(!verify_temporary_url(
         "uploads/direct.bin",
         up_expires,
         &up_sig,
-        "unit-test-secret"
+        secret
     ));
+}
+
+#[tokio::test]
+async fn test_signed_url_rejects_short_secrets_and_supports_ring_rotation() {
+    let expires = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 600;
+
+    // Empty and <32-byte secrets are rejected for signing and verification.
+    for short in ["", "short", "31-byte-secret-that-is-too-shrt"] {
+        assert!(short.len() < 32);
+        assert!(compute_hmac_signature("docs/a.pdf", expires, short).is_empty());
+        assert!(compute_hmac_upload_signature("docs/a.pdf", expires, short).is_empty());
+        assert!(!verify_temporary_url("docs/a.pdf", expires, "", short));
+        assert!(!verify_temporary_upload_url(
+            "docs/a.pdf",
+            expires,
+            "",
+            short
+        ));
+
+        // Even a forged HMAC computed with the short secret must be rejected.
+        use hmac::{Hmac, KeyInit, Mac};
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(short.as_bytes()).unwrap();
+        mac.update(format!("download:docs/a.pdf:{expires}").as_bytes());
+        let forged = hex::encode(mac.finalize().into_bytes());
+        assert!(!verify_temporary_url("docs/a.pdf", expires, &forged, short));
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let short_disk = LocalDisk::new(tmp.path()).with_secret("too-short-secret");
+    assert!(short_disk
+        .temporary_url("docs/a.pdf", std::time::Duration::from_secs(60))
+        .await
+        .is_err());
+    assert!(short_disk
+        .temporary_upload_url("docs/a.pdf", std::time::Duration::from_secs(60))
+        .await
+        .is_err());
+
+    // KeyRing rotation: URLs signed under old key remain valid after rotating to new primary.
+    let old_ring = syathir_core::DomainKeyRing::from_secrets(
+        "old-master-storage-key-32-bytes!",
+        &[],
+        syathir_core::KeyDomain::Storage,
+    );
+    let rotated_ring = syathir_core::DomainKeyRing::from_secrets(
+        "new-master-storage-key-32-bytes!",
+        &["old-master-storage-key-32-bytes!".to_string()],
+        syathir_core::KeyDomain::Storage,
+    );
+    let unrelated_ring = syathir_core::DomainKeyRing::from_secrets(
+        "unrelated-storage-key-32-bytes!!",
+        &[],
+        syathir_core::KeyDomain::Storage,
+    );
+
+    let old_dl_sig = compute_hmac_signature("docs/a.pdf", expires, &old_ring.primary_hex());
+    let new_dl_sig = compute_hmac_signature("docs/a.pdf", expires, &rotated_ring.primary_hex());
+    let old_up_sig = compute_hmac_upload_signature("docs/up.bin", expires, &old_ring.primary_hex());
+    let new_up_sig =
+        compute_hmac_upload_signature("docs/up.bin", expires, &rotated_ring.primary_hex());
+
+    assert!(verify_temporary_url_with_ring(
+        "docs/a.pdf",
+        expires,
+        &old_dl_sig,
+        &rotated_ring
+    ));
+    assert!(verify_temporary_url_with_ring(
+        "docs/a.pdf",
+        expires,
+        &new_dl_sig,
+        &rotated_ring
+    ));
+    assert!(!verify_temporary_url_with_ring(
+        "docs/a.pdf",
+        expires,
+        &old_dl_sig,
+        &unrelated_ring
+    ));
+    assert!(!verify_temporary_upload_url_with_ring(
+        "docs/a.pdf",
+        expires,
+        &old_dl_sig,
+        &rotated_ring
+    ));
+
+    assert!(verify_temporary_upload_url_with_ring(
+        "docs/up.bin",
+        expires,
+        &old_up_sig,
+        &rotated_ring
+    ));
+    assert!(verify_temporary_upload_url_with_ring(
+        "docs/up.bin",
+        expires,
+        &new_up_sig,
+        &rotated_ring
+    ));
+    assert!(!verify_temporary_upload_url_with_ring(
+        "docs/up.bin",
+        expires,
+        &old_up_sig,
+        &unrelated_ring
+    ));
+    assert!(!verify_temporary_url_with_ring(
+        "docs/up.bin",
+        expires,
+        &old_up_sig,
+        &rotated_ring
+    ));
+
+    // Ephemeral dev key is stable across calls and not the legacy hardcoded string.
+    let dev_key_1 = dev_storage_fallback_secret();
+    let dev_key_2 = dev_storage_fallback_secret();
+    assert_eq!(dev_key_1, dev_key_2);
+    assert_eq!(dev_key_1.len(), 64);
+    assert_ne!(dev_key_1, "syathir-dev-storage-secret");
 }
 
 #[tokio::test]

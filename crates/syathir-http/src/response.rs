@@ -236,9 +236,25 @@ pub trait ResultApiExt<T, E> {
     fn or_not_found(self, ctx: &str) -> HttpResult<T>;
 }
 
+fn format_client_error(ctx: &str, err: &dyn std::fmt::Display, is_prod: bool) -> String {
+    if is_prod {
+        ctx.to_string()
+    } else {
+        format!("{ctx}: {err}")
+    }
+}
+
 impl<T, E: std::fmt::Display> ResultApiExt<T, E> for std::result::Result<T, E> {
     fn or_bad_request(self, ctx: &str) -> HttpResult<T> {
-        self.map_err(|e| ApiError::bad_request(format!("{ctx}: {e}")))
+        self.map_err(|e| {
+            let is_prod = syathir_core::is_production_like();
+            if is_prod {
+                tracing::warn!(context = %ctx, error = %e, "Bad request error");
+            } else {
+                tracing::debug!(context = %ctx, error = %e, "Bad request error");
+            }
+            ApiError::bad_request(format_client_error(ctx, &e, is_prod))
+        })
     }
 
     fn or_db_error(self, ctx: &str) -> HttpResult<T> {
@@ -257,11 +273,27 @@ impl<T, E: std::fmt::Display> ResultApiExt<T, E> for std::result::Result<T, E> {
     }
 
     fn or_conflict(self, ctx: &str) -> HttpResult<T> {
-        self.map_err(|e| ApiError::conflict(format!("{ctx}: {e}")))
+        self.map_err(|e| {
+            let is_prod = syathir_core::is_production_like();
+            if is_prod {
+                tracing::warn!(context = %ctx, error = %e, "Conflict error");
+            } else {
+                tracing::debug!(context = %ctx, error = %e, "Conflict error");
+            }
+            ApiError::conflict(format_client_error(ctx, &e, is_prod))
+        })
     }
 
     fn or_not_found(self, ctx: &str) -> HttpResult<T> {
-        self.map_err(|e| ApiError::not_found(format!("{ctx}: {e}")))
+        self.map_err(|e| {
+            let is_prod = syathir_core::is_production_like();
+            if is_prod {
+                tracing::warn!(context = %ctx, error = %e, "Not found error");
+            } else {
+                tracing::debug!(context = %ctx, error = %e, "Not found error");
+            }
+            ApiError::not_found(format_client_error(ctx, &e, is_prod))
+        })
     }
 }
 
@@ -453,6 +485,15 @@ mod tests {
         )
         .or_db_error("Save record");
         assert_eq!(chk.unwrap_err().status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        assert_eq!(
+            format_client_error("Create failed", &"internal sql detail", true),
+            "Create failed"
+        );
+        assert_eq!(
+            format_client_error("Create failed", &"internal sql detail", false),
+            "Create failed: internal sql detail"
+        );
     }
 
     #[tokio::test]

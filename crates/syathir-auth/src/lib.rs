@@ -134,6 +134,7 @@ pub struct Auth {
     identity_prefix: String,
     password_reset_sender: Option<Arc<dyn PasswordResetSender>>,
     session_registry: Option<SessionRegistry>,
+    oauth_auto_link_by_email: bool,
 }
 
 /// Collects rotated HKDF subkeys plus legacy raw secrets (pre-HKDF) accepted for verification.
@@ -229,6 +230,7 @@ impl Auth {
             identity_prefix,
             password_reset_sender: None,
             session_registry: None,
+            oauth_auto_link_by_email: syathir_core::env_bool("OAUTH_AUTO_LINK_BY_EMAIL", false),
         })
     }
 
@@ -238,6 +240,13 @@ impl Auth {
         throttler: Arc<LoginThrottler>,
         secret: impl Into<String>,
     ) -> Self {
+        let secret = secret.into();
+        if secret.len() < 32 {
+            tracing::warn!(
+                secret_len = secret.len(),
+                "Auth::with_all() called with a signing secret shorter than 32 bytes; use at least 32 bytes of entropy"
+            );
+        }
         let config = syathir_core::config::AuthConfig::from_env();
         let cookie_name = config.cookie_name.clone();
         let identity_prefix = default_identity_prefix();
@@ -245,14 +254,24 @@ impl Auth {
             users,
             tokens,
             throttler,
-            secret: secret.into(),
+            secret,
             previous_secrets: Vec::new(),
             cookie_name,
             config,
             identity_prefix,
             password_reset_sender: None,
             session_registry: None,
+            oauth_auto_link_by_email: syathir_core::env_bool("OAUTH_AUTO_LINK_BY_EMAIL", false),
         }
+    }
+
+    pub fn with_oauth_auto_link_by_email(mut self, allow: bool) -> Self {
+        self.oauth_auto_link_by_email = allow;
+        self
+    }
+
+    pub fn oauth_auto_link_by_email(&self) -> bool {
+        self.oauth_auto_link_by_email
     }
 
     pub fn with_identity_prefix(mut self, prefix: impl Into<String>) -> Self {
@@ -482,7 +501,14 @@ impl Auth {
     }
 
     pub fn with_secret(mut self, secret: impl Into<String>) -> Self {
-        self.secret = secret.into();
+        let secret = secret.into();
+        if secret.len() < 32 {
+            tracing::warn!(
+                secret_len = secret.len(),
+                "Auth::with_secret() called with a signing secret shorter than 32 bytes; use at least 32 bytes of entropy"
+            );
+        }
+        self.secret = secret;
         self
     }
 

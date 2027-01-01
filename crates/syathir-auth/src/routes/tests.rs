@@ -585,7 +585,7 @@ mod route_lifecycle_tests {
         };
         let users = Arc::new(MemoryUserProvider::from_users([(
             existing,
-            "StrongPassword123!",
+            crate::hasher::hash_password("StrongPassword123!").unwrap(),
         )]));
         let throttler = Arc::new(crate::LoginThrottler::new(crate::ThrottleConfig {
             max_attempts: 5,
@@ -1298,5 +1298,170 @@ mod route_lifecycle_tests {
             new_sess.scopes.is_empty(),
             "revoked empty user scopes must not fall back to stale prev_session.scopes"
         );
+    }
+
+    #[tokio::test]
+    async fn test_oauth_refuses_implicit_email_account_takeover_by_default() {
+        let local_user = User::new(501, "victim@example.com", "Victim");
+        let pw_hash = crate::hasher::hash_password("LocalPassword123!").unwrap();
+        let oauth_only_user = User::new(502, "oauthonly@example.com", "OAuth Only");
+        let linked_user = User::new(503, "linked@example.com", "Linked")
+            .with_scope("oauth_sub", "sub-linked-503");
+
+        let users = Arc::new(MemoryUserProvider::from_users([
+            (local_user, pw_hash.clone()),
+            (oauth_only_user, String::new()),
+            (linked_user, pw_hash),
+        ]));
+        let auth_default = Auth::with_all(
+            users.clone(),
+            Arc::new(crate::MemoryTokenStore::new()),
+            Arc::new(crate::LoginThrottler::default()),
+            "0123456789abcdef0123456789abcdef",
+        );
+        let state_store = crate::OAuthStateStore::new();
+
+        let attacker_social = crate::SocialUser {
+            id: "attacker-sub-999".into(),
+            name: Some("Attacker".into()),
+            email: Some("victim@example.com".into()),
+            avatar_url: None,
+            token: "tok".into(),
+            raw: serde_json::json!({}),
+        };
+
+        // 1. Default (oauth_auto_link_by_email = false) rejects implicit email-only login for password account
+        let rejected =
+            resolve_oauth_user_login(&auth_default, &state_store, None, &attacker_social, None)
+                .await;
+        assert_eq!(rejected.status(), StatusCode::CONFLICT);
+        let rej_body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(rejected.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(rej_body["code"], "OAUTH_ACCOUNT_LINK_REQUIRED");
+
+        // 2. Explicit opt-in with_oauth_auto_link_by_email(true) allows it
+        let auth_auto_link = auth_default.clone().with_oauth_auto_link_by_email(true);
+        let allowed =
+            resolve_oauth_user_login(&auth_auto_link, &state_store, None, &attacker_social, None)
+                .await;
+        assert_eq!(allowed.status(), StatusCode::OK);
+
+        // 3. Passwordless/magic-link account (empty password hash, no OAuth link) is also
+        //    protected from implicit email-only takeover by default.
+        let oauth_only_social = crate::SocialUser {
+            id: "oauth-only-sub".into(),
+            name: Some("OAuth Only".into()),
+            email: Some("oauthonly@example.com".into()),
+            avatar_url: None,
+            token: "tok".into(),
+            raw: serde_json::json!({}),
+        };
+        let res_oauth_only =
+            resolve_oauth_user_login(&auth_default, &state_store, None, &oauth_only_social, None)
+                .await;
+        assert_eq!(res_oauth_only.status(), StatusCode::CONFLICT);
+
+        // 4. Account already linked to matching oauth_sub is allowed by default
+        let linked_social = crate::SocialUser {
+            id: "sub-linked-503".into(),
+            name: Some("Linked".into()),
+            email: Some("linked@example.com".into()),
+            avatar_url: None,
+            token: "tok".into(),
+            raw: serde_json::json!({}),
+        };
+        let res_linked =
+            resolve_oauth_user_login(&auth_default, &state_store, None, &linked_social, None).await;
+        assert_eq!(res_linked.status(), StatusCode::OK);
+
+        // 5. Newly provisioned OAuth user can sign in again with the same subject,
+        //    but a different subject with the same email is rejected with 409.
+        let brand_new = crate::SocialUser {
+            id: "provider-sub-new-1".into(),
+            name: Some("Fresh OAuth".into()),
+            email: Some("fresh@example.com".into()),
+            avatar_url: None,
+            token: "tok".into(),
+            raw: serde_json::json!({}),
+        };
+        let created_res =
+            resolve_oauth_user_login(&auth_default, &state_store, None, &brand_new, None).await;
+        assert_eq!(created_res.status(), StatusCode::CREATED);
+
+        let repeat_res =
+            resolve_oauth_user_login(&auth_default, &state_store, None, &brand_new, None).await;
+        assert_eq!(repeat_res.status(), StatusCode::OK);
+
+        let different_sub = crate::SocialUser {
+            id: "provider-sub-different-2".into(),
+            ..brand_new
+        };
+        let hijacked_res =
+            resolve_oauth_user_login(&auth_default, &state_store, None, &different_sub, None).await;
+        assert_eq!(hijacked_res.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn test_verify_email_fails_closed_in_production_without_purpose_store() {
+        let user = User::new(601, "verify-prod@example.com", "Verify Prod");
+        let users = Arc::new(MemoryUserProvider::from_users([(
+            user,
+            crate::hasher::hash_password("StrongPassword123!").unwrap(),
+        )]));
+        let secret = "0123456789abcdef0123456789abcdef";
+        let auth = Auth::with_all(
+            users,
+            Arc::new(crate::MemoryTokenStore::new()),
+            Arc::new(crate::LoginThrottler::default()),
+            secret,
+        );
+        let tok = crate::enterprise::generate_email_verification_token(
+            "verify-prod@example.com",
+            300,
+            secret,
+        )
+        .unwrap();
+
+        let resp_no_store = {
+            let _lock = crate::test_env::LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _g_env = crate::test_env::EnvGuard::set("APP_ENV", "production");
+            verify_email(
+                Extension(auth.clone()),
+                None,
+                None,
+                None,
+                HeaderMap::new(),
+                Json(VerifyEmailRequest { token: tok.clone() }),
+            )
+            .await
+        };
+        assert_eq!(resp_no_store.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // With PurposeTokenStore configured, production verification succeeds
+        let store: Arc<dyn crate::enterprise::PurposeTokenStore> =
+            Arc::new(crate::enterprise::MemoryPurposeTokenStore::new());
+        let resp_with_store = {
+            let _lock = crate::test_env::LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _g_env = crate::test_env::EnvGuard::set("APP_ENV", "production");
+            verify_email(
+                Extension(auth),
+                Some(Extension(store)),
+                None,
+                None,
+                HeaderMap::new(),
+                Json(VerifyEmailRequest { token: tok }),
+            )
+            .await
+        };
+        assert_eq!(resp_with_store.status(), StatusCode::OK);
     }
 }

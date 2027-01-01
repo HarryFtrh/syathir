@@ -82,6 +82,11 @@ pub trait Driver: Send + Sync {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs().saturating_add(expires_in.as_secs()));
         let secret = resolve_storage_secret()?;
+        if secret.len() < MIN_SIGNED_URL_SECRET_LEN {
+            return Err(SyathirError::Config(
+                "Storage signing secret must be at least 32 bytes".into(),
+            ));
+        }
         let signature = compute_hmac_signature(clean, expires, &secret);
         Ok(format!(
             "/storage/{clean}?expires={expires}&signature={signature}"
@@ -98,6 +103,11 @@ pub trait Driver: Send + Sync {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs().saturating_add(expires_in.as_secs()));
         let secret = resolve_storage_secret()?;
+        if secret.len() < MIN_SIGNED_URL_SECRET_LEN {
+            return Err(SyathirError::Config(
+                "Storage signing secret must be at least 32 bytes".into(),
+            ));
+        }
         let signature = compute_hmac_upload_signature(clean, expires, &secret);
         Ok(format!(
             "/storage/upload/{clean}?expires={expires}&signature={signature}"
@@ -129,10 +139,22 @@ pub trait Driver: Send + Sync {
     }
 }
 
+const MIN_SIGNED_URL_SECRET_LEN: usize = 32;
+
+fn dev_storage_fallback_secret() -> String {
+    static DEV_STORAGE_KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    let bytes = DEV_STORAGE_KEY.get_or_init(|| {
+        let mut buf = [0u8; 32];
+        getrandom::fill(&mut buf).expect("OS CSPRNG unavailable for ephemeral dev storage key");
+        buf
+    });
+    hex::encode(bytes)
+}
+
 pub fn resolve_storage_ring() -> Result<syathir_core::DomainKeyRing> {
-    syathir_core::DomainKeyRing::resolve(
+    syathir_core::DomainKeyRing::resolve_with(
         syathir_core::KeyDomain::Storage,
-        "syathir-dev-storage-secret",
+        dev_storage_fallback_secret,
     )
 }
 
@@ -141,6 +163,9 @@ pub fn resolve_storage_secret() -> Result<String> {
 }
 
 fn compute_hmac_url_sig(purpose: &str, path: &str, expires: u64, secret: &str) -> String {
+    if secret.len() < MIN_SIGNED_URL_SECRET_LEN {
+        return String::new();
+    }
     use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
     type HmacSha256 = Hmac<Sha256>;
@@ -159,6 +184,9 @@ fn verify_hmac_url_sig(
     signature: &str,
     secret: &str,
 ) -> bool {
+    if secret.len() < MIN_SIGNED_URL_SECRET_LEN || signature.is_empty() {
+        return false;
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -175,6 +203,26 @@ fn verify_hmac_url_sig(
     mac.update(format!("{purpose}:{path}:{expires}").as_bytes());
 
     mac.verify_slice(&sig_bytes).is_ok()
+}
+
+fn verify_hmac_url_sig_with_ring(
+    purpose: &str,
+    path: &str,
+    expires: u64,
+    signature: &str,
+    ring: &syathir_core::DomainKeyRing,
+) -> bool {
+    for key_hex in ring.all_hex_keys() {
+        if verify_hmac_url_sig(purpose, path, expires, signature, &key_hex) {
+            return true;
+        }
+    }
+    for raw in ring.legacy_raw_secrets() {
+        if verify_hmac_url_sig(purpose, path, expires, signature, raw) {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn compute_hmac_signature(path: &str, expires: u64, secret: &str) -> String {
@@ -196,6 +244,24 @@ pub fn verify_temporary_upload_url(
     secret: &str,
 ) -> bool {
     verify_hmac_url_sig("upload", path, expires, signature, secret)
+}
+
+pub fn verify_temporary_url_with_ring(
+    path: &str,
+    expires: u64,
+    signature: &str,
+    ring: &syathir_core::DomainKeyRing,
+) -> bool {
+    verify_hmac_url_sig_with_ring("download", path, expires, signature, ring)
+}
+
+pub fn verify_temporary_upload_url_with_ring(
+    path: &str,
+    expires: u64,
+    signature: &str,
+    ring: &syathir_core::DomainKeyRing,
+) -> bool {
+    verify_hmac_url_sig_with_ring("upload", path, expires, signature, ring)
 }
 
 fn validate_relative_path(path: &str) -> Result<&str> {
@@ -576,6 +642,11 @@ impl Driver for LocalDisk {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs().saturating_add(expires_in.as_secs()));
         let secret = self.resolve_secret().await?;
+        if secret.len() < MIN_SIGNED_URL_SECRET_LEN {
+            return Err(SyathirError::Config(
+                "Storage signing secret must be at least 32 bytes".into(),
+            ));
+        }
         let signature = compute_hmac_signature(clean, expires, &secret);
         Ok(format!(
             "{}/{}?expires={expires}&signature={signature}",
@@ -593,6 +664,11 @@ impl Driver for LocalDisk {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs().saturating_add(expires_in.as_secs()));
         let secret = self.resolve_secret().await?;
+        if secret.len() < MIN_SIGNED_URL_SECRET_LEN {
+            return Err(SyathirError::Config(
+                "Storage signing secret must be at least 32 bytes".into(),
+            ));
+        }
         let signature = compute_hmac_upload_signature(clean, expires, &secret);
         Ok(format!(
             "{}/upload/{}?expires={expires}&signature={signature}",

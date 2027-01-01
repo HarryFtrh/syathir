@@ -96,8 +96,7 @@ impl OAuth {
             .as_str()
             .map(std::string::ToString::to_string);
 
-        let email_verified = profile["email_verified"].as_bool() == Some(true)
-            || profile["verified"].as_bool() == Some(true);
+        let email_verified = profile["email_verified"].as_bool() == Some(true);
         let email = if email_verified {
             profile["email"]
                 .as_str()
@@ -173,8 +172,7 @@ impl OAuth {
             .as_str()
             .map(std::string::ToString::to_string);
 
-        let email_verified = profile["email_verified"].as_bool() == Some(true)
-            || profile["verified"].as_bool() == Some(true);
+        let email_verified = profile["email_verified"].as_bool() == Some(true);
         let email = if email_verified {
             profile["email"]
                 .as_str()

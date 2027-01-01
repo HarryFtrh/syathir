@@ -89,6 +89,21 @@ pub struct CsrfProtection {
     key_ring: Option<Arc<syathir_core::DomainKeyRing>>,
 }
 
+fn ephemeral_dev_csrf_key() -> &'static str {
+    static EPHEMERAL_KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    EPHEMERAL_KEY.get_or_init(|| {
+        let mut bytes = [0u8; 32];
+        if let Err(e) = getrandom::fill(&mut bytes) {
+            tracing::error!(error = %e, "OS CSPRNG unavailable for ephemeral dev CSRF key");
+            let u1 = Uuid::new_v4();
+            let u2 = Uuid::new_v4();
+            bytes[..16].copy_from_slice(u1.as_bytes());
+            bytes[16..].copy_from_slice(u2.as_bytes());
+        }
+        hex::encode(bytes)
+    })
+}
+
 impl CsrfProtection {
     pub fn new() -> Self {
         Self::with_config(CsrfConfig::from_env())
@@ -97,7 +112,7 @@ impl CsrfProtection {
     pub fn with_config(config: CsrfConfig) -> Self {
         let key_ring = match syathir_core::DomainKeyRing::resolve(
             syathir_core::KeyDomain::Auth,
-            "syathir-dev-csrf-key",
+            ephemeral_dev_csrf_key(),
         ) {
             Ok(ring) => Some(Arc::new(ring)),
             Err(e) => {
@@ -584,5 +599,15 @@ mod tests {
             .unwrap();
         let denied_resp = app.oneshot(denied_req).await.unwrap();
         assert_eq!(denied_resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn test_ephemeral_dev_csrf_key_is_csprng_and_stable_per_process() {
+        let k1 = ephemeral_dev_csrf_key();
+        let k2 = ephemeral_dev_csrf_key();
+        assert_eq!(k1, k2);
+        assert_eq!(k1.len(), 64);
+        assert_ne!(k1, "syathir-dev-csrf-key");
+        assert!(k1.bytes().any(|b| b != b'0'));
     }
 }

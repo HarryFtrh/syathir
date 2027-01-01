@@ -213,7 +213,17 @@ impl SecurityConfig {
             coep: src.var_non_empty("SECURITY_COEP"),
             corp: src.optional_with_default("SECURITY_CORP", DEFAULT_CORP),
             alt_svc: src.optional_with_default("SECURITY_ALT_SVC", DEFAULT_ALT_SVC),
-            csp: src.var_non_empty("SECURITY_CSP"),
+            csp: match src.var("SECURITY_CSP") {
+                Some(v) => {
+                    let t = v.trim();
+                    if t.is_empty() || t.eq_ignore_ascii_case("off") {
+                        Some(String::new())
+                    } else {
+                        Some(t.to_string())
+                    }
+                }
+                None => None,
+            },
         })
     }
 }

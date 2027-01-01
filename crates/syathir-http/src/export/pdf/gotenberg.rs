@@ -33,6 +33,9 @@ impl GotenbergPdfRenderer {
     pub fn new(base_url: impl Into<String>) -> Self {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(std::sync::Arc::new(
+                crate::client::MetadataBlockingDnsResolver,
+            ))
             .build()
             .map_err(|e| format!("Failed to initialize Gotenberg HTTP client: {e}"));
         Self {
@@ -83,6 +86,8 @@ impl GotenbergPdfRenderer {
                 "Gotenberg base_url must start with http:// or https://".into(),
             ));
         }
+        crate::client::validate_not_cloud_metadata_url(&self.base_url)
+            .map_err(SyathirError::Config)?;
 
         let boundary = format!("----syathir-pdf-{}", uuid::Uuid::new_v4().simple());
         let mut body = Vec::with_capacity(html.len() + 256);

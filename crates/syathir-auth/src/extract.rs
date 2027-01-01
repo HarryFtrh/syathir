@@ -322,10 +322,13 @@ where
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        if let Some(CurrentUser(Some(user))) = parts.extensions.get::<CurrentUser>() {
-            return Ok(Self(user.clone()));
+        let Some(CurrentUser(Some(user))) = parts.extensions.get::<CurrentUser>() else {
+            return Err(unauthorized_response());
+        };
+        if !user.is_active {
+            return Err(forbidden_response());
         }
-        Err(unauthorized_response())
+        Ok(Self(user.clone()))
     }
 }
 
@@ -655,6 +658,17 @@ mod tests {
         req_none.extensions_mut().insert(CurrentUser(None));
         let res = app.clone().oneshot(req_none).await.unwrap();
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        // With CurrentUser(Some(inactive_user)) -> 403
+        let mut req_inactive = HttpRequest::builder()
+            .uri("/me")
+            .body(Body::empty())
+            .unwrap();
+        req_inactive.extensions_mut().insert(CurrentUser(Some(
+            User::new(11, "inactive@b.com", "Inactive").with_active(false),
+        )));
+        let res = app.clone().oneshot(req_inactive).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
         // With CurrentUser(Some(user)) -> 200
         let mut req_some = HttpRequest::builder()

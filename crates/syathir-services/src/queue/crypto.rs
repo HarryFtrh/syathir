@@ -62,8 +62,22 @@ pub fn encrypt_payload_with_aad(plaintext: &str, aad: &str, secret: &str) -> Res
     Ok(format!("{ENCRYPTED_PAYLOAD_V2_PREFIX}{encoded}"))
 }
 
-/// Decrypt a `SYQENC2:` payload enforcing matching AAD, with backward-compatible fallback for `SYQENC1:`.
+/// Decrypt a `SYQENC2:` payload enforcing matching AAD.
+///
+/// Rejects legacy non-AAD `SYQENC1:` ciphertexts and plaintext payloads by default
+/// to prevent cross-queue / cross-job downgrade attacks. Use
+/// [`decrypt_payload_with_aad_allow_legacy`] only during an explicit migration window.
 pub fn decrypt_payload_with_aad(payload: &str, aad: &str, secret: &str) -> Result<String> {
+    decrypt_payload_with_aad_strict(payload, aad, secret)
+}
+
+/// Opt-in migration helper: decrypts a `SYQENC2:` payload enforcing matching AAD,
+/// falling back to legacy non-AAD `SYQENC1:` decryption for pre-migration in-flight jobs.
+pub fn decrypt_payload_with_aad_allow_legacy(
+    payload: &str,
+    aad: &str,
+    secret: &str,
+) -> Result<String> {
     if payload.starts_with(ENCRYPTED_PAYLOAD_V2_PREFIX) {
         return decrypt_payload_with_aad_strict(payload, aad, secret);
     }
@@ -292,12 +306,27 @@ mod tests {
         let v1 = encrypt_payload_with_secret(plain, secret).unwrap();
         let v2 = encrypt_payload_with_aad(plain, "billing:charge", secret).unwrap();
 
-        // Non-strict still accepts SYQENC1 for migration.
+        // Default decrypt_payload_with_aad is strict: rejects SYQENC1 downgrade and plaintext.
+        assert!(decrypt_payload_with_aad(&v1, "billing:charge", secret).is_err());
+        assert!(decrypt_payload_with_aad(plain, "billing:charge", secret).is_err());
         assert_eq!(
-            decrypt_payload_with_aad(&v1, "billing:charge", secret).unwrap(),
+            decrypt_payload_with_aad(&v2, "billing:charge", secret).unwrap(),
             plain
         );
-        // Strict rejects SYQENC1 downgrade and plaintext.
+        assert!(decrypt_payload_with_aad(&v2, "emails:send", secret).is_err());
+
+        // Explicit opt-in migration helper accepts SYQENC1 and matching SYQENC2.
+        assert_eq!(
+            decrypt_payload_with_aad_allow_legacy(&v1, "billing:charge", secret).unwrap(),
+            plain
+        );
+        assert_eq!(
+            decrypt_payload_with_aad_allow_legacy(&v2, "billing:charge", secret).unwrap(),
+            plain
+        );
+        assert!(decrypt_payload_with_aad_allow_legacy(&v2, "emails:send", secret).is_err());
+
+        // Strict alias rejects SYQENC1 downgrade and plaintext.
         assert!(decrypt_payload_with_aad_strict(&v1, "billing:charge", secret).is_err());
         assert!(decrypt_payload_with_aad_strict(plain, "billing:charge", secret).is_err());
         // Strict accepts matching SYQENC2 and rejects wrong AAD.

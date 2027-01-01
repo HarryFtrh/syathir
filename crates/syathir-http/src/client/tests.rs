@@ -185,3 +185,40 @@ fn test_query_preserves_url_fragment() {
         .query("v", "2");
     assert_eq!(req.url, "https://example.com/docs?lang=en&v=2#section");
 }
+
+#[test]
+fn test_cloud_metadata_ip_blocking() {
+    use std::net::IpAddr;
+
+    // Cloud metadata & link-local ranges must be blocked
+    for blocked in [
+        "169.254.169.254",
+        "169.254.170.2",
+        "::ffff:169.254.169.254",
+        "fe80::1",
+        "fd00:ec2::254",
+        "64:ff9b::169.254.169.254",
+    ] {
+        let ip: IpAddr = blocked.parse().unwrap();
+        assert!(
+            is_cloud_metadata_ip(&ip),
+            "expected {blocked} to be blocked"
+        );
+    }
+
+    // Loopback and private sidecar IPs must remain allowed
+    for allowed in [
+        "127.0.0.1",
+        "::1",
+        "10.0.0.5",
+        "172.17.0.2",
+        "192.168.1.10",
+        "fc00::1",
+    ] {
+        let ip: IpAddr = allowed.parse().unwrap();
+        assert!(
+            !is_cloud_metadata_ip(&ip),
+            "expected {allowed} to be allowed for sidecars"
+        );
+    }
+}

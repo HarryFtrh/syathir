@@ -50,6 +50,15 @@ pub async fn verify_email(
         }
         out
     } else {
+        if syathir_core::is_production_like() {
+            tracing::error!(
+                "PurposeTokenStore extension is not configured in production/staging; refusing process-local email verification replay fallback"
+            );
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Email verification store is not configured",
+            );
+        }
         auth.verification_secrets()
             .find_map(|s| {
                 crate::enterprise::verify_and_consume_email_verification_token(&body.token, s).ok()

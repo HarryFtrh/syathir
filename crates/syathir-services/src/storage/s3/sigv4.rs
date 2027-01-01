@@ -69,7 +69,7 @@ pub(super) fn resolve_s3_endpoint(config: &S3Config) -> Result<(String, String, 
     }
 }
 
-fn strip_host_port(host: &str) -> &str {
+pub(super) fn strip_host_port(host: &str) -> &str {
     if let Some(rest) = host.strip_prefix('[') {
         rest.split_once(']').map_or(rest, |(ip, _)| ip)
     } else if host.matches(':').count() == 1 {

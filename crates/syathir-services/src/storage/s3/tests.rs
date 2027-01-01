@@ -73,3 +73,62 @@ fn s3_validates_bucket_region_and_ipv6_loopback() {
     assert!(!is_loopback_host("s3.amazonaws.com"));
     assert!(!is_loopback_host("[2001:db8::1]:9000"));
 }
+
+#[test]
+fn s3_metadata_ip_blocklist_blocks_imds_and_allows_minio_private_loopback() {
+    use std::net::IpAddr;
+
+    // Cloud metadata & link-local IPs must be blocked.
+    for blocked in [
+        "169.254.169.254",
+        "169.254.0.1",
+        "169.254.170.2",
+        "fe80::1",
+        "febf::abcd",
+        "fd00:ec2::254",
+        "::ffff:169.254.169.254",
+    ] {
+        let ip: IpAddr = blocked.parse().unwrap();
+        assert!(
+            is_cloud_metadata_ip(ip),
+            "expected metadata IP {blocked} to be blocked"
+        );
+    }
+
+    // Loopback, private RFC-1918 (MinIO/LocalStack), and public IPs must be allowed.
+    for allowed in [
+        "127.0.0.1",
+        "::1",
+        "10.0.0.5",
+        "172.16.0.10",
+        "192.168.1.50",
+        "52.216.10.20",
+        "2001:db8::1",
+    ] {
+        let ip: IpAddr = allowed.parse().unwrap();
+        assert!(
+            !is_cloud_metadata_ip(ip),
+            "expected non-metadata IP {allowed} to be allowed"
+        );
+    }
+
+    // Direct metadata IP endpoints are rejected at S3Driver construction time.
+    assert!(S3Driver::new(
+        S3Config::new("my-bucket", "us-east-1", "ak", "sk")
+            .endpoint("http://169.254.169.254")
+            .path_style(true)
+    )
+    .is_err());
+    assert!(S3Driver::new(
+        S3Config::new("my-bucket", "us-east-1", "ak", "sk")
+            .endpoint("http://[fd00:ec2::254]")
+            .path_style(true)
+    )
+    .is_err());
+    assert!(S3Driver::new(
+        S3Config::new("my-bucket", "us-east-1", "ak", "sk")
+            .endpoint("http://10.0.0.5:9000")
+            .path_style(true)
+    )
+    .is_ok());
+}

@@ -88,6 +88,82 @@ impl std::fmt::Debug for OAuthCallbackRequest {
 }
 
 #[cfg_attr(not(any(feature = "oauth", test)), allow(dead_code))]
+pub(in crate::routes) fn oauth_subject_marker(subject_id: &str) -> String {
+    let trimmed = subject_id.trim();
+    if trimmed.len() <= 200 {
+        format!("!oauth:{trimmed}")
+    } else {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(trimmed.as_bytes());
+        format!("!oauth:sha256:{}", hex::encode(digest))
+    }
+}
+
+#[cfg_attr(not(any(feature = "oauth", test)), allow(dead_code))]
+pub(in crate::routes) async fn resolve_oauth_user_login(
+    auth: &Auth,
+    state_store: &crate::OAuthStateStore,
+    totp_store: Option<&Arc<dyn crate::totp::TotpStore>>,
+    social_user: &crate::SocialUser,
+    totp_code: Option<&str>,
+) -> Response {
+    let Some(email) = social_user.email.as_deref() else {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "OAuth provider did not return an email address",
+        );
+    };
+    let expected_marker = oauth_subject_marker(&social_user.id);
+    match auth.users().find_by_email(email).await {
+        Ok(Some(rec)) => {
+            let password = rec.password().trim();
+            let is_oauth_linked =
+                crate::provider::constant_time_compare(password, &expected_marker)
+                    || rec.user.scopes.get("oauth_sub").is_some_and(|sub| {
+                        crate::provider::constant_time_compare(sub, &social_user.id)
+                    });
+
+            if !is_oauth_linked && !auth.oauth_auto_link_by_email() {
+                tracing::warn!(
+                    user_id = rec.user.id,
+                    "Refused implicit email-only OAuth login for existing password-protected account"
+                );
+                return code_err(
+                    StatusCode::CONFLICT,
+                    "OAUTH_ACCOUNT_LINK_REQUIRED",
+                    "An account with this email already exists. Please sign in with your password and link your OAuth provider.",
+                );
+            }
+
+            finish_oauth_user_login(auth, state_store, totp_store, rec.user, totp_code).await
+        }
+        Ok(None) => {
+            let display_name = social_user
+                .name
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(email);
+            if let Ok(Some(created)) = auth
+                .users()
+                .create_user(display_name, email, &expected_marker)
+                .await
+            {
+                let _ = auth.users().mark_email_verified(email).await;
+                return issue_user_session_response(auth, created, StatusCode::CREATED).await;
+            }
+            json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to provision OAuth user account",
+            )
+        }
+        Err(_) => json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "User store temporarily unavailable",
+        ),
+    }
+}
+
+#[cfg_attr(not(any(feature = "oauth", test)), allow(dead_code))]
 pub(in crate::routes) async fn finish_oauth_user_login(
     auth: &Auth,
     state_store: &crate::OAuthStateStore,
@@ -350,58 +426,14 @@ pub async fn oauth_callback(
         match res {
             Ok(social_user) => {
                 if let Some(Extension(auth)) = auth_ext {
-                    let Some(email) = social_user.email.as_deref() else {
-                        return json_err(
-                            StatusCode::BAD_REQUEST,
-                            "OAuth provider did not return an email address",
-                        );
-                    };
-                    match auth.users().find_by_email(email).await {
-                        Ok(Some(rec)) => {
-                            return finish_oauth_user_login(
-                                &auth,
-                                &state_store_ref,
-                                totp_store.as_ref().map(|Extension(s)| s),
-                                rec.user,
-                                body.totp_code.as_deref(),
-                            )
-                            .await;
-                        }
-                        Ok(None) => {
-                            let display_name = social_user
-                                .name
-                                .as_deref()
-                                .filter(|s| !s.trim().is_empty())
-                                .unwrap_or(email);
-                            if let Ok(random_pw) = crate::token::try_generate_secure_token() {
-                                if let Ok(hashed) =
-                                    crate::hasher::hash_password_async(random_pw).await
-                                {
-                                    if let Ok(Some(created)) =
-                                        auth.users().create_user(display_name, email, &hashed).await
-                                    {
-                                        let _ = auth.users().mark_email_verified(email).await;
-                                        return issue_user_session_response(
-                                            &auth,
-                                            created,
-                                            StatusCode::CREATED,
-                                        )
-                                        .await;
-                                    }
-                                }
-                            }
-                            return json_err(
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                "Failed to provision OAuth user account",
-                            );
-                        }
-                        Err(_) => {
-                            return json_err(
-                                StatusCode::SERVICE_UNAVAILABLE,
-                                "User store temporarily unavailable",
-                            );
-                        }
-                    }
+                    return resolve_oauth_user_login(
+                        &auth,
+                        &state_store_ref,
+                        totp_store.as_ref().map(|Extension(s)| s),
+                        &social_user,
+                        body.totp_code.as_deref(),
+                    )
+                    .await;
                 }
                 // Never leak upstream OAuth access tokens to HTTP clients
                 (
