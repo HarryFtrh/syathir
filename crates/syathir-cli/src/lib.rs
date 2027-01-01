@@ -205,6 +205,14 @@ pub fn run() -> Result<()> {
         args.remove(1);
     }
     let cli = Cli::parse_from(args);
+    if !matches!(
+        cli.command,
+        Commands::Lsp | Commands::Doctor { json: true, .. }
+    ) {
+        if let Ok(cwd) = std::env::current_dir() {
+            commands::doctor::warn_if_cli_version_mismatched(&cwd);
+        }
+    }
     match cli.command {
         Commands::About => about(),
         Commands::Lsp => lsp::run_lsp_server()?,

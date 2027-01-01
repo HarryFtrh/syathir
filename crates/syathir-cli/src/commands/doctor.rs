@@ -171,6 +171,7 @@ pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
     let mut checks = Vec::new();
 
     checks.push(check_project_manifest(root));
+    checks.push(check_cli_version(root));
 
     let (env_check, dotenv) = load_env_file(root).await;
     checks.push(env_check);
@@ -211,6 +212,160 @@ fn check_project_manifest(root: &Path) -> DoctorCheck {
             status: CheckStatus::Warn,
             detail: format!("No Cargo.toml found in {}", root.display()),
         }
+    }
+}
+
+fn find_workspace_file(start: &Path, filename: &str) -> Option<std::path::PathBuf> {
+    let mut cur = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
+    for _ in 0..5 {
+        let candidate = cur.join(filename);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    None
+}
+
+fn parse_syathir_version_from_lock(content: &str) -> Option<String> {
+    let mut in_pkg = false;
+    let mut is_syathir = false;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed == "[[package]]" {
+            in_pkg = true;
+            is_syathir = false;
+            continue;
+        }
+        if !in_pkg {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("name =") {
+            let name = rest.trim().trim_matches('"');
+            is_syathir = name == "syathir" || name == "syathir-core";
+        } else if is_syathir {
+            if let Some(rest) = trimmed.strip_prefix("version =") {
+                let ver = rest.trim().trim_matches('"').trim();
+                if !ver.is_empty() {
+                    return Some(ver.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_syathir_version_from_cargo_toml(content: &str) -> Option<String> {
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        let Some(rest) = trimmed
+            .strip_prefix("syathir ")
+            .or_else(|| trimmed.strip_prefix("syathir="))
+        else {
+            continue;
+        };
+        let rest = rest.trim().trim_start_matches('=').trim();
+        if let Some(stripped) = rest.strip_prefix('"') {
+            if let Some(end) = stripped.find('"') {
+                let ver = stripped[..end].trim().trim_start_matches(['^', '~', '=']);
+                if !ver.is_empty() {
+                    return Some(ver.to_string());
+                }
+            }
+        } else if let Some(idx) = rest.find("version") {
+            let after = rest[idx + "version".len()..].trim();
+            if let Some(after_eq) = after.strip_prefix('=') {
+                let after_eq = after_eq.trim();
+                if let Some(stripped) = after_eq.strip_prefix('"') {
+                    if let Some(end) = stripped.find('"') {
+                        let ver = stripped[..end].trim().trim_start_matches(['^', '~', '=']);
+                        if !ver.is_empty() {
+                            return Some(ver.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn detect_project_framework_version(root: &Path) -> Option<String> {
+    if let Some(lock_path) = find_workspace_file(root, "Cargo.lock") {
+        if let Ok(content) = std::fs::read_to_string(&lock_path) {
+            if let Some(ver) = parse_syathir_version_from_lock(&content) {
+                return Some(ver);
+            }
+        }
+    }
+    let cargo_toml = root.join("Cargo.toml");
+    if let Ok(content) = std::fs::read_to_string(&cargo_toml) {
+        if let Some(ver) = parse_syathir_version_from_cargo_toml(&content) {
+            return Some(ver);
+        }
+    }
+    None
+}
+
+fn update_cli_hint(root: &Path) -> &'static str {
+    if find_workspace_file(root, "crates/syathir-cli/Cargo.toml").is_some() {
+        "cargo install --path crates/syathir-cli --force"
+    } else {
+        "cargo install syathir-cli --force"
+    }
+}
+
+pub(crate) fn evaluate_cli_version(
+    cli_version: &str,
+    project_version: Option<&str>,
+    hint: &str,
+) -> DoctorCheck {
+    match project_version {
+        Some(proj) if proj == cli_version => DoctorCheck {
+            name: "cli_version".into(),
+            status: CheckStatus::Ok,
+            detail: format!("syathir-cli v{cli_version} matches project framework v{proj}"),
+        },
+        Some(proj) => DoctorCheck {
+            name: "cli_version".into(),
+            status: CheckStatus::Warn,
+            detail: format!(
+                "syathir-cli v{cli_version} differs from project framework v{proj} — update with `{hint}`"
+            ),
+        },
+        None => DoctorCheck {
+            name: "cli_version".into(),
+            status: CheckStatus::Ok,
+            detail: format!("syathir-cli v{cli_version}"),
+        },
+    }
+}
+
+pub(crate) fn check_cli_version(root: &Path) -> DoctorCheck {
+    let cli_version = env!("CARGO_PKG_VERSION");
+    let project_version = detect_project_framework_version(root);
+    evaluate_cli_version(
+        cli_version,
+        project_version.as_deref(),
+        update_cli_hint(root),
+    )
+}
+
+pub(crate) fn warn_if_cli_version_mismatched(root: &Path) {
+    let cli_version = env!("CARGO_PKG_VERSION");
+    let Some(project_version) = detect_project_framework_version(root) else {
+        return;
+    };
+    if project_version != cli_version {
+        let hint = update_cli_hint(root);
+        eprintln!(
+            "\x1b[1;33m⚠ Syathir CLI (v{cli_version}) does not match project framework (v{project_version}).\x1b[0m\n  Update CLI: {hint}"
+        );
     }
 }
 
@@ -500,6 +655,42 @@ fn print_doctor_report(report: &DoctorReport, json_output: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_cli_version_detection_and_mismatch_warning() {
+        let lock = r#"
+[[package]]
+name = "serde"
+version = "1.0.230"
+
+[[package]]
+name = "syathir"
+version = "3.2.0"
+"#;
+        assert_eq!(
+            parse_syathir_version_from_lock(lock).as_deref(),
+            Some("3.2.0")
+        );
+
+        let toml = r#"
+[dependencies]
+syathir = { version = "^3.2.0", features = ["orm"] }
+"#;
+        assert_eq!(
+            parse_syathir_version_from_cargo_toml(toml).as_deref(),
+            Some("3.2.0")
+        );
+
+        let ok = evaluate_cli_version("3.2.0", Some("3.2.0"), "cargo install syathir-cli --force");
+        assert_eq!(ok.status, CheckStatus::Ok);
+
+        let warn =
+            evaluate_cli_version("3.0.1", Some("3.2.0"), "cargo install syathir-cli --force");
+        assert_eq!(warn.status, CheckStatus::Warn);
+        assert!(warn.detail.contains("v3.0.1"));
+        assert!(warn.detail.contains("v3.2.0"));
+        assert!(warn.detail.contains("cargo install syathir-cli --force"));
+    }
 
     #[test]
     fn test_dotenv_parsing_and_app_key_evaluation() {
