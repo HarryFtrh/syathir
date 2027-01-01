@@ -243,7 +243,7 @@ fn write_inertia_knip(root: &Path, is_svelte: bool, is_react: bool) -> Result<()
     };
 
     let knip_json = serde_json::json!({
-        "$schema": "https://unpkg.com/knip@5/schema.json",
+        "$schema": "./node_modules/knip/schema.json",
         "entry": entry,
         "project": project,
         "ignore": ["web/env.d.ts"]
