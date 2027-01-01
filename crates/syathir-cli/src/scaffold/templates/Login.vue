@@ -55,7 +55,7 @@ async function submit() {
   <Head title="Sign in — Syathir" />
 
   <div
-    class="relative flex min-h-screen flex-col justify-between overflow-hidden bg-[#040509] px-6 py-8 text-zinc-100 antialiased selection:bg-amber-400/25 selection:text-amber-200"
+    class="relative flex min-h-dvh flex-col justify-between overflow-x-hidden bg-[#040509] px-4 py-4 text-zinc-100 antialiased selection:bg-amber-400/25 selection:text-amber-200 sm:px-6 sm:py-5"
   >
     <!-- Subtle obsidian cosmic backdrop + warm brass halo -->
     <div class="pointer-events-none fixed inset-0">
@@ -92,8 +92,8 @@ async function submit() {
     </header>
 
     <!-- Centered obsidian glass login card -->
-    <main class="relative z-10 mx-auto my-auto w-full max-w-[410px] py-10">
-      <div class="mb-7 flex flex-col items-center text-center">
+    <main class="relative z-10 mx-auto my-auto w-full max-w-[400px] py-4">
+      <div class="mb-5 flex flex-col items-center text-center">
         <div
           class="flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-400/25 bg-amber-500/10 text-amber-300 shadow-[0_0_32px_-8px_rgba(245,158,11,0.5)] backdrop-blur-sm"
         >
@@ -123,7 +123,7 @@ async function submit() {
       </div>
 
       <div
-        class="rounded-2xl border border-white/[0.1] bg-white/[0.03] p-7 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.8),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl sm:p-8"
+        class="rounded-2xl border border-white/[0.1] bg-white/[0.03] p-5 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.8),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl sm:p-7"
       >
         <div
           v-if="status"
@@ -140,7 +140,7 @@ async function submit() {
           {{ errorMessage }}
         </div>
 
-        <form class="space-y-5" @submit.prevent="submit">
+        <form class="space-y-4" @submit.prevent="submit">
           <div>
             <label for="email" class="block text-xs font-medium tracking-wide text-zinc-300">
               Email address

@@ -21,13 +21,13 @@
   <title>Dashboard — Syathir</title>
 </svelte:head>
 
-<div class="relative min-h-screen overflow-hidden bg-[#040509] text-zinc-100 antialiased selection:bg-amber-400/25 selection:text-amber-200">
+<div class="relative min-h-dvh overflow-x-hidden bg-[#040509] text-zinc-100 antialiased selection:bg-amber-400/25 selection:text-amber-200">
   <div class="pointer-events-none fixed inset-0">
     <div class="absolute inset-0 bg-[radial-gradient(ellipse_at_top,_#0c1428_0%,_#040509_62%)]"></div>
   </div>
 
   <header class="relative z-10 border-b border-white/[0.08] bg-black/35 backdrop-blur-xl">
-    <div class="mx-auto flex h-16 max-w-6xl items-center justify-between px-6 lg:px-8">
+    <div class="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6 lg:px-8">
       <Link href="/" class="flex items-center gap-3">
         <div class="flex h-9 w-9 items-center justify-center rounded-xl border border-amber-400/25 bg-amber-500/10 text-amber-300 shadow-[0_0_24px_-6px_rgba(245,158,11,0.45)]">
           <svg class="h-5 w-5" viewBox="0 0 32 32" fill="none" aria-hidden="true">
@@ -60,7 +60,7 @@
     </div>
   </header>
 
-  <main class="relative z-10 mx-auto max-w-6xl space-y-6 px-6 py-10 lg:px-8">
+  <main class="relative z-10 mx-auto max-w-6xl space-y-5 px-4 py-6 sm:space-y-6 sm:px-6 sm:py-8 lg:px-8">
     <section class="rounded-2xl border border-white/[0.09] bg-white/[0.03] p-7 shadow-[0_20px_50px_-24px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.07)] backdrop-blur-xl">
       <div class="flex flex-wrap items-center justify-between gap-4">
         <div>

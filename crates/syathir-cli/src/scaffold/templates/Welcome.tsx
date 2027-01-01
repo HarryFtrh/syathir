@@ -323,7 +323,7 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
       </Head>
       <style>{WELCOME_STYLES}</style>
 
-      <div className="relative min-h-screen overflow-hidden bg-[#040509] text-zinc-100 antialiased selection:bg-amber-400/25 selection:text-amber-200">
+      <div className="relative min-h-dvh overflow-x-hidden bg-[#040509] text-zinc-100 antialiased selection:bg-amber-400/25 selection:text-amber-200 lg:h-dvh lg:overflow-hidden">
         <div
           className={`pointer-events-none fixed bottom-0 right-0 z-20 transition-all duration-[1800ms] ease-out ${isLit ? 'h-[95vh] w-[90vw] opacity-40' : 'h-24 w-24 opacity-0'}`}
           style={{
@@ -332,7 +332,7 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
           }}
         />
 
-        <div className={`lamp-reveal-layer relative min-h-screen ${isLit ? 'lamp-revealed pointer-events-auto' : 'lamp-hidden pointer-events-none'}`}>
+        <div className={`lamp-reveal-layer relative min-h-dvh lg:h-dvh ${isLit ? 'lamp-revealed pointer-events-auto' : 'lamp-hidden pointer-events-none'}`}>
           <div className="pointer-events-none absolute inset-0 overflow-hidden">
             <div
               className="absolute inset-0 transition-all duration-[1600ms]"
@@ -522,7 +522,7 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
             <div className="absolute inset-0 bg-gradient-to-b from-[#040509]/50 via-transparent to-[#040509]/35" />
           </div>
 
-          <div className="relative z-10 mx-auto flex min-h-screen max-w-6xl flex-col px-5 py-5 pb-44 sm:px-6 sm:py-7 sm:pb-12 sm:pr-28 lg:px-10 lg:pr-32">
+          <div className="relative z-10 mx-auto flex min-h-dvh max-w-6xl flex-col px-5 py-4 pb-36 sm:px-6 sm:py-5 sm:pb-8 sm:pr-28 lg:h-dvh lg:px-10 lg:py-5 lg:pb-5 lg:pr-32">
             <header className="flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-amber-400/25 bg-amber-500/10 text-amber-300 shadow-[0_0_24px_-6px_rgba(245,158,11,0.45)] backdrop-blur-sm">
@@ -554,7 +554,7 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
               </nav>
             </header>
 
-            <main className="my-auto grid items-center gap-10 py-8 lg:grid-cols-12 lg:gap-6">
+            <main className="my-auto grid items-center gap-8 py-4 lg:grid-cols-12 lg:gap-6 lg:py-0">
               <section className="lg:col-span-6">
                 <p className="font-mono text-xs uppercase tracking-[0.22em] text-amber-400/95">Rust Modular Monolith · Inertia</p>
                 <h1 className="mt-4 bg-gradient-to-b from-white via-zinc-100 to-amber-100/75 bg-clip-text text-4xl font-bold tracking-tight text-transparent sm:text-5xl lg:text-[3.5rem] lg:leading-[1.06]">
@@ -587,7 +587,7 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
                   </a>
                 </div>
 
-                <div className="mt-10 flex flex-wrap items-center gap-2 border-t border-white/10 pt-5 font-mono text-[11px]">
+                <div className="mt-7 flex flex-wrap items-center gap-2 border-t border-white/10 pt-4 font-mono text-[11px] lg:mt-8">
                   {CLI_COMMANDS.map((cmd) => (
                     <button
                       key={cmd}

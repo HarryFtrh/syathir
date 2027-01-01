@@ -331,7 +331,7 @@ function pulseAstrolabe() {
   </Head>
 
   <div
-    class="relative min-h-screen overflow-hidden bg-[#040509] text-zinc-100 antialiased selection:bg-amber-400/25 selection:text-amber-200"
+    class="relative min-h-dvh overflow-x-hidden bg-[#040509] text-zinc-100 antialiased selection:bg-amber-400/25 selection:text-amber-200 lg:h-dvh lg:overflow-hidden"
   >
     <!-- WARM FLOOR-LAMP LIGHT CONE BLOOM (originates from the standing vintage lamp on the right!) -->
     <div
@@ -349,7 +349,7 @@ function pulseAstrolabe() {
 
     <!-- RADIAL LAMP-FLOOD REVEAL LAYER (slow, silky expansion from the standing lamp shade!) -->
     <div
-      class="lamp-reveal-layer relative min-h-screen"
+      class="lamp-reveal-layer relative min-h-dvh lg:h-dvh"
       :class="isLit ? 'lamp-revealed pointer-events-auto' : 'lamp-hidden pointer-events-none'"
     >
       <!-- COSMIC EARTH HORIZON + DEEP-SPACE STARFIELD + FULL-SKY CONSTELLATIONS (no box!) -->
@@ -578,8 +578,8 @@ function pulseAstrolabe() {
         <div class="absolute inset-0 bg-gradient-to-b from-[#040509]/50 via-transparent to-[#040509]/35" />
       </div>
 
-      <!-- MAIN CONTENT (fully responsive across mobile, tablet, and desktop without colliding with the lamp) -->
-      <div class="relative z-10 mx-auto flex min-h-screen max-w-6xl flex-col px-5 py-5 pb-44 sm:px-6 sm:py-7 sm:pb-12 sm:pr-28 lg:px-10 lg:pr-32">
+      <!-- MAIN CONTENT (zero desktop scrollbar on 720p/768p/1080p, clean scroll on mobile without colliding with the lamp) -->
+      <div class="relative z-10 mx-auto flex min-h-dvh max-w-6xl flex-col px-5 py-4 pb-36 sm:px-6 sm:py-5 sm:pb-8 sm:pr-28 lg:h-dvh lg:px-10 lg:py-5 lg:pb-5 lg:pr-32">
         <!-- Clean Framework Header (no Dashboard button) -->
         <header class="flex items-center justify-between">
           <div class="flex items-center gap-3">
@@ -624,7 +624,7 @@ function pulseAstrolabe() {
         </header>
 
         <!-- Hero Left + Free-Floating 3D Astrolabe Right (NO BOX!) -->
-        <main class="my-auto grid items-center gap-10 py-8 lg:grid-cols-12 lg:gap-6">
+        <main class="my-auto grid items-center gap-8 py-4 lg:grid-cols-12 lg:gap-6 lg:py-0">
           <section class="lg:col-span-6">
             <p class="font-mono text-xs uppercase tracking-[0.22em] text-amber-400/95">
               Rust Modular Monolith · Inertia
@@ -671,7 +671,7 @@ function pulseAstrolabe() {
               </a>
             </div>
 
-            <div class="mt-10 flex flex-wrap items-center gap-2 border-t border-white/10 pt-5 font-mono text-[11px]">
+            <div class="mt-7 flex flex-wrap items-center gap-2 border-t border-white/10 pt-4 font-mono text-[11px] lg:mt-8">
               <button
                 v-for="cmd in cliCommands"
                 :key="cmd"

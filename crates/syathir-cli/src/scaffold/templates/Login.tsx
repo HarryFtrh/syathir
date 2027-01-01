@@ -45,7 +45,7 @@ export default function Login({ status = null }: LoginProps) {
   return (
     <>
       <Head title="Sign in — Syathir" />
-      <div className="relative flex min-h-screen flex-col justify-between overflow-hidden bg-[#040509] px-6 py-8 text-zinc-100 antialiased selection:bg-amber-400/25 selection:text-amber-200">
+      <div className="relative flex min-h-dvh flex-col justify-between overflow-x-hidden bg-[#040509] px-4 py-4 text-zinc-100 antialiased selection:bg-amber-400/25 selection:text-amber-200 sm:px-6 sm:py-5">
         <div className="pointer-events-none fixed inset-0">
           <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,_#0c1428_0%,_#040509_65%)]" />
           <div
@@ -70,8 +70,8 @@ export default function Login({ status = null }: LoginProps) {
           <span className="font-mono text-[11px] uppercase tracking-[0.2em] text-zinc-500">Syathir</span>
         </header>
 
-        <main className="relative z-10 mx-auto my-auto w-full max-w-[410px] py-10">
-          <div className="mb-7 flex flex-col items-center text-center">
+        <main className="relative z-10 mx-auto my-auto w-full max-w-[400px] py-4">
+          <div className="mb-5 flex flex-col items-center text-center">
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-400/25 bg-amber-500/10 text-amber-300 shadow-[0_0_32px_-8px_rgba(245,158,11,0.5)] backdrop-blur-sm">
               <svg className="h-6 w-6" viewBox="0 0 32 32" fill="none" aria-hidden="true">
                 <circle cx="16" cy="16" r="13" stroke="currentColor" strokeWidth="1.3" opacity="0.45" />
@@ -86,7 +86,7 @@ export default function Login({ status = null }: LoginProps) {
             <p className="mt-1.5 text-sm text-zinc-400">Enter your credentials to continue.</p>
           </div>
 
-          <div className="rounded-2xl border border-white/[0.1] bg-white/[0.03] p-7 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.8),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl sm:p-8">
+          <div className="rounded-2xl border border-white/[0.1] bg-white/[0.03] p-5 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.8),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl sm:p-7">
             {status && (
               <div className="mb-5 rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-medium text-emerald-300">
                 {status}
@@ -99,7 +99,7 @@ export default function Login({ status = null }: LoginProps) {
               </div>
             )}
 
-            <form className="space-y-5" onSubmit={handleSubmit}>
+            <form className="space-y-4" onSubmit={handleSubmit}>
               <div>
                 <label htmlFor="email" className="block text-xs font-medium tracking-wide text-zinc-300">
                   Email address

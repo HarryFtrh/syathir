@@ -44,7 +44,7 @@
   <title>Sign in — Syathir</title>
 </svelte:head>
 
-<div class="relative flex min-h-screen flex-col justify-between overflow-hidden bg-[#040509] px-6 py-8 text-zinc-100 antialiased selection:bg-amber-400/25 selection:text-amber-200">
+<div class="relative flex min-h-dvh flex-col justify-between overflow-x-hidden bg-[#040509] px-4 py-4 text-zinc-100 antialiased selection:bg-amber-400/25 selection:text-amber-200 sm:px-6 sm:py-5">
   <div class="pointer-events-none fixed inset-0">
     <div class="absolute inset-0 bg-[radial-gradient(ellipse_at_top,_#0c1428_0%,_#040509_65%)]"></div>
     <div
@@ -61,8 +61,8 @@
     <span class="font-mono text-[11px] uppercase tracking-[0.2em] text-zinc-500">Syathir</span>
   </header>
 
-  <main class="relative z-10 mx-auto my-auto w-full max-w-[410px] py-10">
-    <div class="mb-7 flex flex-col items-center text-center">
+  <main class="relative z-10 mx-auto my-auto w-full max-w-[400px] py-4">
+    <div class="mb-5 flex flex-col items-center text-center">
       <div class="flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-400/25 bg-amber-500/10 text-amber-300 shadow-[0_0_32px_-8px_rgba(245,158,11,0.5)] backdrop-blur-sm">
         <svg class="h-6 w-6" viewBox="0 0 32 32" fill="none" aria-hidden="true">
           <circle cx="16" cy="16" r="13" stroke="currentColor" stroke-width="1.3" opacity="0.45" />
@@ -77,7 +77,7 @@
       <p class="mt-1.5 text-sm text-zinc-400">Enter your credentials to continue.</p>
     </div>
 
-    <div class="rounded-2xl border border-white/[0.1] bg-white/[0.03] p-7 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.8),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl sm:p-8">
+    <div class="rounded-2xl border border-white/[0.1] bg-white/[0.03] p-5 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.8),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl sm:p-7">
       {#if status}
         <div class="mb-5 rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-medium text-emerald-300">
           {status}
@@ -90,7 +90,7 @@
         </div>
       {/if}
 
-      <form class="space-y-5" onsubmit={submit}>
+      <form class="space-y-4" onsubmit={submit}>
         <div>
           <label for="email" class="block text-xs font-medium tracking-wide text-zinc-300">Email address</label>
           <input

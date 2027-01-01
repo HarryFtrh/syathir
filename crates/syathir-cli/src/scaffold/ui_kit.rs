@@ -119,21 +119,21 @@ export function Modal({ open, title, onClose, children }: ModalProps) {
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-900 p-6 text-slate-100 shadow-2xl"
+        className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#0a0d16] text-zinc-100 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="mb-4 flex items-center justify-between">
-          {title && <h2 className="text-lg font-semibold text-white">{title}</h2>}
+        <div className="flex shrink-0 items-center justify-between border-b border-white/[0.08] px-5 py-4">
+          {title && <h2 className="text-base font-semibold text-white">{title}</h2>}
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg px-2 py-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+            className="rounded-lg px-2 py-1 text-zinc-400 transition-colors hover:bg-white/[0.08] hover:text-white"
             aria-label="Close"
           >
             ✕
           </button>
         </div>
-        <div>{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
       </div>
     </div>
   );
@@ -201,17 +201,17 @@ export function DataTable<T extends Record<string, unknown>>({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search..."
-          className="w-full max-w-xs rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-rose-500"
+          className="w-full max-w-xs rounded-xl border border-white/[0.12] bg-black/45 px-3.5 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:border-amber-400/60 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
         />
       )}
-      <div className="overflow-x-auto rounded-xl border border-slate-800">
-        <table className="min-w-full divide-y divide-slate-800 text-left text-sm">
-          <thead className="bg-slate-900/80 text-xs uppercase tracking-wider text-slate-400">
+      <div className="overflow-x-auto rounded-2xl border border-white/[0.08] bg-white/[0.02]">
+        <table className="min-w-full divide-y divide-white/[0.08] text-left text-sm">
+          <thead className="bg-black/40 text-xs uppercase tracking-wider text-zinc-400">
             <tr>
               {columns.map((col) => (
                 <th
                   key={String(col.key)}
-                  className={`px-4 py-3 ${col.sortable ? 'cursor-pointer select-none hover:text-white' : ''}`}
+                  className={`whitespace-nowrap px-4 py-3 ${col.sortable ? 'cursor-pointer select-none hover:text-amber-200' : ''}`}
                   onClick={() => col.sortable && toggleSort(String(col.key))}
                 >
                   {col.label}
@@ -303,29 +303,30 @@ pub(super) fn write_svelte_kit(res_js: &Path) -> Result<()> {
 
 {#if open}
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
     role="dialog"
     aria-modal="true"
-    onclick={onclose}
+    tabindex="-1"
+    onclick={(e) => e.target === e.currentTarget && onclose()}
+    onkeydown={(e) => e.key === 'Escape' && onclose()}
   >
     <div
-      class="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-900 p-6 text-slate-100 shadow-2xl"
-      onclick={(e) => e.stopPropagation()}
+      class="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#0a0d16] text-zinc-100 shadow-2xl"
     >
-      <div class="mb-4 flex items-center justify-between">
+      <div class="flex shrink-0 items-center justify-between border-b border-white/[0.08] px-5 py-4">
         {#if title}
-          <h2 class="text-lg font-semibold text-white">{title}</h2>
+          <h2 class="text-base font-semibold text-white">{title}</h2>
         {/if}
         <button
           type="button"
           onclick={onclose}
-          class="rounded-lg px-2 py-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+          class="rounded-lg px-2 py-1 text-zinc-400 transition-colors hover:bg-white/[0.08] hover:text-white"
           aria-label="Close"
         >
           ✕
         </button>
       </div>
-      <div>{@render children?.()}</div>
+      <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">{@render children?.()}</div>
     </div>
   </div>
 {/if}
@@ -371,16 +372,16 @@ pub(super) fn write_svelte_kit(res_js: &Path) -> Result<()> {
       type="search"
       bind:value={query}
       placeholder="Search..."
-      class="w-full max-w-xs rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-rose-500"
+      class="w-full max-w-xs rounded-xl border border-white/[0.12] bg-black/45 px-3.5 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:border-amber-400/60 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
     />
   {/if}
-  <div class="overflow-x-auto rounded-xl border border-slate-800">
-    <table class="min-w-full divide-y divide-slate-800 text-left text-sm">
-      <thead class="bg-slate-900/80 text-xs uppercase tracking-wider text-slate-400">
+  <div class="overflow-x-auto rounded-2xl border border-white/[0.08] bg-white/[0.02]">
+    <table class="min-w-full divide-y divide-white/[0.08] text-left text-sm">
+      <thead class="bg-black/40 text-xs uppercase tracking-wider text-zinc-400">
         <tr>
           {#each columns as col (col.key)}
             <th
-              class="px-4 py-3 {col.sortable ? 'cursor-pointer select-none hover:text-white' : ''}"
+              class="whitespace-nowrap px-4 py-3 {col.sortable ? 'cursor-pointer select-none hover:text-amber-200' : ''}"
               onclick={() => col.sortable && toggleSort(col.key)}
             >
               {col.label}{sortKey === col.key ? (sortAsc ? ' ▲' : ' ▼') : ''}
