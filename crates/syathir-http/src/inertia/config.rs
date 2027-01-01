@@ -150,6 +150,7 @@ pub fn render_tags_from_manifest(manifest_json: &str) -> Option<String> {
 
 pub fn default_root_template() -> String {
     let app_name = crate::security::escape_html(&syathir_core::ServerConfig::default().name);
+    let favicon_svg = "data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2064%2064%27%3E%3Crect%20width%3D%2764%27%20height%3D%2764%27%20rx%3D%2716%27%20fill%3D%27%2307090F%27%2F%3E%3Ccircle%20cx%3D%2732%27%20cy%3D%2732%27%20r%3D%2724%27%20fill%3D%27none%27%20stroke%3D%27%23F59E0B%27%20stroke-width%3D%272%27%20opacity%3D%270.55%27%2F%3E%3Crect%20x%3D%2719%27%20y%3D%2719%27%20width%3D%2726%27%20height%3D%2726%27%20rx%3D%272%27%20fill%3D%27none%27%20stroke%3D%27%23FDE68A%27%20stroke-width%3D%272.6%27%2F%3E%3Crect%20x%3D%2719%27%20y%3D%2719%27%20width%3D%2726%27%20height%3D%2726%27%20rx%3D%272%27%20transform%3D%27rotate(45%2032%2032)%27%20fill%3D%27none%27%20stroke%3D%27%23F59E0B%27%20stroke-width%3D%272.6%27%2F%3E%3Ccircle%20cx%3D%2732%27%20cy%3D%2732%27%20r%3D%274.5%27%20fill%3D%27%23FEF3C7%27%2F%3E%3C%2Fsvg%3E";
     format!(
         r#"<!DOCTYPE html>
 <html lang="en">
@@ -157,9 +158,10 @@ pub fn default_root_template() -> String {
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{app_name}</title>
+    <link rel="icon" type="image/svg+xml" href="{favicon_svg}">
     @vite
 </head>
-<body class="font-sans antialiased bg-slate-950 text-slate-100">
+<body class="font-sans antialiased bg-[#040509] text-slate-100">
     @inertia
 </body>
 </html>"#

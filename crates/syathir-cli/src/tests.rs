@@ -34,7 +34,7 @@ fn test_new_app_creates_all_bins() {
     );
     assert!(!app_dir.join("database/fixtures").exists());
     assert!(app_dir.join("db/seeders/0001_initial_seed.sql").exists());
-    assert!(app_dir.join("public/.gitkeep").exists());
+    assert!(app_dir.join("public/favicon.svg").exists());
     assert!(app_dir.join("schema.syathir").exists());
     assert!(app_dir.join("package.json").exists());
     assert!(app_dir.join("vite.config.js").exists());

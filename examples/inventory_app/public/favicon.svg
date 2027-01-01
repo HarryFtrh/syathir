@@ -1,11 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
-  <defs>
-    <linearGradient id="syathir-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38bdf8" />
-      <stop offset="100%" stop-color="#818cf8" />
-    </linearGradient>
-  </defs>
-  <rect width="32" height="32" rx="8" fill="#090d16"/>
-  <path d="M8 22L16 6L24 22L16 18L8 22Z" fill="url(#syathir-grad)"/>
-  <circle cx="16" cy="14" r="2.5" fill="#ffffff" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="16" fill="#07090F" />
+  <circle cx="32" cy="32" r="24" fill="none" stroke="#F59E0B" stroke-width="2" opacity="0.55" />
+  <rect x="19" y="19" width="26" height="26" rx="2" fill="none" stroke="#FDE68A" stroke-width="2.6" />
+  <rect x="19" y="19" width="26" height="26" rx="2" transform="rotate(45 32 32)" fill="none" stroke="#F59E0B" stroke-width="2.6" />
+  <circle cx="32" cy="32" r="4.5" fill="#FEF3C7" />
 </svg>

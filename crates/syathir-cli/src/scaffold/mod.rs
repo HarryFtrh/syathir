@@ -845,7 +845,10 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
     )?;
     if is_inertia {
         fs::create_dir_all(root.join("public"))?;
-        fs::write(root.join("public/.gitkeep"), "")?;
+        fs::write(
+            root.join("public/favicon.svg"),
+            include_str!("templates/favicon.svg"),
+        )?;
     }
 
     let pkg_ver = env!("CARGO_PKG_VERSION");
