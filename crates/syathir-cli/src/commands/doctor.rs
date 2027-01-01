@@ -519,26 +519,52 @@ fn command_succeeds(program: &str, args: &[&str]) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-fn check_container_runtime() -> DoctorCheck {
-    if command_succeeds("docker", &["info"]) {
+pub(crate) fn evaluate_container_runtime(
+    kiri_active: bool,
+    kiri_cli_installed: bool,
+    docker_active: bool,
+    podman_active: bool,
+) -> DoctorCheck {
+    if kiri_active {
+        DoctorCheck {
+            name: "container_runtime".into(),
+            status: CheckStatus::Ok,
+            detail: "Kiri runtime active (via `docker --context kiri`)".into(),
+        }
+    } else if docker_active {
         DoctorCheck {
             name: "container_runtime".into(),
             status: CheckStatus::Ok,
             detail: "Docker daemon active".into(),
         }
-    } else if command_succeeds("podman", &["info"]) {
+    } else if podman_active {
         DoctorCheck {
             name: "container_runtime".into(),
             status: CheckStatus::Ok,
             detail: "Podman runtime active".into(),
         }
+    } else if kiri_cli_installed {
+        DoctorCheck {
+            name: "container_runtime".into(),
+            status: CheckStatus::Warn,
+            detail: "Kiri CLI detected, but daemon/context is not active (run `kiri setup` or start the Kiri service)".into(),
+        }
     } else {
         DoctorCheck {
             name: "container_runtime".into(),
             status: CheckStatus::Warn,
-            detail: "No container runtime (Docker/Podman) detected".into(),
+            detail: "No container runtime (Kiri/Docker/Podman) detected".into(),
         }
     }
+}
+
+fn check_container_runtime() -> DoctorCheck {
+    let kiri_active = command_succeeds("docker", &["--context", "kiri", "info"])
+        || command_succeeds("kiri", &["info"]);
+    let kiri_cli = kiri_active || command_succeeds("kiri", &["--version"]);
+    let docker_active = !kiri_active && command_succeeds("docker", &["info"]);
+    let podman_active = !kiri_active && !docker_active && command_succeeds("podman", &["info"]);
+    evaluate_container_runtime(kiri_active, kiri_cli, docker_active, podman_active)
 }
 
 async fn check_git_hygiene(root: &Path) -> DoctorCheck {
@@ -655,6 +681,27 @@ fn print_doctor_report(report: &DoctorReport, json_output: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_evaluate_container_runtime_detects_kiri_docker_podman() {
+        let kiri_ok = evaluate_container_runtime(true, true, false, false);
+        assert_eq!(kiri_ok.status, CheckStatus::Ok);
+        assert!(kiri_ok.detail.contains("Kiri"));
+
+        let kiri_stopped = evaluate_container_runtime(false, true, false, false);
+        assert_eq!(kiri_stopped.status, CheckStatus::Warn);
+        assert!(kiri_stopped.detail.contains("kiri setup"));
+
+        let docker_ok = evaluate_container_runtime(false, false, true, false);
+        assert_eq!(docker_ok.status, CheckStatus::Ok);
+
+        let podman_ok = evaluate_container_runtime(false, false, false, true);
+        assert_eq!(podman_ok.status, CheckStatus::Ok);
+
+        let none = evaluate_container_runtime(false, false, false, false);
+        assert_eq!(none.status, CheckStatus::Warn);
+        assert!(none.detail.contains("Kiri/Docker/Podman"));
+    }
 
     #[test]
     fn test_cli_version_detection_and_mismatch_warning() {
