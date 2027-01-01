@@ -280,7 +280,10 @@ fn ensure_syathir_feature(dep_line: String, feature: &str) -> String {
 }
 
 fn rewrite_split_syathir_dep(root: &Path) -> String {
-    let fallback = format!(r#"syathir = "{}""#, env!("CARGO_PKG_VERSION"));
+    let fallback = format!(
+        r#"syathir = {{ git = "https://github.com/HarryFtrh/syathir.git", tag = "v{}" }}"#,
+        env!("CARGO_PKG_VERSION")
+    );
     let Ok(toml) = fs::read_to_string(root.join("Cargo.toml")) else {
         return fallback;
     };

@@ -130,22 +130,24 @@ syathir = {{ path = "{clean}" }}
             (main_dep, dev_dep)
         } else {
             let ver = env!("CARGO_PKG_VERSION");
+            let git_url = "https://github.com/HarryFtrh/syathir.git";
             let main_dep = if !is_inertia {
                 format!(
                     r#"# Batteries-included PostgreSQL-first API / ERP stack (Auth, Services, Documents)
-syathir = "{ver}"
+syathir = {{ git = "{git_url}", tag = "v{ver}" }}
 # Add external drivers or Inertia UI only when needed:
-# syathir = {{ version = "{ver}", features = ["inertia", "redis", "s3", "smtp"] }}"#
+# syathir = {{ git = "{git_url}", tag = "v{ver}", features = ["inertia", "redis", "s3", "smtp"] }}"#
                 )
             } else {
                 format!(
-                    r#"syathir = {{ version = "{ver}", features = ["inertia"] }}
+                    r#"syathir = {{ git = "{git_url}", tag = "v{ver}", features = ["inertia"] }}
 # Opt-in external cloud drivers (S3, SMTP, Redis, Meilisearch, OAuth) when needed:
-# syathir = {{ version = "{ver}", features = ["inertia", "redis", "s3", "smtp"] }}"#
+# syathir = {{ git = "{git_url}", tag = "v{ver}", features = ["inertia", "redis", "s3", "smtp"] }}"#
                 )
             };
-            let dev_dep =
-                format!(r#"syathir = {{ version = "{ver}", features = ["testing", "sqlite"] }}"#);
+            let dev_dep = format!(
+                r#"syathir = {{ git = "{git_url}", tag = "v{ver}", features = ["testing", "sqlite"] }}"#
+            );
             (main_dep, dev_dep)
         }
     };
