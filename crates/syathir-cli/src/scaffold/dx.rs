@@ -112,7 +112,7 @@ trim_trailing_whitespace = false
     Ok(())
 }
 
-/// Writes Inertia frontend TypeScript, ESLint 9 flat config, and Prettier config files.
+/// Writes Inertia frontend TypeScript, ESLint 9 flat config, Prettier, and Knip config files.
 pub(super) fn write_inertia_tooling(
     root: &Path,
     is_svelte: bool,
@@ -122,6 +122,7 @@ pub(super) fn write_inertia_tooling(
     write_inertia_tsconfig(root, is_svelte, is_react, has_vexa_ui)?;
     write_inertia_prettier(root, is_svelte)?;
     write_inertia_eslint(root, is_svelte, is_react)?;
+    write_inertia_knip(root, is_svelte, is_react)?;
     Ok(())
 }
 
@@ -207,7 +208,49 @@ fn write_inertia_prettier(root: &Path, is_svelte: bool) -> Result<()> {
     fs::write(root.join(".prettierrc"), prettierrc)?;
     fs::write(
         root.join(".prettierignore"),
-        "target/\nnode_modules/\npublic/build/\n*.lock\n",
+        concat!(
+            "target/\n",
+            "node_modules/\n",
+            "public/build/\n",
+            "dist/\n",
+            ".svelte-kit/\n",
+            "coverage/\n",
+            "Cargo.lock\n",
+            "package-lock.json\n",
+            "pnpm-lock.yaml\n",
+            ".syathir.lock\n",
+        ),
+    )?;
+    Ok(())
+}
+
+fn write_inertia_knip(root: &Path, is_svelte: bool, is_react: bool) -> Result<()> {
+    let (entry, project) = if is_react {
+        (
+            vec!["web/app.tsx", "web/pages/**/*.{ts,tsx}"],
+            vec!["web/**/*.{js,ts,jsx,tsx}"],
+        )
+    } else if is_svelte {
+        (
+            vec!["web/app.js", "web/pages/**/*.svelte"],
+            vec!["web/**/*.{js,ts,svelte}"],
+        )
+    } else {
+        (
+            vec!["web/app.js", "web/pages/**/*.vue"],
+            vec!["web/**/*.{js,ts,vue}"],
+        )
+    };
+
+    let knip_json = serde_json::json!({
+        "$schema": "https://unpkg.com/knip@5/schema.json",
+        "entry": entry,
+        "project": project,
+        "ignore": ["web/env.d.ts"]
+    });
+    fs::write(
+        root.join("knip.json"),
+        format!("{}\n", serde_json::to_string_pretty(&knip_json)?),
     )?;
     Ok(())
 }

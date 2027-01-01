@@ -478,6 +478,10 @@ fn write_vexa_inertia_package_json(
         serde_json::Value::String("^9.18.0".to_string()),
     );
     dev_deps.insert(
+        "knip".to_string(),
+        serde_json::Value::String("^5.43.0".to_string()),
+    );
+    dev_deps.insert(
         "prettier".to_string(),
         serde_json::Value::String("^3.4.2".to_string()),
     );
@@ -508,7 +512,8 @@ fn write_vexa_inertia_package_json(
             "lint": "eslint web",
             "format": format!("prettier --write \"{format_glob}\""),
             "format:check": format!("prettier --check \"{format_glob}\""),
-            "typecheck": typecheck_cmd
+            "typecheck": typecheck_cmd,
+            "knip": "knip"
         },
         "dependencies": deps,
         "devDependencies": dev_deps

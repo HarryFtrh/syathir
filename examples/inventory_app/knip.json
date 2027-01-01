@@ -1,0 +1,13 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "entry": [
+    "web/app.js",
+    "web/pages/**/*.vue"
+  ],
+  "project": [
+    "web/**/*.{js,ts,vue}"
+  ],
+  "ignore": [
+    "web/env.d.ts"
+  ]
+}

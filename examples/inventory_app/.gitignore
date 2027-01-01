@@ -1,13 +1,31 @@
+# Rust / Cargo
 /target
+
+# Environment & Secrets
 .env
 .env.*
 !.env.example
 !.env.enc
 !.env.encrypted
+
+# Frontend / Node / pnpm / Vite
 node_modules/
 public/build/
+dist/
+.svelte-kit/
+.vite/
+.eslintcache
+coverage/
+npm-debug.log*
+pnpm-debug.log*
+
+# Local Databases & Storage
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
 storage/logs/
 storage/app/
+
+# OS / Editor
+.DS_Store
+Thumbs.db

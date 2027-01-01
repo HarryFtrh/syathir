@@ -1,4 +1,10 @@
 target/
 node_modules/
 public/build/
-*.lock
+dist/
+.svelte-kit/
+coverage/
+Cargo.lock
+package-lock.json
+pnpm-lock.yaml
+.syathir.lock

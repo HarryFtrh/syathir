@@ -282,7 +282,39 @@ MAIL_FROM_NAME="{slug}"
     fs::write(root.join(".env.example"), &env_example)?;
     fs::write(
         root.join(".gitignore"),
-        "/target\n.env\n.env.*\n!.env.example\n!.env.enc\n!.env.encrypted\nnode_modules/\npublic/build/\n*.sqlite\n*.sqlite-shm\n*.sqlite-wal\nstorage/logs/\nstorage/app/\n",
+        concat!(
+            "# Rust / Cargo\n",
+            "/target\n",
+            "\n",
+            "# Environment & Secrets\n",
+            ".env\n",
+            ".env.*\n",
+            "!.env.example\n",
+            "!.env.enc\n",
+            "!.env.encrypted\n",
+            "\n",
+            "# Frontend / Node / pnpm / Vite\n",
+            "node_modules/\n",
+            "public/build/\n",
+            "dist/\n",
+            ".svelte-kit/\n",
+            ".vite/\n",
+            ".eslintcache\n",
+            "coverage/\n",
+            "npm-debug.log*\n",
+            "pnpm-debug.log*\n",
+            "\n",
+            "# Local Databases & Storage\n",
+            "*.sqlite\n",
+            "*.sqlite-shm\n",
+            "*.sqlite-wal\n",
+            "storage/logs/\n",
+            "storage/app/\n",
+            "\n",
+            "# OS / Editor\n",
+            ".DS_Store\n",
+            "Thumbs.db\n",
+        ),
     )?;
 
     fs::create_dir_all(root.join("config"))?;
@@ -476,7 +508,8 @@ async fn main() -> Result<()> {{
     "lint": "eslint web",
     "format": "prettier --write \"web/**/*.{{js,ts,svelte,css}}\"",
     "format:check": "prettier --check \"web/**/*.{{js,ts,svelte,css}}\"",
-    "typecheck": "svelte-check --tsconfig ./tsconfig.json"
+    "typecheck": "svelte-check --tsconfig ./tsconfig.json",
+    "knip": "knip"
   }},
   "devDependencies": {{
     "@eslint/js": "^9.18.0",
@@ -485,6 +518,7 @@ async fn main() -> Result<()> {{
     "autoprefixer": "^10.4.19",
     "eslint": "^9.18.0",
     "eslint-plugin-svelte": "^2.46.0",
+    "knip": "^5.43.0",
     "prettier": "^3.4.2",
     "prettier-plugin-svelte": "^3.3.2",
     "svelte": "^5.0.0",
@@ -552,7 +586,8 @@ export default {
     "lint": "eslint web",
     "format": "prettier --write \"web/**/*.{{js,ts,jsx,tsx,css}}\"",
     "format:check": "prettier --check \"web/**/*.{{js,ts,jsx,tsx,css}}\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "knip": "knip"
   }},
   "devDependencies": {{
     "@eslint/js": "^9.18.0",
@@ -563,6 +598,7 @@ export default {
     "autoprefixer": "^10.4.19",
     "eslint": "^9.18.0",
     "eslint-plugin-react-hooks": "^5.1.0",
+    "knip": "^5.43.0",
     "prettier": "^3.4.2",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
@@ -629,7 +665,8 @@ export default {
     "lint": "eslint web",
     "format": "prettier --write \"web/**/*.{{js,ts,vue,css}}\"",
     "format:check": "prettier --check \"web/**/*.{{js,ts,vue,css}}\"",
-    "typecheck": "vue-tsc --noEmit"
+    "typecheck": "vue-tsc --noEmit",
+    "knip": "knip"
   }},
   "devDependencies": {{
     "@eslint/js": "^9.18.0",
@@ -638,6 +675,7 @@ export default {
     "autoprefixer": "^10.4.19",
     "eslint": "^9.18.0",
     "eslint-plugin-vue": "^9.32.0",
+    "knip": "^5.43.0",
     "prettier": "^3.4.2",
     "tailwindcss": "^3.4.4",
     "typescript": "^5.7.0",
