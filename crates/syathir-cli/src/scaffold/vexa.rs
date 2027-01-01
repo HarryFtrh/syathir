@@ -510,6 +510,7 @@ fn write_vexa_inertia_package_json(
             "dev": "vite",
             "build": "vite build",
             "lint": "eslint web",
+            "lint:fix": "eslint web --fix",
             "format": format!("prettier --write \"{format_glob}\""),
             "format:check": format!("prettier --check \"{format_glob}\""),
             "typecheck": typecheck_cmd,
