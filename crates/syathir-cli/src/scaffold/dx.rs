@@ -112,7 +112,7 @@ trim_trailing_whitespace = false
     Ok(())
 }
 
-/// Writes Inertia frontend TypeScript, ESLint 9 flat config, Prettier, and Knip config files.
+/// Writes Inertia frontend TypeScript, ESLint 10 flat config, Prettier, and Knip config files.
 pub(super) fn write_inertia_tooling(
     root: &Path,
     is_svelte: bool,
@@ -122,7 +122,7 @@ pub(super) fn write_inertia_tooling(
     write_inertia_tsconfig(root, is_svelte, is_react, has_vexa_ui)?;
     write_inertia_prettier(root, is_svelte)?;
     write_inertia_eslint(root, is_svelte, is_react)?;
-    write_inertia_knip(root, is_svelte, is_react)?;
+    write_inertia_knip(root, is_svelte, is_react, has_vexa_ui)?;
     Ok(())
 }
 
@@ -145,11 +145,11 @@ fn write_inertia_tsconfig(
         "      \"@/*\": [\"./web/*\"]"
     };
     let include_block = if is_react {
-        "[\"web/**/*.ts\", \"web/**/*.d.ts\", \"web/**/*.tsx\"]"
+        "[\"web/**/*.js\", \"web/**/*.ts\", \"web/**/*.d.ts\", \"web/**/*.tsx\"]"
     } else if is_svelte {
-        "[\"web/**/*.ts\", \"web/**/*.d.ts\", \"web/**/*.svelte\"]"
+        "[\"web/**/*.js\", \"web/**/*.ts\", \"web/**/*.d.ts\", \"web/**/*.svelte\"]"
     } else {
-        "[\"web/**/*.ts\", \"web/**/*.d.ts\", \"web/**/*.vue\"]"
+        "[\"web/**/*.js\", \"web/**/*.ts\", \"web/**/*.d.ts\", \"web/**/*.vue\"]"
     };
 
     fs::write(
@@ -225,7 +225,12 @@ fn write_inertia_prettier(root: &Path, is_svelte: bool) -> Result<()> {
     Ok(())
 }
 
-fn write_inertia_knip(root: &Path, is_svelte: bool, is_react: bool) -> Result<()> {
+fn write_inertia_knip(
+    root: &Path,
+    is_svelte: bool,
+    is_react: bool,
+    has_vexa_ui: bool,
+) -> Result<()> {
     let (entry, project) = if is_react {
         (
             vec!["web/app.tsx", "web/pages/**/*.{ts,tsx}"],
@@ -243,11 +248,23 @@ fn write_inertia_knip(root: &Path, is_svelte: bool, is_react: bool) -> Result<()
         )
     };
 
+    let mut ignore = vec!["web/env.d.ts"];
+    if has_vexa_ui {
+        if is_svelte {
+            ignore.push("web/lib/components/**");
+            ignore.push("web/lib/stores/**");
+            ignore.push("web/lib/utils/**");
+        } else {
+            ignore.push("web/components/**");
+            ignore.push("web/utils/**");
+        }
+    }
+
     let knip_json = serde_json::json!({
         "$schema": "./node_modules/knip/schema.json",
         "entry": entry,
         "project": project,
-        "ignore": ["web/env.d.ts"]
+        "ignore": ignore
     });
     fs::write(
         root.join("knip.json"),
@@ -268,7 +285,7 @@ export default [
   { languageOptions: { globals: { ...globals.browser } } },
   js.configs.recommended,
   ...tseslint.configs.recommended,
-  ...svelte.configs['flat/recommended'],
+  ...svelte.configs.recommended,
   {
     files: ['web/**/*.svelte'],
     languageOptions: {

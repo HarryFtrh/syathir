@@ -105,6 +105,10 @@ createInertiaApp({
             res_pages.join("Welcome.tsx"),
             include_str!("templates/Welcome.tsx"),
         )?;
+        fs::write(
+            res_pages.join("Welcome.css"),
+            include_str!("templates/Welcome.css"),
+        )?;
 
         let res_auth = res_pages.join("Auth");
         fs::create_dir_all(&res_auth)?;

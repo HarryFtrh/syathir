@@ -14,16 +14,29 @@ export default function Dashboard({
   user = { name: 'Developer', email: 'admin@example.com', role: 'Admin' },
 }: DashboardProps) {
   const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState('');
 
   async function logout() {
     setLoggingOut(true);
+    setLogoutError('');
     try {
       const match = document.cookie.match(/(?:^|;\s*)_syathir_csrf=([^;]+)/);
       const headers: Record<string, string> = match
         ? { 'csrf-token': decodeURIComponent(match[1]) }
         : {};
-      await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin', headers });
-      window.location.href = '/login';
+      const response = await fetch('/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+      });
+      if (response.ok) {
+        window.location.href = '/login';
+      } else {
+        const data = await response.json().catch(() => ({}));
+        setLogoutError(data.detail || data.error || data.message || 'Sign out failed.');
+      }
+    } catch {
+      setLogoutError('Unable to reach the server to sign out.');
     } finally {
       setLoggingOut(false);
     }
@@ -63,7 +76,7 @@ export default function Dashboard({
                 type="button"
                 disabled={loggingOut}
                 onClick={logout}
-                className="cursor-pointer rounded-full border border-white/[0.14] bg-white/[0.04] px-3.5 py-1.5 text-xs font-medium text-zinc-200 backdrop-blur-md transition-all duration-300 hover:border-amber-300/35 hover:bg-white/[0.09] hover:text-amber-100 focus:outline-none disabled:opacity-50"
+                className="cursor-pointer rounded-full border border-white/[0.14] bg-white/[0.04] px-3.5 py-1.5 text-xs font-medium text-zinc-200 backdrop-blur-md transition-all duration-300 hover:border-amber-300/35 hover:bg-white/[0.09] hover:text-amber-100 focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-300/60 disabled:opacity-50"
               >
                 {loggingOut ? 'Signing out…' : 'Sign out'}
               </button>
@@ -72,6 +85,11 @@ export default function Dashboard({
         </header>
 
         <main className="relative z-10 mx-auto max-w-6xl space-y-5 px-4 py-6 sm:space-y-6 sm:px-6 sm:py-8 lg:px-8">
+          {logoutError && (
+            <div role="alert" className="rounded-xl border border-rose-400/30 bg-rose-500/10 px-4 py-3 text-xs font-medium text-rose-200">
+              {logoutError}
+            </div>
+          )}
           <section className="rounded-2xl border border-white/[0.09] bg-white/[0.03] p-7 shadow-[0_20px_50px_-24px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.07)] backdrop-blur-xl">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>

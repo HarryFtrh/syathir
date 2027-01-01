@@ -64,7 +64,7 @@ let app = syathir::boot().await?.module(&BillingModule);
 
 ### 4. Inertia Fullstack (`inertia`, opt-in; SSR: `ssr`)
 
-Render Vue 3, Svelte 5, or React 18 pages directly from Rust handlers with typed props:
+Render Vue 3, Svelte 5, or React 19 pages directly from Rust handlers with typed props:
 
 ```rust
 use syathir::prelude::*;
@@ -249,7 +249,7 @@ let app = syathir::boot().await?.module(&BillingModule);
 
 ### 4. Inertia Fullstack (`inertia`, opt-in; SSR: `ssr`)
 
-Render halaman Vue 3, Svelte 5, atau React 18 langsung dari handler Rust dengan props bertipe:
+Render halaman Vue 3, Svelte 5, atau React 19 langsung dari handler Rust dengan props bertipe:
 
 ```rust
 use syathir::prelude::*;

@@ -10,7 +10,7 @@
 
 - **Rust**: 1.94+ (edition 2021)
 - **Database**: PostgreSQL 15+ (default; SQLite & MySQL are opt-in)
-- **Node.js**: 20+ (only if using Inertia frontend: Vue 3 / Svelte 5 / React 18)
+- **Node.js**: 20+ (only if using Inertia frontend: Vue 3 / Svelte 5 / React 19)
 
 Install the `syathir` CLI:
 
@@ -46,7 +46,7 @@ Run your app in development (hot-reload Rust + Vite):
 
 ```bash
 cd my_app
-syathir db setup          # runs SQL migrations + SQL seeders (.env is pre-generated with CSPRNG secrets)
+syathir db setup          # runs migrations + seeders (.env is pre-generated with CSPRNG secrets)
 syathir dev               # add --with-worker to also run queue worker
 ```
 
@@ -67,7 +67,7 @@ my_app/
 ├── schema.syathir            # Declarative schema for codegen & drift checks
 ├── db/
 │   ├── migrations/           # Rust Blueprint YYYY_MM_DD_HHMMSS_*.rs + mod.rs (or opt-in --sql)
-│   └── seeders/              # Transactional *.sql seeders (tracked in syathir_seeders)
+│   └── seeders/              # Laravel-style Rust Seeders (`database_seeder.rs` + `mod.rs`) or opt-in `.sql`
 ├── web/                      # Inertia pages (`web/pages/`) OR full Vexa SPA (`--frontend vexa-*`)
 └── src/
     ├── main.rs               # Boot & serve
@@ -165,7 +165,7 @@ syathir = { version = "3.2.0", features = ["testing", "sqlite"] }
 
 - **Rust**: 1.94+ (edition 2021)
 - **Database**: PostgreSQL 15+ (default; SQLite & MySQL bersifat opt-in)
-- **Node.js**: 20+ (hanya jika pakai frontend Inertia: Vue 3 / Svelte 5 / React 18)
+- **Node.js**: 20+ (hanya jika pakai frontend Inertia: Vue 3 / Svelte 5 / React 19)
 
 Install CLI `syathir`:
 
@@ -201,7 +201,7 @@ Jalankan mode development (auto-reload Rust + Vite):
 
 ```bash
 cd my_app
-syathir db setup          # jalankan migrasi SQL + SQL seeder (.env sudah otomatis dibuat dengan secret CSPRNG)
+syathir db setup          # jalankan migrasi + seeder (.env sudah otomatis dibuat dengan secret CSPRNG)
 syathir dev               # tambah --with-worker untuk menjalankan queue worker sekaligus
 ```
 
@@ -222,7 +222,7 @@ my_app/
 ├── schema.syathir            # Schema deklaratif untuk codegen & cek drift DB
 ├── db/
 │   ├── migrations/           # Rust Blueprint YYYY_MM_DD_HHMMSS_*.rs + mod.rs (atau opt-in --sql)
-│   └── seeders/              # File seeder *.sql transaksional (tercatat di syathir_seeders)
+│   └── seeders/              # Rust Seeder ala Laravel (`database_seeder.rs` + `mod.rs`) atau `.sql` opt-in
 ├── web/                      # Halaman Inertia (`web/pages/`) ATAU Vexa SPA utuh (`--frontend vexa-*`)
 └── src/
     ├── main.rs               # Entrypoint boot & serve

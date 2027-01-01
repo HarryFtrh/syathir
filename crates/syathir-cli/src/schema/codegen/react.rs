@@ -44,9 +44,11 @@ pub fn generate_react_index(model: &Model) -> String {
         ));
     }
 
+    let col_count = headers.len() + 1;
+
     format!(
         r#"import React, {{ useState }} from 'react';
-import {{ Link, router }} from '@inertiajs/react';
+import {{ Head, Link, router }} from '@inertiajs/react';
 
 export interface {name} {{
 {interface_fields}
@@ -74,66 +76,77 @@ export default function Index({{ {plural}, items = [], search = '' }}: IndexProp
   }};
 
   return (
-    <div className="min-h-dvh overflow-x-hidden bg-[#040509] px-4 py-6 text-zinc-100 antialiased sm:px-6 sm:py-8 lg:px-8">
-      <div className="mx-auto max-w-6xl space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <h1 className="bg-gradient-to-b from-white via-zinc-100 to-amber-100/80 bg-clip-text text-2xl font-bold tracking-tight text-transparent">{title_plural}</h1>
-          <Link
-            href="/{plural}/create"
-            className="inline-flex items-center rounded-full bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-5 py-2.5 text-sm font-semibold text-zinc-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.5),0_10px_24px_-8px_rgba(251,191,36,0.5)] transition-all hover:-translate-y-px hover:brightness-105"
-          >
-            + New {name}
-          </Link>
-        </div>
+    <>
+      <Head title="{title_plural} — Syathir" />
+      <div className="min-h-dvh overflow-x-hidden bg-[#040509] px-4 py-6 text-zinc-100 antialiased sm:px-6 sm:py-8 lg:px-8">
+        <div className="mx-auto max-w-6xl space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <h1 className="bg-gradient-to-b from-white via-zinc-100 to-amber-100/80 bg-clip-text text-2xl font-bold tracking-tight text-transparent">{title_plural}</h1>
+            <Link
+              href="/{plural}/create"
+              className="inline-flex items-center rounded-full bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-5 py-2.5 text-sm font-semibold text-zinc-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.5),0_10px_24px_-8px_rgba(251,191,36,0.5)] transition-all hover:-translate-y-px hover:brightness-105"
+            >
+              + New {name}
+            </Link>
+          </div>
 
-        <form onSubmit={{handleSearch}} className="flex flex-col gap-2.5 rounded-2xl border border-white/[0.08] bg-white/[0.025] p-4 backdrop-blur-md sm:flex-row sm:items-center">
-          <input
-            type="search"
-            value={{query}}
-            onChange={{(e) => setQuery(e.target.value)}}
-            placeholder="Search {title_plural}..."
-            className="block w-full rounded-xl border border-white/[0.12] bg-black/45 px-3.5 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:border-amber-400/60 focus:outline-none focus:ring-2 focus:ring-amber-400/20 sm:max-w-sm"
-          />
-          <button
-            type="submit"
-            className="rounded-full border border-white/[0.14] bg-white/[0.05] px-4 py-2 text-sm font-medium text-zinc-200 transition-colors hover:bg-white/[0.1]"
-          >
-            Search
-          </button>
-        </form>
+          <form onSubmit={{handleSearch}} className="flex flex-col gap-2.5 rounded-2xl border border-white/[0.08] bg-white/[0.025] p-4 backdrop-blur-md sm:flex-row sm:items-center">
+            <input
+              type="search"
+              value={{query}}
+              onChange={{(e) => setQuery(e.target.value)}}
+              placeholder="Search {title_plural}..."
+              className="block w-full rounded-xl border border-white/[0.12] bg-black/45 px-3.5 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:border-amber-400/60 focus:outline-none focus:ring-2 focus:ring-amber-400/20 sm:max-w-sm"
+            />
+            <button
+              type="submit"
+              className="cursor-pointer rounded-full border border-white/[0.14] bg-white/[0.05] px-4 py-2 text-sm font-medium text-zinc-200 transition-colors hover:bg-white/[0.1]"
+            >
+              Search
+            </button>
+          </form>
 
-        <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.025] backdrop-blur-md">
-          <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-white/[0.08]">
-              <thead className="bg-black/40">
-                <tr>
+          <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.025] backdrop-blur-md">
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-white/[0.08]">
+                <thead className="bg-black/40">
+                  <tr>
 {headers}
-                  <th className="whitespace-nowrap px-5 py-3 text-right text-xs font-semibold uppercase tracking-wider text-zinc-400">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/[0.06]">
-                {{rows.map((item) => (
-                  <tr key={{String(item.{pk_name})}} className="transition-colors hover:bg-white/[0.03]">
-{cells}
-                    <td className="whitespace-nowrap px-5 py-3.5 text-right text-sm font-medium space-x-3">
-                      <Link href={{`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}`}} className="text-zinc-300 transition-colors hover:text-white">View</Link>
-                      <Link href={{`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}/edit`}} className="text-amber-300 transition-colors hover:text-amber-200">Edit</Link>
-                      <button
-                        type="button"
-                        onClick={{() => handleDelete(item.{pk_name})}}
-                        className="cursor-pointer text-rose-400 transition-colors hover:text-rose-300"
-                      >
-                        Delete
-                      </button>
-                    </td>
+                    <th className="whitespace-nowrap px-5 py-3 text-right text-xs font-semibold uppercase tracking-wider text-zinc-400">Actions</th>
                   </tr>
-                ))}}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-white/[0.06]">
+                  {{rows.length === 0 ? (
+                    <tr>
+                      <td colSpan={{{col_count}}} className="px-5 py-12 text-center text-sm text-zinc-500">
+                        No {plural} found.
+                      </td>
+                    </tr>
+                  ) : (
+                    rows.map((item) => (
+                      <tr key={{String(item.{pk_name})}} className="transition-colors hover:bg-white/[0.03]">
+{cells}
+                        <td className="whitespace-nowrap px-5 py-3.5 text-right text-sm font-medium space-x-3">
+                          <Link href={{`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}`}} className="text-zinc-300 transition-colors hover:text-white">View</Link>
+                          <Link href={{`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}/edit`}} className="text-amber-300 transition-colors hover:text-amber-200">Edit</Link>
+                          <button
+                            type="button"
+                            onClick={{() => handleDelete(item.{pk_name})}}
+                            className="cursor-pointer text-rose-400 transition-colors hover:text-rose-300"
+                          >
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </>
   );
 }}
 "#,
@@ -141,6 +154,7 @@ export default function Index({{ {plural}, items = [], search = '' }}: IndexProp
         plural = plural,
         title_plural = title_plural,
         pk_name = pk_name,
+        col_count = col_count,
         interface_fields = interface_fields.join("\n"),
         headers = headers.join("\n"),
         cells = cells.join("\n"),
@@ -178,9 +192,11 @@ pub fn generate_react_show(model: &Model) -> String {
         ));
     }
 
+    let pk_name = resolve_react_pk_name(model);
+
     format!(
         r#"import React from 'react';
-import {{ Link }} from '@inertiajs/react';
+import {{ Head, Link, router }} from '@inertiajs/react';
 
 export interface {name} {{
 {interface_fields}
@@ -191,26 +207,54 @@ interface ShowProps {{
 }}
 
 export default function Show({{ item }}: ShowProps) {{
-  return (
-    <div className="min-h-dvh overflow-x-hidden bg-[#040509] px-4 py-6 text-zinc-100 antialiased sm:px-6 sm:py-8 lg:px-8">
-      <div className="mx-auto max-w-4xl space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-2xl font-bold text-white">{name} Details</h1>
-          <Link href="/{plural}" className="text-sm text-zinc-400 transition-colors hover:text-amber-200">&larr; Back to list</Link>
-        </div>
+  const handleDelete = () => {{
+    if (window.confirm('Are you sure you want to delete this {name}?')) {{
+      router.delete(`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}`);
+    }}
+  }};
 
-        <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.025] backdrop-blur-md">
-          <dl className="divide-y divide-white/[0.06]">
+  return (
+    <>
+      <Head title="{name} Details — Syathir" />
+      <div className="min-h-dvh overflow-x-hidden bg-[#040509] px-4 py-6 text-zinc-100 antialiased sm:px-6 sm:py-8 lg:px-8">
+        <div className="mx-auto max-w-4xl space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Link href="/{plural}" className="text-sm text-zinc-400 transition-colors hover:text-amber-200">&larr; Back to {plural}</Link>
+            <div className="flex items-center gap-2.5">
+              <Link
+                href={{`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}/edit`}}
+                className="rounded-full border border-white/[0.14] bg-white/[0.04] px-4 py-1.5 text-xs font-medium text-zinc-200 transition-all hover:border-amber-300/35 hover:bg-white/[0.09] hover:text-amber-100"
+              >
+                Edit
+              </Link>
+              <button
+                type="button"
+                onClick={{handleDelete}}
+                className="cursor-pointer rounded-full border border-rose-400/30 bg-rose-500/15 px-4 py-1.5 text-xs font-medium text-rose-200 transition-all hover:bg-rose-500/25"
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.025] backdrop-blur-md">
+            <div className="border-b border-white/[0.08] px-5 py-5 sm:px-6">
+              <h1 className="text-lg font-bold text-white">{name} Details</h1>
+              <p className="mt-1 font-mono text-xs text-zinc-400">Record #{{String(item.{pk_name} ?? '')}}</p>
+            </div>
+            <dl className="divide-y divide-white/[0.06]">
 {rows}
-          </dl>
+            </dl>
+          </div>
         </div>
       </div>
-    </div>
+    </>
   );
 }}
 "#,
         name = name,
         plural = plural,
+        pk_name = pk_name,
         interface_fields = interface_fields.join("\n"),
         rows = rows.join("\n"),
     )
@@ -282,7 +326,7 @@ pub fn generate_react_form(model: &Model, enums: &[Enum]) -> String {
           <select
             id="{0}"
             value={{data.{0}}}
-            onChange={{(e) => setData('{0}', e.target.value as any)}}
+            onChange={{(e) => setData('{0}', e.target.value as {name}['{0}'])}}
             className="mt-1.5 block w-full rounded-xl border border-white/[0.12] bg-black/55 px-3.5 py-2.5 text-sm text-zinc-100 focus:border-amber-400/60 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
           >
 {options}
@@ -380,7 +424,7 @@ pub fn generate_react_form(model: &Model, enums: &[Enum]) -> String {
 
     format!(
         r#"import React from 'react';
-import {{ useForm, Link }} from '@inertiajs/react';
+import {{ Head, useForm, Link }} from '@inertiajs/react';
 
 export interface {name} {{
 {interface_fields}
@@ -405,29 +449,32 @@ export default function Form({{ item = null }}: FormProps) {{
   }};
 
   return (
-    <div className="min-h-dvh overflow-x-hidden bg-[#040509] px-4 py-6 text-zinc-100 antialiased sm:px-6 sm:py-8 lg:px-8">
-      <div className="mx-auto max-w-2xl space-y-6">
-        <h1 className="text-2xl font-bold text-white">{{item?.{pk_name} ? 'Edit' : 'Create'}} {name}</h1>
-        <form onSubmit={{handleSubmit}} className="space-y-5 rounded-2xl border border-white/[0.09] bg-white/[0.03] p-5 backdrop-blur-xl sm:p-8">
+    <>
+      <Head title={{`${{item?.{pk_name} ? 'Edit' : 'Create'}} {name} — Syathir`}} />
+      <div className="min-h-dvh overflow-x-hidden bg-[#040509] px-4 py-6 text-zinc-100 antialiased sm:px-6 sm:py-8 lg:px-8">
+        <div className="mx-auto max-w-2xl space-y-6">
+          <h1 className="text-2xl font-bold text-white">{{item?.{pk_name} ? 'Edit' : 'Create'}} {name}</h1>
+          <form onSubmit={{handleSubmit}} className="space-y-5 rounded-2xl border border-white/[0.09] bg-white/[0.03] p-5 backdrop-blur-xl sm:p-8">
 {inputs}
-          <div className="flex flex-wrap justify-end gap-3 border-t border-white/[0.08] pt-5">
-            <Link
-              href="/{plural}"
-              className="rounded-full border border-white/[0.14] bg-white/[0.04] px-4 py-2 text-sm font-medium text-zinc-200 transition-all hover:bg-white/[0.09]"
-            >
-              Cancel
-            </Link>
-            <button
-              type="submit"
-              disabled={{processing}}
-              className="cursor-pointer rounded-full bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-5 py-2 text-sm font-semibold text-zinc-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.5),0_10px_24px_-8px_rgba(251,191,36,0.5)] transition-all hover:-translate-y-px hover:brightness-105 disabled:opacity-50"
-            >
-              Save
-            </button>
-          </div>
-        </form>
+            <div className="flex flex-wrap justify-end gap-3 border-t border-white/[0.08] pt-5">
+              <Link
+                href="/{plural}"
+                className="rounded-full border border-white/[0.14] bg-white/[0.04] px-4 py-2 text-sm font-medium text-zinc-200 transition-all hover:bg-white/[0.09]"
+              >
+                Cancel
+              </Link>
+              <button
+                type="submit"
+                disabled={{processing}}
+                className="cursor-pointer rounded-full bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-5 py-2 text-sm font-semibold text-zinc-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.5),0_10px_24px_-8px_rgba(251,191,36,0.5)] transition-all hover:-translate-y-px hover:brightness-105 disabled:opacity-50"
+              >
+                {{processing ? 'Saving…' : 'Save'}}
+              </button>
+            </div>
+          </form>
+        </div>
       </div>
-    </div>
+    </>
   );
 }}
 "#,

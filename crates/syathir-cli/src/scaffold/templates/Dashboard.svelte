@@ -3,14 +3,27 @@
 
   let { user = { name: 'Developer', email: 'admin@example.com', role: 'Admin' } } = $props();
   let loggingOut = $state(false);
+  let logoutError = $state('');
 
   async function logout() {
     loggingOut = true;
+    logoutError = '';
     try {
       const match = document.cookie.match(/(?:^|;\s*)_syathir_csrf=([^;]+)/);
       const headers = match ? { 'csrf-token': decodeURIComponent(match[1]) } : {};
-      await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin', headers });
-      window.location.href = '/login';
+      const response = await fetch('/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+      });
+      if (response.ok) {
+        window.location.href = '/login';
+      } else {
+        const data = await response.json().catch(() => ({}));
+        logoutError = data.detail || data.error || data.message || 'Sign out failed.';
+      }
+    } catch {
+      logoutError = 'Unable to reach the server to sign out.';
     } finally {
       loggingOut = false;
     }
@@ -52,7 +65,7 @@
           type="button"
           disabled={loggingOut}
           onclick={logout}
-          class="cursor-pointer rounded-full border border-white/[0.14] bg-white/[0.04] px-3.5 py-1.5 text-xs font-medium text-zinc-200 backdrop-blur-md transition-all duration-300 hover:border-amber-300/35 hover:bg-white/[0.09] hover:text-amber-100 focus:outline-none disabled:opacity-50"
+          class="cursor-pointer rounded-full border border-white/[0.14] bg-white/[0.04] px-3.5 py-1.5 text-xs font-medium text-zinc-200 backdrop-blur-md transition-all duration-300 hover:border-amber-300/35 hover:bg-white/[0.09] hover:text-amber-100 focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-300/60 disabled:opacity-50"
         >
           {loggingOut ? 'Signing out…' : 'Sign out'}
         </button>
@@ -61,6 +74,11 @@
   </header>
 
   <main class="relative z-10 mx-auto max-w-6xl space-y-5 px-4 py-6 sm:space-y-6 sm:px-6 sm:py-8 lg:px-8">
+    {#if logoutError}
+      <div role="alert" class="rounded-xl border border-rose-400/30 bg-rose-500/10 px-4 py-3 text-xs font-medium text-rose-200">
+        {logoutError}
+      </div>
+    {/if}
     <section class="rounded-2xl border border-white/[0.09] bg-white/[0.03] p-7 shadow-[0_20px_50px_-24px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.07)] backdrop-blur-xl">
       <div class="flex flex-wrap items-center justify-between gap-4">
         <div>

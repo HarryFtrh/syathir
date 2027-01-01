@@ -159,6 +159,7 @@ pub fn default_root_template() -> String {
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{app_name}</title>
     <link rel="icon" type="image/svg+xml" href="{favicon_svg}">
+    @inertiaHead
     @vite
 </head>
 <body class="font-sans antialiased bg-[#040509] text-slate-100">

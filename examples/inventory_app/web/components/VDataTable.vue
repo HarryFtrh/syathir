@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
 
 const props = defineProps({
   columns: { type: Array, required: true },
@@ -29,6 +29,10 @@ watch(query, (val) => {
   if (!isServer.value) return;
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => emit('search', val.trim()), 300);
+});
+
+onUnmounted(() => {
+  if (searchTimer) clearTimeout(searchTimer);
 });
 
 const toggleSort = (col) => {
@@ -70,69 +74,69 @@ const alignClass = (c) => (c.align === 'right' ? 'text-right' : c.align === 'cen
 </script>
 
 <template>
-  <div class="overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
-    <div v-if="searchable || $slots.toolbar" class="flex items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
+  <div class="overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.025] backdrop-blur-md">
+    <div v-if="searchable || $slots.toolbar" class="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] px-4 py-3">
       <input
         v-if="searchable"
         v-model="query"
         type="search"
         placeholder="Search..."
-        class="w-full max-w-xs rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-rose-500"
+        class="w-full max-w-xs rounded-xl border border-white/[0.12] bg-black/45 px-3.5 py-1.5 text-sm text-zinc-100 placeholder-zinc-500 focus:border-amber-400/60 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
       />
       <slot name="toolbar" />
     </div>
     <div class="overflow-auto" :style="{ maxHeight, overflowAnchor: 'none' }" @scroll.passive="onScroll">
       <table class="min-w-full text-sm">
-        <thead class="sticky top-0 z-10 bg-slate-950 text-xs uppercase tracking-wide text-slate-400">
+        <thead class="sticky top-0 z-10 bg-[#07090f] text-xs uppercase tracking-wide text-zinc-400">
           <tr>
             <th
               v-for="col in columns"
               :key="col.key"
               :style="col.width ? { width: col.width } : undefined"
-              :class="[alignClass(col), col.sortable ? 'cursor-pointer select-none' : '']"
-              class="px-4 py-2.5 font-medium"
+              :class="[alignClass(col), col.sortable ? 'cursor-pointer select-none hover:text-amber-200' : '']"
+              class="whitespace-nowrap px-4 py-2.5 font-semibold"
               :aria-sort="sortKey === col.key ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined"
               @click="toggleSort(col)"
             >
               {{ col.label }}<span v-if="sortKey === col.key">{{ sortDir === 'asc' ? ' ↑' : ' ↓' }}</span>
             </th>
-            <th v-if="$slots.actions" class="px-4 py-2.5 text-right font-medium">Actions</th>
+            <th v-if="$slots.actions" class="whitespace-nowrap px-4 py-2.5 text-right font-semibold">Actions</th>
           </tr>
         </thead>
-        <tbody class="divide-y divide-slate-800 text-slate-200">
+        <tbody class="divide-y divide-white/[0.06] text-zinc-200">
           <tr
             v-for="row in visible"
             :key="row[rowKey]"
             :class="clickableRows ? 'cursor-pointer' : ''"
-            class="hover:bg-slate-800/50"
+            class="transition-colors hover:bg-white/[0.03]"
             @click="clickableRows && emit('rowClick', row)"
           >
             <td v-for="col in columns" :key="col.key" :class="alignClass(col)" class="px-4 py-2.5">
               <slot :name="`cell-${col.key}`" :row="row" :value="row[col.key]">{{ row[col.key] }}</slot>
             </td>
-            <td v-if="$slots.actions" class="px-4 py-2.5 text-right" @click.stop>
+            <td v-if="$slots.actions" class="whitespace-nowrap px-4 py-2.5 text-right" @click.stop>
               <slot name="actions" :row="row" />
             </td>
           </tr>
           <tr v-if="loading">
-            <td :colspan="columns.length + ($slots.actions ? 1 : 0)" class="px-4 py-4 text-center text-slate-500">Loading...</td>
+            <td :colspan="columns.length + ($slots.actions ? 1 : 0)" class="px-4 py-4 text-center text-zinc-500">Loading...</td>
           </tr>
           <tr v-else-if="visible.length === 0">
-            <td :colspan="columns.length + ($slots.actions ? 1 : 0)" class="px-4 py-10 text-center text-slate-500">
+            <td :colspan="columns.length + ($slots.actions ? 1 : 0)" class="px-4 py-10 text-center text-zinc-500">
               <slot name="empty">{{ emptyText }}</slot>
             </td>
           </tr>
         </tbody>
       </table>
     </div>
-    <div v-if="mode === 'cursor' && hasMore" class="border-t border-slate-800 px-4 py-2 text-center">
-      <button type="button" :disabled="loading" class="text-xs font-medium text-rose-400 hover:text-rose-300 disabled:opacity-50" @click="emit('loadMore', nextCursor)">Load more</button>
+    <div v-if="mode === 'cursor' && hasMore" class="border-t border-white/[0.08] px-4 py-2 text-center">
+      <button type="button" :disabled="loading" class="cursor-pointer text-xs font-medium text-amber-300 hover:text-amber-200 disabled:opacity-50" @click="emit('loadMore', nextCursor)">Load more</button>
     </div>
-    <div v-else-if="!isServer && pageCount > 1" class="flex items-center justify-between border-t border-slate-800 px-4 py-2 text-xs text-slate-400">
+    <div v-else-if="!isServer && pageCount > 1" class="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] px-4 py-2.5 text-xs text-zinc-400">
       <span>Page {{ page }} / {{ pageCount }} · {{ filtered.length }} rows</span>
       <div class="flex gap-2">
-        <button type="button" :disabled="page <= 1" class="rounded border border-slate-700 px-2 py-1 disabled:opacity-40" @click="page--">Prev</button>
-        <button type="button" :disabled="page >= pageCount" class="rounded border border-slate-700 px-2 py-1 disabled:opacity-40" @click="page++">Next</button>
+        <button type="button" :disabled="page <= 1" class="cursor-pointer rounded-full border border-white/[0.14] px-3 py-1 transition-colors hover:bg-white/[0.08] disabled:opacity-40" @click="page--">Prev</button>
+        <button type="button" :disabled="page >= pageCount" class="cursor-pointer rounded-full border border-white/[0.14] px-3 py-1 transition-colors hover:bg-white/[0.08] disabled:opacity-40" @click="page++">Next</button>
       </div>
     </div>
   </div>

@@ -694,6 +694,27 @@ impl {type_name} {{
     )
 }
 
+fn is_valid_rust_seeder_ident(s: &str) -> bool {
+    const KEYWORDS: &[&str] = &[
+        "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
+        "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
+        "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait",
+        "true", "type", "unsafe", "use", "where", "while", "abstract", "become", "box", "do",
+        "final", "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
+    ];
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphabetic() && first != '_' {
+        return false;
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return false;
+    }
+    !KEYWORDS.contains(&s)
+}
+
 pub(crate) fn write_default_database_seeder(seeders_dir: &Path) -> Result<PathBuf> {
     fs::create_dir_all(seeders_dir)?;
     let path = seeders_dir.join("database_seeder.rs");
@@ -740,7 +761,7 @@ pub(crate) fn write_seeders_mod_rs(seeders_dir: &Path) -> Result<PathBuf> {
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
-        if stem == "mod" {
+        if stem == "mod" || !is_valid_rust_seeder_ident(stem) {
             continue;
         }
         modules.push(stem.to_string());
@@ -779,26 +800,62 @@ pub(crate) fn ensure_seeders_mounted_in_lib_rs(root: &Path) -> Result<()> {
         return Ok(());
     }
     let content = fs::read_to_string(&lib_rs)?;
-    if content.contains("pub mod seeders;") {
+    let already_mounted = content.lines().any(|line| {
+        let trimmed = line.trim();
+        !trimmed.starts_with("//") && trimmed.contains("pub mod seeders;")
+    });
+    if already_mounted {
         return Ok(());
     }
-    let mount = "#[path = \"../db/seeders/mod.rs\"]\npub mod seeders;\n";
-    let updated = if content.contains("pub mod migrations;\n") {
-        content.replace(
-            "pub mod migrations;\n",
-            &format!("pub mod migrations;\n{mount}"),
-        )
+
+    let eol = if content.contains("\r\n") {
+        "\r\n"
     } else {
-        format!("{mount}{content}")
+        "\n"
     };
+    let mount_lines = ["#[path = \"../db/seeders/mod.rs\"]", "pub mod seeders;"];
+    let mut lines: Vec<&str> = content.lines().collect();
+
+    if let Some(pos) = lines.iter().position(|l| l.trim() == "pub mod migrations;") {
+        lines.insert(pos + 1, mount_lines[1]);
+        lines.insert(pos + 1, mount_lines[0]);
+    } else {
+        // Insert after any leading inner attributes (`#![...]`), crate docs (`//!`), or blank lines.
+        let mut insert_idx = 0;
+        while insert_idx < lines.len() {
+            let t = lines[insert_idx].trim();
+            if t.is_empty() || t.starts_with("#![") || t.starts_with("//!") {
+                insert_idx += 1;
+            } else {
+                break;
+            }
+        }
+        lines.insert(insert_idx, mount_lines[1]);
+        lines.insert(insert_idx, mount_lines[0]);
+    }
+
+    let mut updated = lines.join(eol);
+    updated.push_str(eol);
     fs::write(&lib_rs, updated)?;
     Ok(())
 }
 
 pub(crate) fn add_seeder(name: &str, root: &Path) -> Result<()> {
+    let slug = to_snake(name.trim());
+    if slug.is_empty() || !is_valid_rust_seeder_ident(&slug) {
+        bail!(
+            "invalid seeder name `{name}`: must start with an ASCII letter and contain only letters, digits, or underscores"
+        );
+    }
+    if matches!(slug.as_str(), "seeder" | "database" | "database_seeder") {
+        bail!(
+            "reserved seeder name `{name}`: use a domain-specific name (e.g. `ProductSeeder` or `RoleSeeder`)"
+        );
+    }
+
     let dir = root.join("db/seeders");
-    fs::create_dir_all(&dir)?;
-    let slug = to_snake(name);
+    write_default_database_seeder(&dir)?;
+
     let pascal = to_pascal(&slug);
     let struct_name = if pascal.ends_with("Seeder") {
         pascal
@@ -838,7 +895,10 @@ impl Seeder for {struct_name} {{
         ),
     )?;
     write_seeders_mod_rs(&dir)?;
-    let _ = ensure_seeders_mounted_in_lib_rs(root);
+    ensure_seeders_mounted_in_lib_rs(root)?;
     println!("Added Rust seeder {}", path.display());
+    println!(
+        "Register it in db/seeders/database_seeder.rs with:\n  self.call_seeder::<super::{file_stem}::{struct_name}>(db).await?;"
+    );
     Ok(())
 }

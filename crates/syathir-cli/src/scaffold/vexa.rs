@@ -311,10 +311,6 @@ export default defineConfig({
         }
     }
 
-    // Tailwind CSS v4 uses `@tailwindcss/vite`; remove Tailwind v3 configs if present.
-    let _ = fs::remove_file(root.join("postcss.config.js"));
-    let _ = fs::remove_file(root.join("tailwind.config.js"));
-
     Ok(())
 }
 
@@ -417,43 +413,43 @@ fn write_vexa_inertia_package_json(
     let (format_glob, typecheck_cmd) = match template {
         VexaTemplate::Vue => {
             deps.entry("vue".to_string())
-                .or_insert_with(|| serde_json::Value::String("^3.5.0".to_string()));
+                .or_insert_with(|| serde_json::Value::String("^3.5.48".to_string()));
             dev_deps.insert(
                 "@inertiajs/vue3".to_string(),
-                serde_json::Value::String("^2.0.0".to_string()),
+                serde_json::Value::String("^3.12.0".to_string()),
             );
             dev_deps.insert(
                 "@vitejs/plugin-vue".to_string(),
-                serde_json::Value::String("^5.2.0".to_string()),
+                serde_json::Value::String("^6.1.2".to_string()),
             );
             dev_deps.insert(
                 "eslint-plugin-vue".to_string(),
-                serde_json::Value::String("^9.32.0".to_string()),
+                serde_json::Value::String("^10.14.0".to_string()),
             );
             dev_deps.insert(
                 "vue-tsc".to_string(),
-                serde_json::Value::String("^2.2.0".to_string()),
+                serde_json::Value::String("^3.4.5".to_string()),
             );
             ("web/**/*.{js,ts,vue,css}", "vue-tsc --noEmit")
         }
         VexaTemplate::Svelte => {
             deps.entry("svelte".to_string())
-                .or_insert_with(|| serde_json::Value::String("^5.0.0".to_string()));
+                .or_insert_with(|| serde_json::Value::String("^5.25.0".to_string()));
             dev_deps.insert(
                 "@inertiajs/svelte".to_string(),
-                serde_json::Value::String("^2.0.0".to_string()),
+                serde_json::Value::String("^3.12.0".to_string()),
             );
             dev_deps.insert(
                 "@sveltejs/vite-plugin-svelte".to_string(),
-                serde_json::Value::String("^5.0.0".to_string()),
+                serde_json::Value::String("^6.0.0".to_string()),
             );
             dev_deps.insert(
                 "eslint-plugin-svelte".to_string(),
-                serde_json::Value::String("^2.46.0".to_string()),
+                serde_json::Value::String("^3.0.0".to_string()),
             );
             dev_deps.insert(
                 "prettier-plugin-svelte".to_string(),
-                serde_json::Value::String("^3.3.2".to_string()),
+                serde_json::Value::String("^3.4.0".to_string()),
             );
             dev_deps.insert(
                 "svelte-check".to_string(),
@@ -467,15 +463,15 @@ fn write_vexa_inertia_package_json(
     };
     dev_deps.insert(
         "@eslint/js".to_string(),
-        serde_json::Value::String("^9.18.0".to_string()),
+        serde_json::Value::String("^10.0.1".to_string()),
     );
     dev_deps.insert(
         "@tailwindcss/vite".to_string(),
-        serde_json::Value::String("^4.0.0".to_string()),
+        serde_json::Value::String("^4.1.0".to_string()),
     );
     dev_deps.insert(
         "eslint".to_string(),
-        serde_json::Value::String("^9.18.0".to_string()),
+        serde_json::Value::String("^10.17.0".to_string()),
     );
     dev_deps.insert(
         "globals".to_string(),
@@ -483,27 +479,27 @@ fn write_vexa_inertia_package_json(
     );
     dev_deps.insert(
         "knip".to_string(),
-        serde_json::Value::String("^5.43.0".to_string()),
+        serde_json::Value::String("^6.59.0".to_string()),
     );
     dev_deps.insert(
         "prettier".to_string(),
-        serde_json::Value::String("^3.4.2".to_string()),
+        serde_json::Value::String("^3.10.3".to_string()),
     );
     dev_deps.insert(
         "tailwindcss".to_string(),
-        serde_json::Value::String("^4.0.0".to_string()),
+        serde_json::Value::String("^4.3.5".to_string()),
     );
     dev_deps.insert(
         "typescript".to_string(),
-        serde_json::Value::String("^5.7.0".to_string()),
+        serde_json::Value::String("^6.0.0".to_string()),
     );
     dev_deps.insert(
         "typescript-eslint".to_string(),
-        serde_json::Value::String("^8.20.0".to_string()),
+        serde_json::Value::String("^8.79.0".to_string()),
     );
     dev_deps.insert(
         "vite".to_string(),
-        serde_json::Value::String("^6.0.0".to_string()),
+        serde_json::Value::String("^8.4.6".to_string()),
     );
 
     let pkg = serde_json::json!({

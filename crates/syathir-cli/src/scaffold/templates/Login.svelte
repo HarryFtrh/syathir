@@ -109,7 +109,7 @@
             <label for="password" class="block text-xs font-medium tracking-wide text-zinc-300">Password</label>
             <button
               type="button"
-              class="cursor-pointer font-mono text-[11px] text-zinc-400 transition-colors hover:text-amber-300 focus:outline-none"
+              class="cursor-pointer rounded px-1 font-mono text-[11px] text-zinc-400 transition-colors hover:text-amber-300 focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-300/60"
               onclick={() => (showPassword = !showPassword)}
             >
               {showPassword ? 'Hide' : 'Show'}

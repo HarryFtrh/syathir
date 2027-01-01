@@ -69,8 +69,8 @@ syathir split module billing --grpc
 | `syathir db migrate` | Run pending SQL migrations |
 | `syathir db rollback [--steps 1]` | Rollback migrations |
 | `syathir db status` | Show applied & pending migrations |
-| `syathir db seed [--force]` | Run transactional SQL seeders (`db/seeders/*.sql`) |
-| `syathir db setup` | Run migrations + SQL seeders in one step |
+| `syathir db seed [--force]` | Run Rust seeders (`db/seeders/database_seeder.rs` + `mod.rs`) and any `.sql` seeders |
+| `syathir db setup` | Run migrations + seeders in one step |
 | `syathir db fresh [--seed] [--force]` | Rollback migrations, re-migrate, and optionally seed (`--force` required in production) |
 | `syathir db wipe [--force]` | Drop all tables in the target database |
 | `syathir auth create-admin --email <e> --password <p> [--role super_admin]` | Create/update an admin user directly in DB with Argon2id hash |
@@ -153,8 +153,8 @@ syathir split module billing --grpc
 | `syathir db migrate` | Jalankan migrasi SQL yang belum diterapkan |
 | `syathir db rollback [--steps 1]` | Rollback migrasi |
 | `syathir db status` | Lihat status migrasi |
-| `syathir db seed [--force]` | Jalankan SQL seeder transaksional (`db/seeders/*.sql`) |
-| `syathir db setup` | Jalankan migrasi + SQL seeder sekaligus |
+| `syathir db seed [--force]` | Jalankan Rust seeder (`db/seeders/database_seeder.rs` + `mod.rs`) dan seeder `.sql` |
+| `syathir db setup` | Jalankan migrasi + seeder sekaligus |
 | `syathir db fresh [--seed] [--force]` | Rollback migrasi, migrasi ulang, dan opsional seed (`--force` wajib di production) |
 | `syathir db wipe [--force]` | Kosongkan semua tabel di database |
 | `syathir auth create-admin --email <e> --password <p> [--role super_admin]` | Buat/update user admin langsung di DB dengan hash Argon2id |

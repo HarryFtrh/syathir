@@ -436,3 +436,55 @@ fn escape_json_for_script(json: &str) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod script_escape_tests {
+    use super::*;
+    use axum::body::to_bytes;
+
+    #[test]
+    fn escape_json_for_script_neutralizes_script_breakout_and_line_separators() {
+        let raw = r#"{"html":"</script><!--<script>&","ls":"\u2028\u2029"}"#
+            .replace("\\u2028", "\u{2028}")
+            .replace("\\u2029", "\u{2029}");
+        let escaped = escape_json_for_script(&raw);
+        assert!(!escaped.contains("</script>"));
+        assert!(!escaped.contains("<!--"));
+        assert!(!escaped.contains('<'));
+        assert!(!escaped.contains('>'));
+        assert!(!escaped.contains('&'));
+        assert!(!escaped.contains('\u{2028}'));
+        assert!(!escaped.contains('\u{2029}'));
+        assert!(escaped.contains("\\u003c/script\\u003e"));
+        assert!(escaped.contains("\\u2028\\u2029"));
+    }
+
+    #[tokio::test]
+    async fn full_page_html_emits_escaped_inertia_v3_script_and_v2_div() {
+        let page = InertiaPage::new(
+            "Welcome",
+            serde_json::json!({ "xss": "</script><img onerror=alert(1)>" }),
+            "/",
+            "1",
+        );
+        let resp = InertiaResponse {
+            page,
+            is_inertia: false,
+            is_partial: false,
+            is_version_mismatch: false,
+            root_template: crate::inertia::config::default_root_template(),
+            ssr_rendered: None,
+            partial_data: Vec::new(),
+            partial_except: Vec::new(),
+            reset_props: Vec::new(),
+            clear_flash_cookie: false,
+        }
+        .into_response();
+        let body = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        assert!(html.contains(r#"<script data-page="app" type="application/json">"#));
+        assert!(html.contains(r#"<div id="app" data-page='"#));
+        assert!(!html.contains("</script><img"));
+        assert!(!html.contains("@inertiaHead"));
+    }
+}

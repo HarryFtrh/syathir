@@ -179,7 +179,9 @@ export function DataTable<T extends Record<string, unknown>>({
       list = [...list].sort((a, b) => {
         const av = String(a[sortKey] ?? '');
         const bv = String(b[sortKey] ?? '');
-        return sortAsc ? av.localeCompare(bv) : bv.localeCompare(av);
+        return sortAsc
+          ? av.localeCompare(bv, undefined, { numeric: true })
+          : bv.localeCompare(av, undefined, { numeric: true });
       });
     }
     return list;
@@ -220,16 +222,16 @@ export function DataTable<T extends Record<string, unknown>>({
               ))}
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-800 bg-slate-950/60 text-slate-200">
+          <tbody className="divide-y divide-white/[0.06] text-zinc-200">
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={columns.length} className="px-4 py-8 text-center text-slate-500">
+                <td colSpan={columns.length} className="px-4 py-8 text-center text-zinc-500">
                   {emptyText}
                 </td>
               </tr>
             ) : (
               filtered.map((row, idx) => (
-                <tr key={idx} className="hover:bg-slate-900/50">
+                <tr key={String(row.id ?? idx)} className="transition-colors hover:bg-white/[0.03]">
                   {columns.map((col) => (
                     <td key={String(col.key)} className="px-4 py-3">
                       {col.render ? col.render(row) : String(row[String(col.key)] ?? '')}
@@ -351,7 +353,9 @@ pub(super) fn write_svelte_kit(res_js: &Path) -> Result<()> {
       list = [...list].sort((a, b) => {
         const av = String(a[sortKey] ?? '');
         const bv = String(b[sortKey] ?? '');
-        return sortAsc ? av.localeCompare(bv) : bv.localeCompare(av);
+        return sortAsc
+          ? av.localeCompare(bv, undefined, { numeric: true })
+          : bv.localeCompare(av, undefined, { numeric: true });
       });
     }
     return list;
@@ -389,14 +393,14 @@ pub(super) fn write_svelte_kit(res_js: &Path) -> Result<()> {
           {/each}
         </tr>
       </thead>
-      <tbody class="divide-y divide-slate-800 bg-slate-950/60 text-slate-200">
+      <tbody class="divide-y divide-white/[0.06] text-zinc-200">
         {#if filtered.length === 0}
           <tr>
-            <td colspan={columns.length} class="px-4 py-8 text-center text-slate-500">{emptyText}</td>
+            <td colspan={columns.length} class="px-4 py-8 text-center text-zinc-500">{emptyText}</td>
           </tr>
         {:else}
           {#each filtered as row, rowIdx (row.id ?? rowIdx)}
-            <tr class="hover:bg-slate-900/50">
+            <tr class="transition-colors hover:bg-white/[0.03]">
               {#each columns as col (col.key)}
                 <td class="px-4 py-3">{row[col.key] ?? ''}</td>
               {/each}

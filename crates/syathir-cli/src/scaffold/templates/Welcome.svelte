@@ -31,6 +31,9 @@
 
   let now = $state(new Date());
   let clockTimer;
+  let copyTimer;
+  let cordTimer;
+  let swingRaf;
 
   onMount(() => {
     clockTimer = setInterval(() => {
@@ -40,6 +43,9 @@
 
   onDestroy(() => {
     if (clockTimer) clearInterval(clockTimer);
+    if (copyTimer) clearTimeout(copyTimer);
+    if (cordTimer) clearTimeout(cordTimer);
+    if (swingRaf !== undefined) cancelAnimationFrame(swingRaf);
   });
 
   let cityTime = $derived.by(() => {
@@ -144,7 +150,8 @@
       navigator.clipboard.writeText(cmd).catch(() => {});
     }
     copiedCmd = cmd;
-    setTimeout(() => {
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
       if (copiedCmd === cmd) copiedCmd = null;
     }, 1500);
   }
@@ -232,7 +239,8 @@
   function triggerLampToggle() {
     isLit = !isLit;
     cordSwing = false;
-    requestAnimationFrame(() => {
+    if (swingRaf !== undefined) cancelAnimationFrame(swingRaf);
+    swingRaf = requestAnimationFrame(() => {
       cordSwing = true;
     });
   }
@@ -258,7 +266,8 @@
     if (draggedEnough || pullOffset < 6) {
       if (pullOffset < 6) {
         pullOffset = 28;
-        setTimeout(() => {
+        if (cordTimer) clearTimeout(cordTimer);
+        cordTimer = setTimeout(() => {
           triggerLampToggle();
           pullOffset = 0;
         }, 130);
@@ -273,7 +282,8 @@
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       pullOffset = 28;
-      setTimeout(() => {
+      if (cordTimer) clearTimeout(cordTimer);
+      cordTimer = setTimeout(() => {
         triggerLampToggle();
         pullOffset = 0;
       }, 130);
@@ -311,7 +321,11 @@
     style="background: radial-gradient(ellipse 65% 70% at 92% 48%, rgba(251, 191, 36, 0.36), rgba(234, 88, 12, 0.12) 45%, transparent 76%);"
   ></div>
 
-  <div class="lamp-reveal-layer relative min-h-dvh lg:h-dvh {isLit ? 'lamp-revealed pointer-events-auto' : 'lamp-hidden pointer-events-none'}">
+  <div
+    class="lamp-reveal-layer relative min-h-dvh lg:h-dvh {isLit ? 'lamp-revealed pointer-events-auto' : 'lamp-hidden pointer-events-none'}"
+    inert={!isLit}
+    aria-hidden={!isLit}
+  >
     <div class="pointer-events-none absolute inset-0 overflow-hidden">
       <div
         class="absolute inset-0 transition-all duration-[1600ms]"
@@ -446,7 +460,7 @@
           <a
             href="https://github.com/HarryFtrh/syathir/tree/master/docs"
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             class="rounded-full px-4 py-2 font-medium text-zinc-300/90 transition-all duration-300 ease-out hover:bg-white/[0.06] hover:text-amber-100 focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-300/60"
           >
             Docs
@@ -487,7 +501,7 @@
             <a
               href="https://github.com/HarryFtrh/syathir"
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               class="glass-btn group inline-flex items-center gap-2 rounded-full border border-white/[0.14] bg-white/[0.04] px-5 py-3 text-sm font-medium text-zinc-200 backdrop-blur-md transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-0.5 hover:border-amber-300/35 hover:bg-white/[0.09] hover:text-amber-50 hover:shadow-[0_12px_30px_-10px_rgba(251,191,36,0.28)] focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-300/60 active:translate-y-0 active:scale-[0.985]"
             >
               <svg class="h-4 w-4 opacity-80 transition-opacity duration-300 group-hover:opacity-100" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -501,7 +515,7 @@
             {#each cliCommands as cmd (cmd)}
               <button
                 type="button"
-                class="cursor-pointer rounded-full border border-white/[0.08] bg-black/40 px-3 py-1.5 text-zinc-300/85 backdrop-blur-md transition-all duration-300 hover:border-amber-300/35 hover:bg-black/60 hover:text-amber-200 focus:outline-none"
+                class="cursor-pointer rounded-full border border-white/[0.08] bg-black/40 px-3 py-1.5 text-zinc-300/85 backdrop-blur-md transition-all duration-300 hover:border-amber-300/35 hover:bg-black/60 hover:text-amber-200 focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-300/60"
                 onclick={() => copyCommand(cmd)}
               >
                 <span class="mr-1.5 text-amber-400/70">$</span>{copiedCmd === cmd ? 'copied!' : cmd}
@@ -519,7 +533,12 @@
             onmousemove={onAstroMove}
             onmouseleave={onAstroLeave}
             onclick={pulseAstrolabe}
-            onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && pulseAstrolabe()}
+            onkeydown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                pulseAstrolabe();
+              }
+            }}
           >
             <div class="celestial-rays rays-dark pointer-events-none absolute h-60 w-60 rounded-full opacity-35 blur-md sm:h-72 sm:w-72 lg:h-80 lg:w-80"></div>
 
@@ -678,7 +697,7 @@
             <button
               type="button"
               title="Click to cycle city (Jakarta / Los Angeles / Makkah / Tokyo)"
-              class="group inline-flex cursor-pointer items-center gap-2 rounded-full px-2.5 py-1 transition-all duration-300 hover:bg-white/[0.07] hover:text-amber-200 focus:outline-none"
+              class="group inline-flex cursor-pointer items-center gap-2 rounded-full px-2.5 py-1 transition-all duration-300 hover:bg-white/[0.07] hover:text-amber-200 focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-300/60"
               onclick={cycleCity}
             >
               <span class="h-1.5 w-1.5 rounded-full bg-amber-400/80 shadow-[0_0_8px_rgba(251,191,36,0.85)] transition-transform duration-300 group-hover:scale-125"></span>
@@ -827,7 +846,7 @@
         tabindex="0"
         aria-checked={isLit}
         aria-label="Pull vintage lamp chain"
-        class="group absolute left-[63.5%] top-[27.2%] z-50 flex origin-top cursor-grab flex-col items-center focus:outline-none active:cursor-grabbing {cordSwing ? 'cord-pendulum' : !isDraggingCord ? 'cord-idle-sway' : ''}"
+        class="group absolute left-[63.5%] top-[27.2%] z-50 flex origin-top cursor-grab flex-col items-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/70 active:cursor-grabbing {cordSwing ? 'cord-pendulum' : !isDraggingCord ? 'cord-idle-sway' : ''}"
         onpointerdown={onCordPointerDown}
         onpointermove={onCordPointerMove}
         onpointerup={onCordPointerUp}

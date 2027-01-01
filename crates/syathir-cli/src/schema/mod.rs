@@ -613,7 +613,7 @@ pub fn generate_from_schema(
         let root_seeder = seeders_dir.join("database_seeder.rs");
         if !root_seeder.exists() {
             let created = crate::write_default_database_seeder(&seeders_dir)?;
-            let _ = crate::ensure_seeders_mounted_in_lib_rs(project_root);
+            crate::ensure_seeders_mounted_in_lib_rs(project_root)?;
             generated.push(created);
             generated.push(seeders_dir.join("mod.rs"));
         }

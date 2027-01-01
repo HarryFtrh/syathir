@@ -51,8 +51,8 @@ src/
 services/             # Extracted microservices via `syathir split module <name> [--grpc]`
 config/default.toml   # Layered config defaults (overridden by config/{APP_ENV}.toml & .env)
 db/
-  migrations/         # SQL migration files (-- migrate:up and -- migrate:down)
-  seeders/            # Transactional SQL seeders tracked in `syathir_seeders`
+  migrations/         # Rust Blueprint migrations (YYYY_MM_DD_HHMMSS_*.rs + mod.rs) or opt-in .sql
+  seeders/            # Laravel-style Rust seeders (database_seeder.rs + mod.rs) or opt-in .sql
 storage/              # Local disk storage, spooling, and cache files
 views/                # HTML templates and layouts (View Engine)
 public/               # Static public assets (CSS, JS, images, favicon)

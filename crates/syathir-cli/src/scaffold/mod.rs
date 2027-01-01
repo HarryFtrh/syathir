@@ -774,9 +774,6 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
 }
 "#,
     )?;
-    if is_inertia {
-        fs::create_dir_all(root.join("public"))?;
-    }
 
     let pkg_ver = env!("CARGO_PKG_VERSION");
     fs::write(
@@ -795,7 +792,7 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
 - **Database & Seeding**:
   - Default database is PostgreSQL (`sqlx 0.9`).
   - Query API passes `&db` first: `Model::query(&db).where_eq(Model::COL_ID, id).paginate(1, 20).await?`. Use generated `Model::COL_*`, `Model::C_*`, `Model::COLUMNS`, and `escape_like_prefix()` for prefix `LIKE` queries.
-  - Rust Blueprint migrations live in `db/migrations/YYYY_MM_DD_HHMMSS_*.rs` and are registered in `db/migrations/mod.rs` (generate with `syathir add migration <name>`, or pass `--sql` only when raw SQL is needed); transactional SQL seeders live in `db/seeders/*.sql`.
+  - Rust Blueprint migrations live in `db/migrations/YYYY_MM_DD_HHMMSS_*.rs` and are registered in `db/migrations/mod.rs` (generate with `syathir add migration <name>`, or pass `--sql` only when raw SQL is needed); Laravel-style Rust seeders live in `db/seeders/database_seeder.rs` + `db/seeders/mod.rs` (generate with `syathir add seeder <Name>`).
   - Sync RBAC roles/permissions with typed `syathir::auth::RbacSeeder` (0 raw SQL) and provision admin accounts with `syathir auth create-admin` (Argon2id, zero plaintext credentials in repo).
 - **Async & Graceful Shutdown**:
   - Use `hash_password_async` / `verify_password_async`, `parse_xlsx_async`, `PdfDocument::render_async`, and `UploadedFile::validate_max_size_async` in async handlers.

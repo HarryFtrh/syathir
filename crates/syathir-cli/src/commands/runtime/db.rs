@@ -8,23 +8,50 @@ pub(crate) async fn seed_cmd(path: PathBuf, force: bool) -> Result<()> {
     let db = Db::connect(&url)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let ran = default_seeder(&root)
+
+    let mut total_ran = 0usize;
+    let sql_ran = default_seeder(&root)
         .run(&db, force)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    if ran.is_empty() {
-        println!("Nothing to seed (place .sql files in db/seeders/ or pass --force).");
-    } else {
-        for name in &ran {
-            println!("Seeded: {name}");
+    for name in &sql_ran {
+        println!("Seeded (SQL): {name}");
+    }
+    total_ran += sql_ran.len();
+
+    let rust_seeders_mod = root.join("db/seeders/mod.rs");
+    if rust_seeders_mod.is_file() {
+        let seed_bin = root.join("src/bin/seed.rs");
+        if seed_bin.is_file() {
+            println!("Running Rust seeders via `cargo run --quiet --bin seed`...");
+            let status = std::process::Command::new("cargo")
+                .args(["run", "--quiet", "--bin", "seed"])
+                .current_dir(&root)
+                .status()
+                .map_err(|e| anyhow::anyhow!("failed to execute Rust seeder binary: {e}"))?;
+            if !status.success() {
+                bail!("Rust seeder binary exited with status {status}");
+            }
+            total_ran += 1;
+        } else {
+            println!(
+                "Rust seeders detected at db/seeders/mod.rs (invoke `seeders::run(&db).await?` or add `src/bin/seed.rs`)."
+            );
         }
-        println!("Done. {} seeder(s) applied.", ran.len());
+    }
+
+    if total_ran == 0 && !rust_seeders_mod.is_file() {
+        println!(
+            "Nothing to seed (add Rust seeders with `syathir add seeder <Name>` or place .sql files in db/seeders/)."
+        );
+    } else if total_ran > 0 {
+        println!("Done. {total_ran} seeder run(s) applied.");
     }
     Ok(())
 }
 
 pub(crate) async fn db_setup_cmd(path: PathBuf) -> Result<()> {
-    println!("syathir db setup — running migrations + SQL seeders...");
+    println!("syathir db setup — running migrations & seeders...");
     crate::commands::schema_ops::migrate_cmd(path.clone()).await?;
     seed_cmd(path, false).await?;
     println!("✓ Database setup complete.");

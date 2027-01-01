@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Head, Link } from '@inertiajs/react';
+import './Welcome.css';
 
 interface WelcomeProps {
   title?: string;
@@ -109,49 +110,6 @@ const SYATHIR_FAVICON =
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#07090F"/><circle cx="32" cy="32" r="24" fill="none" stroke="#F59E0B" stroke-width="2" opacity="0.55"/><rect x="19" y="19" width="26" height="26" rx="2" fill="none" stroke="#FDE68A" stroke-width="2.6"/><rect x="19" y="19" width="26" height="26" rx="2" transform="rotate(45 32 32)" fill="none" stroke="#F59E0B" stroke-width="2.6"/><circle cx="32" cy="32" r="4.5" fill="#FEF3C7"/></svg>'
   );
 
-const WELCOME_STYLES = `
-.lamp-reveal-layer { transition: clip-path 1.85s cubic-bezier(0.16, 1, 0.3, 1), opacity 1.3s cubic-bezier(0.16, 1, 0.3, 1); }
-.lamp-hidden { clip-path: circle(0px at calc(100% - 48px) calc(100% - 175px)); opacity: 0; }
-.lamp-revealed { clip-path: circle(175% at calc(100% - 48px) calc(100% - 175px)); opacity: 1; }
-@media (min-width: 640px) { .lamp-hidden { clip-path: circle(0px at calc(100% - 76px) calc(100% - 295px)); } .lamp-revealed { clip-path: circle(165% at calc(100% - 76px) calc(100% - 295px)); } }
-.earth-globe { background: radial-gradient(ellipse 55% 22% at 50% 0%, #1e3a8a 0%, #0b1530 26%, #050814 55%, #020307 100%); border-top: 1.5px solid rgba(147, 197, 253, 0.55); }
-.cord-idle-sway { animation: idleSway 5.5s ease-in-out infinite; }
-@keyframes idleSway { 0%, 100% { transform: rotate(-1.4deg); } 50% { transform: rotate(1.4deg); } }
-.cord-pendulum { animation: cordSwing 1.25s cubic-bezier(0.22, 1, 0.36, 1); }
-@keyframes cordSwing { 0% { transform: rotate(0deg); } 18% { transform: rotate(-10deg); } 42% { transform: rotate(6.5deg); } 68% { transform: rotate(-3deg); } 85% { transform: rotate(1.2deg); } 100% { transform: rotate(0deg); } }
-.tassel-beacon { animation: tasselPulse 2.8s ease-in-out infinite; }
-@keyframes tasselPulse { 0%, 100% { opacity: 0.22; transform: scale(0.85); transform-origin: 12px 11px; } 50% { opacity: 0.72; transform: scale(1.25); transform-origin: 12px 11px; } }
-.shooting-star { position: absolute; height: 1.5px; width: 110px; border-radius: 9999px; background: linear-gradient(90deg, rgba(255, 255, 255, 0.92), rgba(186, 230, 253, 0.35) 45%, transparent); opacity: 0; transform: rotate(-22deg); }
-.shooting-star-1 { top: 14%; left: 68%; animation: meteor 9.5s linear 2.5s infinite; }
-.shooting-star-2 { top: 26%; left: 28%; animation: meteor 13s linear 7.2s infinite; }
-@keyframes meteor { 0% { opacity: 0; transform: translate3d(0, 0, 0) rotate(-22deg) scaleX(0.4); } 4% { opacity: 0.95; transform: translate3d(-45px, 18px, 0) rotate(-22deg) scaleX(1); } 12% { opacity: 0; transform: translate3d(-240px, 98px, 0) rotate(-22deg) scaleX(0.7); } 100% { opacity: 0; transform: translate3d(-240px, 98px, 0) rotate(-22deg) scaleX(0.7); } }
-.cta-primary { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 12px 32px -10px rgba(251, 191, 36, 0.55); }
-.cta-primary:hover { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 16px 38px -8px rgba(251, 191, 36, 0.72); }
-.glass-btn { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12); }
-.cta-shimmer::after { content: ''; position: absolute; inset: 0; transform: translateX(-120%) skewX(-20deg); background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.4), transparent); transition: transform 0.85s cubic-bezier(0.16, 1, 0.3, 1); }
-.cta-shimmer:hover::after { transform: translateX(130%) skewX(-20deg); }
-.astrolabe-scene { width: 245px; height: 266px; perspective: 1100px; display: flex; align-items: center; justify-content: center; }
-.astrolabe-rig { position: relative; width: 236px; height: 258px; transform-style: preserve-3d; transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1); }
-@media (min-width: 640px) { .astrolabe-scene { width: 295px; height: 320px; } .astrolabe-rig { width: 286px; height: 312px; } }
-@media (min-width: 1024px) { .astrolabe-scene { width: 320px; height: 348px; } .astrolabe-rig { width: 310px; height: 338px; } }
-.astro-layer { position: absolute; inset: 0; pointer-events: none; transform-style: preserve-3d; }
-.layer-mater { transform: translateZ(0px); }
-.layer-tympan { transform: translateZ(7px); }
-.layer-rete { transform: translateZ(16px); }
-.layer-alidade { transform: translateZ(26px); }
-.rete-spin { transform-origin: 170px 204px; animation: reteRotate 48s linear infinite; }
-@keyframes reteRotate { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-.celestial-rays { animation: spinRays 40s linear infinite; }
-.rays-dark { background: conic-gradient(from 0deg, transparent 0deg, rgba(251, 191, 36, 0.16) 14deg, transparent 34deg, transparent 90deg, rgba(249, 115, 22, 0.12) 108deg, transparent 130deg, transparent 180deg, rgba(251, 191, 36, 0.16) 196deg, transparent 220deg, transparent 270deg, rgba(249, 115, 22, 0.12) 288deg, transparent 310deg); }
-.astro-pulse-delayed { animation-delay: 0.18s; }
-@keyframes spinRays { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-.star-twinkle { animation: twinkle 3.6s ease-in-out infinite; }
-.astro-pulse { animation: shockwave 0.9s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
-@keyframes twinkle { 0%, 100% { opacity: 0.25; transform: translate(-50%, -50%) scale(0.8); } 50% { opacity: 0.95; transform: translate(-50%, -50%) scale(1.3); } }
-@keyframes shockwave { from { opacity: 0.85; transform: scale(0.6); } to { opacity: 0; transform: scale(3.6); } }
-@media (prefers-reduced-motion: reduce) { .rete-spin, .celestial-rays, .star-twinkle, .astro-pulse, .tassel-beacon, .cord-idle-sway, .cord-pendulum, .shooting-star { animation: none; } }
-`;
-
 export default function Welcome({ title = 'Syathir', message = 'Precision in Motion' }: WelcomeProps) {
   const [isLit, setIsLit] = useState(false);
   const [pullOffset, setPullOffset] = useState(0);
@@ -159,6 +117,9 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
   const [cordSwing, setCordSwing] = useState(false);
   const cordStartY = useRef(0);
   const draggedEnough = useRef(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const cordTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const swingRaf = useRef<number | undefined>(undefined);
 
   const [tilt, setTilt] = useState({ x: 0, y: 0 });
   const [hoveringAstro, setHoveringAstro] = useState(false);
@@ -171,7 +132,12 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      if (cordTimer.current) clearTimeout(cordTimer.current);
+      if (swingRaf.current !== undefined) cancelAnimationFrame(swingRaf.current);
+    };
   }, []);
 
   const cityTime = useMemo(() => {
@@ -247,7 +213,8 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
   function triggerLampToggle() {
     setIsLit((v) => !v);
     setCordSwing(false);
-    requestAnimationFrame(() => setCordSwing(true));
+    if (swingRaf.current !== undefined) cancelAnimationFrame(swingRaf.current);
+    swingRaf.current = requestAnimationFrame(() => setCordSwing(true));
   }
 
   function onCordPointerDown(e: React.PointerEvent<HTMLDivElement>) {
@@ -271,7 +238,8 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
     if (draggedEnough.current || pullOffset < 6) {
       if (pullOffset < 6) {
         setPullOffset(28);
-        setTimeout(() => {
+        if (cordTimer.current) clearTimeout(cordTimer.current);
+        cordTimer.current = setTimeout(() => {
           triggerLampToggle();
           setPullOffset(0);
         }, 130);
@@ -286,7 +254,8 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       setPullOffset(28);
-      setTimeout(() => {
+      if (cordTimer.current) clearTimeout(cordTimer.current);
+      cordTimer.current = setTimeout(() => {
         triggerLampToggle();
         setPullOffset(0);
       }, 130);
@@ -298,7 +267,8 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
       navigator.clipboard.writeText(cmd).catch(() => {});
     }
     setCopiedCmd(cmd);
-    setTimeout(() => {
+    if (copyTimer.current) clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => {
       setCopiedCmd((cur) => (cur === cmd ? null : cur));
     }, 1500);
   }
@@ -321,7 +291,6 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
       <Head title={title}>
         <link rel="icon" type="image/svg+xml" href={SYATHIR_FAVICON} />
       </Head>
-      <style>{WELCOME_STYLES}</style>
 
       <div className="relative min-h-dvh overflow-x-hidden bg-[#040509] text-zinc-100 antialiased selection:bg-amber-400/25 selection:text-amber-200 lg:h-dvh lg:overflow-hidden">
         <div
@@ -332,7 +301,11 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
           }}
         />
 
-        <div className={`lamp-reveal-layer relative min-h-dvh lg:h-dvh ${isLit ? 'lamp-revealed pointer-events-auto' : 'lamp-hidden pointer-events-none'}`}>
+        <div
+          className={`lamp-reveal-layer relative min-h-dvh lg:h-dvh ${isLit ? 'lamp-revealed pointer-events-auto' : 'lamp-hidden pointer-events-none'}`}
+          inert={!isLit}
+          aria-hidden={!isLit}
+        >
           <div className="pointer-events-none absolute inset-0 overflow-hidden">
             <div
               className="absolute inset-0 transition-all duration-[1600ms]"
@@ -540,7 +513,7 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
                 <a
                   href="https://github.com/HarryFtrh/syathir/tree/master/docs"
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="rounded-full px-4 py-2 font-medium text-zinc-300/90 transition-all duration-300 ease-out hover:bg-white/[0.06] hover:text-amber-100 focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-300/60"
                 >
                   Docs
@@ -577,7 +550,7 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
                   <a
                     href="https://github.com/HarryFtrh/syathir"
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="glass-btn group inline-flex items-center gap-2 rounded-full border border-white/[0.14] bg-white/[0.04] px-5 py-3 text-sm font-medium text-zinc-200 backdrop-blur-md transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-0.5 hover:border-amber-300/35 hover:bg-white/[0.09] hover:text-amber-50 hover:shadow-[0_12px_30px_-10px_rgba(251,191,36,0.28)] focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-300/60 active:translate-y-0 active:scale-[0.985]"
                   >
                     <svg className="h-4 w-4 opacity-80 transition-opacity duration-300 group-hover:opacity-100" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -592,7 +565,7 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
                     <button
                       key={cmd}
                       type="button"
-                      className="cursor-pointer rounded-full border border-white/[0.08] bg-black/40 px-3 py-1.5 text-zinc-300/85 backdrop-blur-md transition-all duration-300 hover:border-amber-300/35 hover:bg-black/60 hover:text-amber-200 focus:outline-none"
+                      className="cursor-pointer rounded-full border border-white/[0.08] bg-black/40 px-3 py-1.5 text-zinc-300/85 backdrop-blur-md transition-all duration-300 hover:border-amber-300/35 hover:bg-black/60 hover:text-amber-200 focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-300/60"
                       onClick={() => copyCommand(cmd)}
                     >
                       <span className="mr-1.5 text-amber-400/70">$</span>
@@ -768,7 +741,7 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
                   <button
                     type="button"
                     title="Click to cycle city (Jakarta / Los Angeles / Makkah / Tokyo)"
-                    className="group inline-flex cursor-pointer items-center gap-2 rounded-full px-2.5 py-1 transition-all duration-300 hover:bg-white/[0.07] hover:text-amber-200 focus:outline-none"
+                    className="group inline-flex cursor-pointer items-center gap-2 rounded-full px-2.5 py-1 transition-all duration-300 hover:bg-white/[0.07] hover:text-amber-200 focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-300/60"
                     onClick={() => setCityIdx((i) => (i + 1) % CITIES.length)}
                   >
                     <span className="h-1.5 w-1.5 rounded-full bg-amber-400/80 shadow-[0_0_8px_rgba(251,191,36,0.85)] transition-transform duration-300 group-hover:scale-125" />
@@ -926,7 +899,7 @@ export default function Welcome({ title = 'Syathir', message = 'Precision in Mot
               tabIndex={0}
               aria-checked={isLit}
               aria-label="Pull vintage lamp chain"
-              className={`group absolute left-[63.5%] top-[27.2%] z-50 flex origin-top cursor-grab flex-col items-center focus:outline-none active:cursor-grabbing ${cordSwing ? 'cord-pendulum' : !isDraggingCord ? 'cord-idle-sway' : ''}`}
+              className={`group absolute left-[63.5%] top-[27.2%] z-50 flex origin-top cursor-grab flex-col items-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/70 active:cursor-grabbing ${cordSwing ? 'cord-pendulum' : !isDraggingCord ? 'cord-idle-sway' : ''}`}
               onPointerDown={onCordPointerDown}
               onPointerMove={onCordPointerMove}
               onPointerUp={onCordPointerUp}

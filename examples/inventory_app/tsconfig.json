@@ -14,5 +14,5 @@
       "@/*": ["./web/*"]
     }
   },
-  "include": ["web/**/*.ts", "web/**/*.d.ts", "web/**/*.vue"]
+  "include": ["web/**/*.js", "web/**/*.ts", "web/**/*.d.ts", "web/**/*.vue"]
 }
