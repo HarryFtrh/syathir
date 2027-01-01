@@ -1,3 +1,4 @@
+mod dx;
 mod frontend;
 mod ui_kit;
 mod vexa;
@@ -471,15 +472,26 @@ async fn main() -> Result<()> {{
   "type": "module",
   "scripts": {{
     "dev": "vite",
-    "build": "vite build"
+    "build": "vite build",
+    "lint": "eslint web",
+    "format": "prettier --write \"web/**/*.{{js,ts,svelte,css}}\"",
+    "format:check": "prettier --check \"web/**/*.{{js,ts,svelte,css}}\"",
+    "typecheck": "svelte-check --tsconfig ./tsconfig.json"
   }},
   "devDependencies": {{
+    "@eslint/js": "^9.18.0",
     "@inertiajs/svelte": "^2.0.0",
     "@sveltejs/vite-plugin-svelte": "^4.0.0",
     "autoprefixer": "^10.4.19",
+    "eslint": "^9.18.0",
+    "eslint-plugin-svelte": "^2.46.0",
+    "prettier": "^3.4.2",
+    "prettier-plugin-svelte": "^3.3.2",
     "svelte": "^5.0.0",
+    "svelte-check": "^4.1.0",
     "tailwindcss": "^3.4.4",
     "typescript": "^5.7.0",
+    "typescript-eslint": "^8.20.0",
     "vite": "^5.3.0"
   }}
 }}
@@ -536,18 +548,27 @@ export default {
   "type": "module",
   "scripts": {{
     "dev": "vite",
-    "build": "vite build"
+    "build": "vite build",
+    "lint": "eslint web",
+    "format": "prettier --write \"web/**/*.{{js,ts,jsx,tsx,css}}\"",
+    "format:check": "prettier --check \"web/**/*.{{js,ts,jsx,tsx,css}}\"",
+    "typecheck": "tsc --noEmit"
   }},
   "devDependencies": {{
+    "@eslint/js": "^9.18.0",
     "@inertiajs/react": "^2.0.0",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^4.3.1",
     "autoprefixer": "^10.4.19",
+    "eslint": "^9.18.0",
+    "eslint-plugin-react-hooks": "^5.1.0",
+    "prettier": "^3.4.2",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "tailwindcss": "^3.4.4",
-    "typescript": "^5.5.0",
+    "typescript": "^5.7.0",
+    "typescript-eslint": "^8.20.0",
     "vite": "^5.3.0"
   }}
 }}
@@ -604,16 +625,26 @@ export default {
   "type": "module",
   "scripts": {{
     "dev": "vite",
-    "build": "vite build"
+    "build": "vite build",
+    "lint": "eslint web",
+    "format": "prettier --write \"web/**/*.{{js,ts,vue,css}}\"",
+    "format:check": "prettier --check \"web/**/*.{{js,ts,vue,css}}\"",
+    "typecheck": "vue-tsc --noEmit"
   }},
   "devDependencies": {{
+    "@eslint/js": "^9.18.0",
     "@inertiajs/vue3": "^2.0.0",
     "@vitejs/plugin-vue": "^5.0.0",
     "autoprefixer": "^10.4.19",
+    "eslint": "^9.18.0",
+    "eslint-plugin-vue": "^9.32.0",
+    "prettier": "^3.4.2",
     "tailwindcss": "^3.4.4",
     "typescript": "^5.7.0",
+    "typescript-eslint": "^8.20.0",
     "vite": "^5.3.0",
-    "vue": "^3.4.30"
+    "vue": "^3.4.30",
+    "vue-tsc": "^2.2.0"
   }}
 }}
 "#
@@ -666,8 +697,9 @@ export default {
         if let Some(ui_template) = vexa_ui_template {
             vexa::pull_vexa_ui_into_inertia(ui_template, &root, &slug)?;
         }
-        write_inertia_tsconfig(&root, is_svelte, is_react, vexa_ui_template.is_some())?;
+        dx::write_inertia_tooling(&root, is_svelte, is_react, vexa_ui_template.is_some())?;
     }
+    dx::write_workspace_dx(&root, is_api, is_svelte, is_react, vexa_template)?;
 
     fs::create_dir_all(src.join("modules"))?;
     fs::write(
@@ -905,66 +937,6 @@ model User {
         "  * Security check: run `syathir doctor` (checks .env git hygiene & cargo-audit CVEs).\n"
     );
     root_guard.disarm();
-    Ok(())
-}
-
-fn write_inertia_tsconfig(
-    root: &Path,
-    is_svelte: bool,
-    is_react: bool,
-    has_vexa_ui: bool,
-) -> Result<()> {
-    let jsx_line = if is_react {
-        "    \"jsx\": \"react-jsx\",\n"
-    } else if !is_svelte {
-        "    \"jsx\": \"preserve\",\n"
-    } else {
-        ""
-    };
-    let paths_block = if is_svelte && has_vexa_ui {
-        "      \"@/*\": [\"./web/*\"],\n      \"#lib/*\": [\"./web/lib/*\"]"
-    } else {
-        "      \"@/*\": [\"./web/*\"]"
-    };
-    let include_block = if is_react {
-        "[\"web/**/*.ts\", \"web/**/*.d.ts\", \"web/**/*.tsx\"]"
-    } else if is_svelte {
-        "[\"web/**/*.ts\", \"web/**/*.d.ts\", \"web/**/*.svelte\"]"
-    } else {
-        "[\"web/**/*.ts\", \"web/**/*.d.ts\", \"web/**/*.vue\"]"
-    };
-
-    fs::write(
-        root.join("tsconfig.json"),
-        format!(
-            r#"{{
-  "compilerOptions": {{
-    "target": "ES2022",
-    "module": "ESNext",
-    "moduleResolution": "bundler",
-    "strict": true,
-    "noEmit": true,
-    "skipLibCheck": true,
-    "isolatedModules": true,
-    "verbatimModuleSyntax": true,
-    "allowJs": true,
-{jsx_line}    "baseUrl": ".",
-    "paths": {{
-{paths_block}
-    }}
-  }},
-  "include": {include_block}
-}}
-"#
-        ),
-    )?;
-
-    let env_dts = if !is_svelte && !is_react {
-        "/// <reference types=\"vite/client\" />\n\ndeclare module '*.vue' {\n  import type { DefineComponent } from 'vue';\n  const component: DefineComponent<Record<string, unknown>, Record<string, unknown>, unknown>;\n  export default component;\n}\n"
-    } else {
-        "/// <reference types=\"vite/client\" />\n"
-    };
-    fs::write(root.join("web/env.d.ts"), env_dts)?;
     Ok(())
 }
 

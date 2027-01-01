@@ -414,7 +414,7 @@ fn write_vexa_inertia_package_json(
         }
     }
 
-    match template {
+    let (format_glob, typecheck_cmd) = match template {
         VexaTemplate::Vue => {
             deps.entry("vue".to_string())
                 .or_insert_with(|| serde_json::Value::String("^3.5.0".to_string()));
@@ -426,6 +426,15 @@ fn write_vexa_inertia_package_json(
                 "@vitejs/plugin-vue".to_string(),
                 serde_json::Value::String("^5.2.0".to_string()),
             );
+            dev_deps.insert(
+                "eslint-plugin-vue".to_string(),
+                serde_json::Value::String("^9.32.0".to_string()),
+            );
+            dev_deps.insert(
+                "vue-tsc".to_string(),
+                serde_json::Value::String("^2.2.0".to_string()),
+            );
+            ("web/**/*.{js,ts,vue,css}", "vue-tsc --noEmit")
         }
         VexaTemplate::Svelte => {
             deps.entry("svelte".to_string())
@@ -438,11 +447,39 @@ fn write_vexa_inertia_package_json(
                 "@sveltejs/vite-plugin-svelte".to_string(),
                 serde_json::Value::String("^5.0.0".to_string()),
             );
+            dev_deps.insert(
+                "eslint-plugin-svelte".to_string(),
+                serde_json::Value::String("^2.46.0".to_string()),
+            );
+            dev_deps.insert(
+                "prettier-plugin-svelte".to_string(),
+                serde_json::Value::String("^3.3.2".to_string()),
+            );
+            dev_deps.insert(
+                "svelte-check".to_string(),
+                serde_json::Value::String("^4.1.0".to_string()),
+            );
+            (
+                "web/**/*.{js,ts,svelte,css}",
+                "svelte-check --tsconfig ./tsconfig.json",
+            )
         }
-    }
+    };
+    dev_deps.insert(
+        "@eslint/js".to_string(),
+        serde_json::Value::String("^9.18.0".to_string()),
+    );
     dev_deps.insert(
         "@tailwindcss/vite".to_string(),
         serde_json::Value::String("^4.0.0".to_string()),
+    );
+    dev_deps.insert(
+        "eslint".to_string(),
+        serde_json::Value::String("^9.18.0".to_string()),
+    );
+    dev_deps.insert(
+        "prettier".to_string(),
+        serde_json::Value::String("^3.4.2".to_string()),
     );
     dev_deps.insert(
         "tailwindcss".to_string(),
@@ -451,6 +488,10 @@ fn write_vexa_inertia_package_json(
     dev_deps.insert(
         "typescript".to_string(),
         serde_json::Value::String("^5.7.0".to_string()),
+    );
+    dev_deps.insert(
+        "typescript-eslint".to_string(),
+        serde_json::Value::String("^8.20.0".to_string()),
     );
     dev_deps.insert(
         "vite".to_string(),
@@ -463,7 +504,11 @@ fn write_vexa_inertia_package_json(
         "type": "module",
         "scripts": {
             "dev": "vite",
-            "build": "vite build"
+            "build": "vite build",
+            "lint": "eslint web",
+            "format": format!("prettier --write \"{format_glob}\""),
+            "format:check": format!("prettier --check \"{format_glob}\""),
+            "typecheck": typecheck_cmd
         },
         "dependencies": deps,
         "devDependencies": dev_deps
