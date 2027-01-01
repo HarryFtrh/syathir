@@ -165,8 +165,7 @@ fn write_inertia_tsconfig(
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
     "allowJs": true,
-{jsx_line}    "baseUrl": ".",
-    "paths": {{
+{jsx_line}    "paths": {{
 {paths_block}
     }}
   }},
