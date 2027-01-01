@@ -101,19 +101,19 @@ pub fn generate_vue_index(model: &Model, manager: &StubManager) -> String {
     for f in &display_fields {
         let label = to_title(&f.name);
         th_cells.push(format!(
-            r#"                <th scope="col" class="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">{label}</th>"#
+            r#"                <th scope="col" class="whitespace-nowrap px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-zinc-400">{label}</th>"#
         ));
 
         let cell_content = match &f.field_type {
             ResolvedType::Boolean => {
                 format!(
-                    r#"<span :class="item.{f_name} ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-800'" class="px-2 inline-flex text-xs leading-5 font-semibold rounded-full">{{{{ item.{f_name} ? 'Yes' : 'No' }}}}</span>"#,
+                    r#"<span :class="item.{f_name} ? 'border-emerald-400/25 bg-emerald-500/15 text-emerald-300' : 'border-white/10 bg-white/[0.05] text-zinc-400'" class="inline-flex rounded-full border px-2.5 py-0.5 text-xs font-medium">{{{{ item.{f_name} ? 'Yes' : 'No' }}}}</span>"#,
                     f_name = f.name
                 )
             }
             ResolvedType::Enum { .. } => {
                 format!(
-                    r#"<span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">{{{{ item.{f_name} }}}}</span>"#,
+                    r#"<span class="inline-flex rounded-full border border-amber-400/25 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-200">{{{{ item.{f_name} }}}}</span>"#,
                     f_name = f.name
                 )
             }
@@ -121,7 +121,7 @@ pub fn generate_vue_index(model: &Model, manager: &StubManager) -> String {
         };
 
         td_cells.push(format!(
-            r#"                <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{cell_content}</td>"#
+            r#"                <td class="whitespace-nowrap px-5 py-3.5 text-sm text-zinc-200">{cell_content}</td>"#
         ));
     }
 
@@ -158,25 +158,25 @@ pub fn generate_vue_show(model: &Model, manager: &StubManager) -> String {
         let cell = match &f.field_type {
             ResolvedType::Boolean => {
                 format!(
-                    r#"<span :class="item.{f_name} ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-800'" class="px-2 inline-flex text-xs leading-5 font-semibold rounded-full">{{{{ item.{f_name} ? 'Yes' : 'No' }}}}</span>"#,
+                    r#"<span :class="item.{f_name} ? 'border-emerald-400/25 bg-emerald-500/15 text-emerald-300' : 'border-white/10 bg-white/[0.05] text-zinc-400'" class="inline-flex rounded-full border px-2.5 py-0.5 text-xs font-medium">{{{{ item.{f_name} ? 'Yes' : 'No' }}}}</span>"#,
                     f_name = f.name
                 )
             }
             ResolvedType::Enum { .. } => {
                 format!(
-                    r#"<span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">{{{{ item.{f_name} }}}}</span>"#,
+                    r#"<span class="inline-flex rounded-full border border-amber-400/25 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-200">{{{{ item.{f_name} }}}}</span>"#,
                     f_name = f.name
                 )
             }
             _ => format!(
-                r#"<span class="text-gray-900">{{{{ item.{f_name} }}}}</span>"#,
+                r#"<span class="text-zinc-100">{{{{ item.{f_name} }}}}</span>"#,
                 f_name = f.name
             ),
         };
 
         rows.push(format!(
-            r#"          <div class="py-3 sm:grid sm:grid-cols-3 sm:gap-4 sm:px-6">
-            <dt class="text-sm font-medium text-gray-500">{label}</dt>
+            r#"          <div class="px-5 py-3.5 sm:grid sm:grid-cols-3 sm:gap-4 sm:px-6">
+            <dt class="text-xs font-medium uppercase tracking-wider text-zinc-400">{label}</dt>
             <dd class="mt-1 text-sm sm:col-span-2 sm:mt-0">{cell}</dd>
           </div>"#
         ));
@@ -239,14 +239,14 @@ pub fn generate_vue_form(model: &Model, enums: &[Enum], manager: &StubManager) -
         let input_html = match &f.field_type {
             ResolvedType::Boolean => {
                 format!(
-                    r#"        <div class="flex items-center gap-3">
+                    r#"        <div class="flex items-center gap-2.5">
           <input
             id="{f_name}"
             v-model="form.{f_name}"
             type="checkbox"
-            class="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+            class="h-4 w-4 rounded border-white/20 bg-black/50 accent-amber-400"
           />
-          <label for="{f_name}" class="text-sm font-medium text-gray-700">{label}</label>
+          <label for="{f_name}" class="text-sm font-medium text-zinc-300">{label}</label>
         </div>"#,
                     f_name = f.name
                 )
@@ -254,14 +254,14 @@ pub fn generate_vue_form(model: &Model, enums: &[Enum], manager: &StubManager) -
             ResolvedType::Text => {
                 format!(
                     r#"        <div>
-          <label for="{f_name}" class="block text-sm font-medium text-gray-700">{label}</label>
+          <label for="{f_name}" class="block text-xs font-medium tracking-wide text-zinc-300">{label}</label>
           <textarea
             id="{f_name}"
             v-model="form.{f_name}"
             rows="3"
-            class="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-3 py-2 border"
+            class="mt-1.5 block w-full rounded-xl border border-white/[0.12] bg-black/45 px-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 focus:border-amber-400/60 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
           />
-          <p v-if="form.errors.{f_name}" class="mt-1 text-sm text-red-600">{{{{ form.errors.{f_name} }}}}</p>
+          <p v-if="form.errors.{f_name}" class="mt-1 text-xs text-rose-400">{{{{ form.errors.{f_name} }}}}</p>
         </div>"#,
                     f_name = f.name
                 )
@@ -283,15 +283,15 @@ pub fn generate_vue_form(model: &Model, enums: &[Enum], manager: &StubManager) -
 
                 format!(
                     r#"        <div>
-          <label for="{f_name}" class="block text-sm font-medium text-gray-700">{label}</label>
+          <label for="{f_name}" class="block text-xs font-medium tracking-wide text-zinc-300">{label}</label>
           <select
             id="{f_name}"
             v-model="form.{f_name}"
-            class="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-3 py-2 border"
+            class="mt-1.5 block w-full rounded-xl border border-white/[0.12] bg-black/55 px-3.5 py-2.5 text-sm text-zinc-100 focus:border-amber-400/60 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
           >
 {options}
           </select>
-          <p v-if="form.errors.{f_name}" class="mt-1 text-sm text-red-600">{{{{ form.errors.{f_name} }}}}</p>
+          <p v-if="form.errors.{f_name}" class="mt-1 text-xs text-rose-400">{{{{ form.errors.{f_name} }}}}</p>
         </div>"#,
                     f_name = f.name
                 )
@@ -311,15 +311,15 @@ pub fn generate_vue_form(model: &Model, enums: &[Enum], manager: &StubManager) -
                 };
                 format!(
                     r#"        <div>
-          <label for="{f_name}" class="block text-sm font-medium text-gray-700">{label}</label>
+          <label for="{f_name}" class="block text-xs font-medium tracking-wide text-zinc-300">{label}</label>
           <input
             id="{f_name}"
             v-model.number="form.{f_name}"
             type="number"
             {step}
-            class="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-3 py-2 border"
+            class="mt-1.5 block w-full rounded-xl border border-white/[0.12] bg-black/45 px-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 focus:border-amber-400/60 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
           />
-          <p v-if="form.errors.{f_name}" class="mt-1 text-sm text-red-600">{{{{ form.errors.{f_name} }}}}</p>
+          <p v-if="form.errors.{f_name}" class="mt-1 text-xs text-rose-400">{{{{ form.errors.{f_name} }}}}</p>
         </div>"#,
                     f_name = f.name
                 )
@@ -327,14 +327,14 @@ pub fn generate_vue_form(model: &Model, enums: &[Enum], manager: &StubManager) -
             ResolvedType::DateTime => {
                 format!(
                     r#"        <div>
-          <label for="{f_name}" class="block text-sm font-medium text-gray-700">{label}</label>
+          <label for="{f_name}" class="block text-xs font-medium tracking-wide text-zinc-300">{label}</label>
           <input
             id="{f_name}"
             v-model="form.{f_name}"
             type="datetime-local"
-            class="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-3 py-2 border"
+            class="mt-1.5 block w-full rounded-xl border border-white/[0.12] bg-black/45 px-3.5 py-2.5 text-sm text-zinc-100 focus:border-amber-400/60 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
           />
-          <p v-if="form.errors.{f_name}" class="mt-1 text-sm text-red-600">{{{{ form.errors.{f_name} }}}}</p>
+          <p v-if="form.errors.{f_name}" class="mt-1 text-xs text-rose-400">{{{{ form.errors.{f_name} }}}}</p>
         </div>"#,
                     f_name = f.name
                 )
@@ -342,14 +342,14 @@ pub fn generate_vue_form(model: &Model, enums: &[Enum], manager: &StubManager) -
             _ => {
                 format!(
                     r#"        <div>
-          <label for="{f_name}" class="block text-sm font-medium text-gray-700">{label}</label>
+          <label for="{f_name}" class="block text-xs font-medium tracking-wide text-zinc-300">{label}</label>
           <input
             id="{f_name}"
             v-model="form.{f_name}"
             type="text"
-            class="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-3 py-2 border"
+            class="mt-1.5 block w-full rounded-xl border border-white/[0.12] bg-black/45 px-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 focus:border-amber-400/60 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
           />
-          <p v-if="form.errors.{f_name}" class="mt-1 text-sm text-red-600">{{{{ form.errors.{f_name} }}}}</p>
+          <p v-if="form.errors.{f_name}" class="mt-1 text-xs text-rose-400">{{{{ form.errors.{f_name} }}}}</p>
         </div>"#,
                     f_name = f.name
                 )

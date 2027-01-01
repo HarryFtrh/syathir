@@ -36,10 +36,10 @@ pub fn generate_react_index(model: &Model) -> String {
         }
         let col_title = to_title(&f.name);
         headers.push(format!(
-            "              <th className=\"px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider\">{col_title}</th>"
+            "                <th className=\"whitespace-nowrap px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-zinc-400\">{col_title}</th>"
         ));
         cells.push(format!(
-            "                <td className=\"px-6 py-4 whitespace-nowrap text-sm text-gray-900\">{{String(item.{} ?? '')}}</td>",
+            "                  <td className=\"whitespace-nowrap px-5 py-3.5 text-sm text-zinc-200\">{{String(item.{} ?? '')}}</td>",
             f.name
         ));
     }
@@ -74,60 +74,64 @@ export default function Index({{ {plural}, items = [], search = '' }}: IndexProp
   }};
 
   return (
-    <div className="max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
-      <div className="flex justify-between items-center mb-6">
-        <h1 className="text-2xl font-bold text-gray-900">{title_plural}</h1>
-        <Link
-          href="/{plural}/create"
-          className="inline-flex items-center px-4 py-2 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-700"
-        >
-          + New {name}
-        </Link>
-      </div>
+    <div className="min-h-dvh overflow-x-hidden bg-[#040509] px-4 py-6 text-zinc-100 antialiased sm:px-6 sm:py-8 lg:px-8">
+      <div className="mx-auto max-w-6xl space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <h1 className="bg-gradient-to-b from-white via-zinc-100 to-amber-100/80 bg-clip-text text-2xl font-bold tracking-tight text-transparent">{title_plural}</h1>
+          <Link
+            href="/{plural}/create"
+            className="inline-flex items-center rounded-full bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-5 py-2.5 text-sm font-semibold text-zinc-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.5),0_10px_24px_-8px_rgba(251,191,36,0.5)] transition-all hover:-translate-y-px hover:brightness-105"
+          >
+            + New {name}
+          </Link>
+        </div>
 
-      <form onSubmit={{handleSearch}} className="mb-4 flex gap-2">
-        <input
-          type="search"
-          value={{query}}
-          onChange={{(e) => setQuery(e.target.value)}}
-          placeholder="Search {title_plural}..."
-          className="block w-full max-w-sm rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-3 py-2 border"
-        />
-        <button
-          type="submit"
-          className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg text-sm font-medium hover:bg-gray-200"
-        >
-          Search
-        </button>
-      </form>
+        <form onSubmit={{handleSearch}} className="flex flex-col gap-2.5 rounded-2xl border border-white/[0.08] bg-white/[0.025] p-4 backdrop-blur-md sm:flex-row sm:items-center">
+          <input
+            type="search"
+            value={{query}}
+            onChange={{(e) => setQuery(e.target.value)}}
+            placeholder="Search {title_plural}..."
+            className="block w-full rounded-xl border border-white/[0.12] bg-black/45 px-3.5 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:border-amber-400/60 focus:outline-none focus:ring-2 focus:ring-amber-400/20 sm:max-w-sm"
+          />
+          <button
+            type="submit"
+            className="rounded-full border border-white/[0.14] bg-white/[0.05] px-4 py-2 text-sm font-medium text-zinc-200 transition-colors hover:bg-white/[0.1]"
+          >
+            Search
+          </button>
+        </form>
 
-      <div className="bg-white shadow overflow-hidden sm:rounded-lg">
-        <table className="min-w-full divide-y divide-gray-200">
-          <thead className="bg-gray-50">
-            <tr>
+        <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.025] backdrop-blur-md">
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-white/[0.08]">
+              <thead className="bg-black/40">
+                <tr>
 {headers}
-              <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="bg-white divide-y divide-gray-200">
-            {{rows.map((item) => (
-              <tr key={{String(item.{pk_name})}}>
+                  <th className="whitespace-nowrap px-5 py-3 text-right text-xs font-semibold uppercase tracking-wider text-zinc-400">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/[0.06]">
+                {{rows.map((item) => (
+                  <tr key={{String(item.{pk_name})}} className="transition-colors hover:bg-white/[0.03]">
 {cells}
-                <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
-                  <Link href={{`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}`}} className="text-indigo-600 hover:text-indigo-900">View</Link>
-                  <Link href={{`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}/edit`}} className="text-amber-600 hover:text-amber-900">Edit</Link>
-                  <button
-                    type="button"
-                    onClick={{() => handleDelete(item.{pk_name})}}
-                    className="text-red-600 hover:text-red-900"
-                  >
-                    Delete
-                  </button>
-                </td>
-              </tr>
-            ))}}
-          </tbody>
-        </table>
+                    <td className="whitespace-nowrap px-5 py-3.5 text-right text-sm font-medium space-x-3">
+                      <Link href={{`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}`}} className="text-zinc-300 transition-colors hover:text-white">View</Link>
+                      <Link href={{`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}/edit`}} className="text-amber-300 transition-colors hover:text-amber-200">Edit</Link>
+                      <button
+                        type="button"
+                        onClick={{() => handleDelete(item.{pk_name})}}
+                        className="cursor-pointer text-rose-400 transition-colors hover:text-rose-300"
+                      >
+                        Delete
+                      </button>
+                    </td>
+                  </tr>
+                ))}}
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -166,9 +170,9 @@ pub fn generate_react_show(model: &Model) -> String {
         }
         let label = to_title(&f.name);
         rows.push(format!(
-            r#"          <div className="py-4 sm:py-5 sm:grid sm:grid-cols-3 sm:gap-4 sm:px-6">
-            <dt className="text-sm font-medium text-gray-500">{label}</dt>
-            <dd className="mt-1 text-sm text-gray-900 sm:mt-0 sm:col-span-2">{{String(item.{} ?? '')}}</dd>
+            r#"          <div className="px-5 py-3.5 sm:grid sm:grid-cols-3 sm:gap-4 sm:px-6">
+            <dt className="text-xs font-medium uppercase tracking-wider text-zinc-400">{label}</dt>
+            <dd className="mt-1 text-sm text-zinc-100 sm:col-span-2 sm:mt-0">{{String(item.{} ?? '')}}</dd>
           </div>"#,
             f.name
         ));
@@ -188,16 +192,18 @@ interface ShowProps {{
 
 export default function Show({{ item }}: ShowProps) {{
   return (
-    <div className="max-w-4xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
-      <div className="mb-6 flex justify-between items-center">
-        <h1 className="text-2xl font-bold text-gray-900">{name} Details</h1>
-        <Link href="/{plural}" className="text-sm text-gray-600 hover:text-gray-900">&larr; Back to list</Link>
-      </div>
+    <div className="min-h-dvh overflow-x-hidden bg-[#040509] px-4 py-6 text-zinc-100 antialiased sm:px-6 sm:py-8 lg:px-8">
+      <div className="mx-auto max-w-4xl space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-2xl font-bold text-white">{name} Details</h1>
+          <Link href="/{plural}" className="text-sm text-zinc-400 transition-colors hover:text-amber-200">&larr; Back to list</Link>
+        </div>
 
-      <div className="bg-white shadow overflow-hidden sm:rounded-lg">
-        <dl className="divide-y divide-gray-200">
+        <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.025] backdrop-blur-md">
+          <dl className="divide-y divide-white/[0.06]">
 {rows}
-        </dl>
+          </dl>
+        </div>
       </div>
     </div>
   );
@@ -272,16 +278,16 @@ pub fn generate_react_form(model: &Model, enums: &[Enum]) -> String {
                 .join("\n");
             inputs.push(format!(
                 r#"        <div>
-          <label htmlFor="{0}" className="block text-sm font-medium text-gray-700">{label}</label>
+          <label htmlFor="{0}" className="block text-xs font-medium tracking-wide text-zinc-300">{label}</label>
           <select
             id="{0}"
             value={{data.{0}}}
             onChange={{(e) => setData('{0}', e.target.value as any)}}
-            className="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-3 py-2 border"
+            className="mt-1.5 block w-full rounded-xl border border-white/[0.12] bg-black/55 px-3.5 py-2.5 text-sm text-zinc-100 focus:border-amber-400/60 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
           >
 {options}
           </select>
-          {{errors.{0} && <p className="mt-1 text-sm text-red-600">{{errors.{0}}}</p>}}
+          {{errors.{0} && <p className="mt-1 text-xs text-rose-400">{{errors.{0}}}</p>}}
         </div>"#,
                 f.name
             ));
@@ -291,15 +297,15 @@ pub fn generate_react_form(model: &Model, enums: &[Enum]) -> String {
         match &f.field_type {
             ResolvedType::Boolean => {
                 inputs.push(format!(
-                    r#"        <div className="flex items-center gap-2">
+                    r#"        <div className="flex items-center gap-2.5">
           <input
             id="{0}"
             type="checkbox"
             checked={{Boolean(data.{0})}}
             onChange={{(e) => setData('{0}', e.target.checked)}}
-            className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+            className="h-4 w-4 rounded border-white/20 bg-black/50 accent-amber-400"
           />
-          <label htmlFor="{0}" className="text-sm font-medium text-gray-700">{label}</label>
+          <label htmlFor="{0}" className="text-sm font-medium text-zinc-300">{label}</label>
         </div>"#,
                     f.name
                 ));
@@ -307,15 +313,15 @@ pub fn generate_react_form(model: &Model, enums: &[Enum]) -> String {
             ResolvedType::Text => {
                 inputs.push(format!(
                     r#"        <div>
-          <label htmlFor="{0}" className="block text-sm font-medium text-gray-700">{label}</label>
+          <label htmlFor="{0}" className="block text-xs font-medium tracking-wide text-zinc-300">{label}</label>
           <textarea
             id="{0}"
             rows={{3}}
             value={{String(data.{0} ?? '')}}
             onChange={{(e) => setData('{0}', e.target.value)}}
-            className="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-3 py-2 border"
+            className="mt-1.5 block w-full rounded-xl border border-white/[0.12] bg-black/45 px-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 focus:border-amber-400/60 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
           />
-          {{errors.{0} && <p className="mt-1 text-sm text-red-600">{{errors.{0}}}</p>}}
+          {{errors.{0} && <p className="mt-1 text-xs text-rose-400">{{errors.{0}}}</p>}}
         </div>"#,
                     f.name
                 ));
@@ -335,15 +341,15 @@ pub fn generate_react_form(model: &Model, enums: &[Enum]) -> String {
                 };
                 inputs.push(format!(
                     r#"        <div>
-          <label htmlFor="{0}" className="block text-sm font-medium text-gray-700">{label}</label>
+          <label htmlFor="{0}" className="block text-xs font-medium tracking-wide text-zinc-300">{label}</label>
           <input
             id="{0}"
             type="number"{step_line}
             value={{Number(data.{0} ?? 0)}}
             onChange={{(e) => setData('{0}', Number(e.target.value))}}
-            className="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-3 py-2 border"
+            className="mt-1.5 block w-full rounded-xl border border-white/[0.12] bg-black/45 px-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 focus:border-amber-400/60 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
           />
-          {{errors.{0} && <p className="mt-1 text-sm text-red-600">{{errors.{0}}}</p>}}
+          {{errors.{0} && <p className="mt-1 text-xs text-rose-400">{{errors.{0}}}</p>}}
         </div>"#,
                     f.name
                 ));
@@ -356,15 +362,15 @@ pub fn generate_react_form(model: &Model, enums: &[Enum]) -> String {
                 };
                 inputs.push(format!(
                     r#"        <div>
-          <label htmlFor="{0}" className="block text-sm font-medium text-gray-700">{label}</label>
+          <label htmlFor="{0}" className="block text-xs font-medium tracking-wide text-zinc-300">{label}</label>
           <input
             id="{0}"
             type="{input_type}"
             value={{String(data.{0} ?? '')}}
             onChange={{(e) => setData('{0}', e.target.value)}}
-            className="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-3 py-2 border"
+            className="mt-1.5 block w-full rounded-xl border border-white/[0.12] bg-black/45 px-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 focus:border-amber-400/60 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
           />
-          {{errors.{0} && <p className="mt-1 text-sm text-red-600">{{errors.{0}}}</p>}}
+          {{errors.{0} && <p className="mt-1 text-xs text-rose-400">{{errors.{0}}}</p>}}
         </div>"#,
                     f.name
                 ));
@@ -399,26 +405,28 @@ export default function Form({{ item = null }}: FormProps) {{
   }};
 
   return (
-    <div className="max-w-3xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
-      <h1 className="text-2xl font-bold text-gray-900 mb-6">{{item?.{pk_name} ? 'Edit' : 'Create'}} {name}</h1>
-      <form onSubmit={{handleSubmit}} className="space-y-6 bg-white shadow sm:rounded-lg p-6">
+    <div className="min-h-dvh overflow-x-hidden bg-[#040509] px-4 py-6 text-zinc-100 antialiased sm:px-6 sm:py-8 lg:px-8">
+      <div className="mx-auto max-w-2xl space-y-6">
+        <h1 className="text-2xl font-bold text-white">{{item?.{pk_name} ? 'Edit' : 'Create'}} {name}</h1>
+        <form onSubmit={{handleSubmit}} className="space-y-5 rounded-2xl border border-white/[0.09] bg-white/[0.03] p-5 backdrop-blur-xl sm:p-8">
 {inputs}
-        <div className="flex justify-end gap-3">
-          <Link
-            href="/{plural}"
-            className="px-4 py-2 border border-gray-300 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50"
-          >
-            Cancel
-          </Link>
-          <button
-            type="submit"
-            disabled={{processing}}
-            className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-medium hover:bg-indigo-700 disabled:opacity-50"
-          >
-            Save
-          </button>
-        </div>
-      </form>
+          <div className="flex flex-wrap justify-end gap-3 border-t border-white/[0.08] pt-5">
+            <Link
+              href="/{plural}"
+              className="rounded-full border border-white/[0.14] bg-white/[0.04] px-4 py-2 text-sm font-medium text-zinc-200 transition-all hover:bg-white/[0.09]"
+            >
+              Cancel
+            </Link>
+            <button
+              type="submit"
+              disabled={{processing}}
+              className="cursor-pointer rounded-full bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-5 py-2 text-sm font-semibold text-zinc-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.5),0_10px_24px_-8px_rgba(251,191,36,0.5)] transition-all hover:-translate-y-px hover:brightness-105 disabled:opacity-50"
+            >
+              Save
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
   );
 }}

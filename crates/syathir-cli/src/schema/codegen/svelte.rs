@@ -28,10 +28,10 @@ pub fn generate_svelte_index(model: &Model) -> String {
         }
         let col_title = to_title(&f.name);
         headers.push(format!(
-            "          <th class=\"px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider\">{col_title}</th>"
+            "            <th class=\"whitespace-nowrap px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-zinc-400\">{col_title}</th>"
         ));
         cells.push(format!(
-            "            <td class=\"px-6 py-4 whitespace-nowrap text-sm text-gray-900\">{{item.{}}}</td>",
+            "              <td class=\"whitespace-nowrap px-5 py-3.5 text-sm text-zinc-200\">{{item.{}}}</td>",
             f.name
         ));
     }
@@ -57,47 +57,51 @@ pub fn generate_svelte_index(model: &Model) -> String {
   }}
 </script>
 
-<div class="max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
-  <div class="flex justify-between items-center mb-6">
-    <h1 class="text-2xl font-bold text-gray-900">{title_plural}</h1>
-    <a href="/{plural}/create" class="inline-flex items-center px-4 py-2 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-700">
-      + New {name}
-    </a>
-  </div>
+<div class="min-h-dvh overflow-x-hidden bg-[#040509] px-4 py-6 text-zinc-100 antialiased sm:px-6 sm:py-8 lg:px-8">
+  <div class="mx-auto max-w-6xl space-y-6">
+    <div class="flex flex-wrap items-center justify-between gap-4">
+      <h1 class="bg-gradient-to-b from-white via-zinc-100 to-amber-100/80 bg-clip-text text-2xl font-bold tracking-tight text-transparent">{title_plural}</h1>
+      <a href="/{plural}/create" class="inline-flex items-center rounded-full bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-5 py-2.5 text-sm font-semibold text-zinc-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.5),0_10px_24px_-8px_rgba(251,191,36,0.5)] transition-all hover:-translate-y-px hover:brightness-105">
+        + New {name}
+      </a>
+    </div>
 
-  <form onsubmit={{handleSearch}} class="mb-4 flex gap-2">
-    <input
-      type="search"
-      bind:value={{query}}
-      placeholder="Search {title_plural}..."
-      class="block w-full max-w-sm rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-3 py-2 border"
-    />
-    <button type="submit" class="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg text-sm font-medium hover:bg-gray-200">
-      Search
-    </button>
-  </form>
+    <form onsubmit={{handleSearch}} class="flex flex-col gap-2.5 rounded-2xl border border-white/[0.08] bg-white/[0.025] p-4 backdrop-blur-md sm:flex-row sm:items-center">
+      <input
+        type="search"
+        bind:value={{query}}
+        placeholder="Search {title_plural}..."
+        class="block w-full rounded-xl border border-white/[0.12] bg-black/45 px-3.5 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:border-amber-400/60 focus:outline-none focus:ring-2 focus:ring-amber-400/20 sm:max-w-sm"
+      />
+      <button type="submit" class="rounded-full border border-white/[0.14] bg-white/[0.05] px-4 py-2 text-sm font-medium text-zinc-200 transition-colors hover:bg-white/[0.1]">
+        Search
+      </button>
+    </form>
 
-  <div class="bg-white shadow overflow-hidden sm:rounded-lg">
-    <table class="min-w-full divide-y divide-gray-200">
-      <thead class="bg-gray-50">
-        <tr>
+    <div class="overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.025] backdrop-blur-md">
+      <div class="overflow-x-auto">
+        <table class="min-w-full divide-y divide-white/[0.08]">
+          <thead class="bg-black/40">
+            <tr>
 {headers}
-          <th class="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
-        </tr>
-      </thead>
-      <tbody class="bg-white divide-y divide-gray-200">
-        {{#each rows as item (item.{pk_name})}}
-          <tr>
+              <th class="whitespace-nowrap px-5 py-3 text-right text-xs font-semibold uppercase tracking-wider text-zinc-400">Actions</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-white/[0.06]">
+            {{#each rows as item (item.{pk_name})}}
+              <tr class="transition-colors hover:bg-white/[0.03]">
 {cells}
-            <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
-              <a href={{`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}`}} class="text-indigo-600 hover:text-indigo-900">View</a>
-              <a href={{`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}/edit`}} class="text-amber-600 hover:text-amber-900">Edit</a>
-              <button type="button" onclick={{() => handleDelete(item.{pk_name})}} class="text-red-600 hover:text-red-900">Delete</button>
-            </td>
-          </tr>
-        {{/each}}
-      </tbody>
-    </table>
+                <td class="whitespace-nowrap px-5 py-3.5 text-right text-sm font-medium space-x-3">
+                  <a href={{`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}`}} class="text-zinc-300 transition-colors hover:text-white">View</a>
+                  <a href={{`/{plural}/${{encodeURIComponent(String(item.{pk_name}))}}/edit`}} class="text-amber-300 transition-colors hover:text-amber-200">Edit</a>
+                  <button type="button" onclick={{() => handleDelete(item.{pk_name})}} class="cursor-pointer text-rose-400 transition-colors hover:text-rose-300">Delete</button>
+                </td>
+              </tr>
+            {{/each}}
+          </tbody>
+        </table>
+      </div>
+    </div>
   </div>
 </div>
 "#,
@@ -126,9 +130,9 @@ pub fn generate_svelte_show(model: &Model) -> String {
         }
         let label = to_title(&f.name);
         rows.push(format!(
-            r#"        <div class="py-4 sm:py-5 sm:grid sm:grid-cols-3 sm:gap-4 sm:px-6">
-          <dt class="text-sm font-medium text-gray-500">{label}</dt>
-          <dd class="mt-1 text-sm text-gray-900 sm:mt-0 sm:col-span-2">{{item.{}}}</dd>
+            r#"        <div class="px-5 py-3.5 sm:grid sm:grid-cols-3 sm:gap-4 sm:px-6">
+          <dt class="text-xs font-medium uppercase tracking-wider text-zinc-400">{label}</dt>
+          <dd class="mt-1 text-sm text-zinc-100 sm:col-span-2 sm:mt-0">{{item.{}}}</dd>
         </div>"#,
             f.name
         ));
@@ -141,16 +145,18 @@ pub fn generate_svelte_show(model: &Model) -> String {
   let {{ item }}: {{ item: {name} }} = $props();
 </script>
 
-<div class="max-w-4xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
-  <div class="mb-6 flex justify-between items-center">
-    <h1 class="text-2xl font-bold text-gray-900">{name} Details</h1>
-    <a href="/{plural}" class="text-sm text-gray-600 hover:text-gray-900">&larr; Back to list</a>
-  </div>
+<div class="min-h-dvh overflow-x-hidden bg-[#040509] px-4 py-6 text-zinc-100 antialiased sm:px-6 sm:py-8 lg:px-8">
+  <div class="mx-auto max-w-4xl space-y-6">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <h1 class="text-2xl font-bold text-white">{name} Details</h1>
+      <a href="/{plural}" class="text-sm text-zinc-400 transition-colors hover:text-amber-200">&larr; Back to list</a>
+    </div>
 
-  <div class="bg-white shadow overflow-hidden sm:rounded-lg">
-    <dl class="divide-y divide-gray-200">
+    <div class="overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.025] backdrop-blur-md">
+      <dl class="divide-y divide-white/[0.06]">
 {rows}
-    </dl>
+      </dl>
+    </div>
   </div>
 </div>
 "#,
@@ -197,12 +203,12 @@ pub fn generate_svelte_form(model: &Model) -> String {
                 .join("\n");
             inputs.push(format!(
                 r#"      <div>
-        <label for="{0}" class="block text-sm font-medium text-gray-700">{label}</label>
-        <select id="{0}" bind:value={{form.{0}}} class="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-3 py-2 border">
+        <label for="{0}" class="block text-xs font-medium tracking-wide text-zinc-300">{label}</label>
+        <select id="{0}" bind:value={{form.{0}}} class="mt-1.5 block w-full rounded-xl border border-white/[0.12] bg-black/55 px-3.5 py-2.5 text-sm text-zinc-100 focus:border-amber-400/60 focus:outline-none focus:ring-2 focus:ring-amber-400/20">
 {options}
         </select>
         {{#if errors.{0}}}
-          <p class="mt-1 text-sm text-red-600">{{errors.{0}}}</p>
+          <p class="mt-1 text-xs text-rose-400">{{errors.{0}}}</p>
         {{/if}}
       </div>"#,
                 f.name
@@ -231,19 +237,19 @@ pub fn generate_svelte_form(model: &Model) -> String {
 
         if input_type == "checkbox" {
             inputs.push(format!(
-                r#"      <div class="flex items-center gap-2">
-        <input id="{0}" type="checkbox" bind:checked={{form.{0}}} class="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500" />
-        <label for="{0}" class="text-sm font-medium text-gray-700">{label}</label>
+                r#"      <div class="flex items-center gap-2.5">
+        <input id="{0}" type="checkbox" bind:checked={{form.{0}}} class="h-4 w-4 rounded border-white/20 bg-black/50 accent-amber-400" />
+        <label for="{0}" class="text-sm font-medium text-zinc-300">{label}</label>
       </div>"#,
                 f.name
             ));
         } else {
             inputs.push(format!(
                 r#"      <div>
-        <label for="{0}" class="block text-sm font-medium text-gray-700">{label}</label>
-        <input id="{0}" type="{input_type}"{step_attr} bind:value={{form.{0}}} class="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-3 py-2 border" />
+        <label for="{0}" class="block text-xs font-medium tracking-wide text-zinc-300">{label}</label>
+        <input id="{0}" type="{input_type}"{step_attr} bind:value={{form.{0}}} class="mt-1.5 block w-full rounded-xl border border-white/[0.12] bg-black/45 px-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 focus:border-amber-400/60 focus:outline-none focus:ring-2 focus:ring-amber-400/20" />
         {{#if errors.{0}}}
-          <p class="mt-1 text-sm text-red-600">{{errors.{0}}}</p>
+          <p class="mt-1 text-xs text-rose-400">{{errors.{0}}}</p>
         {{/if}}
       </div>"#,
                 f.name
@@ -272,15 +278,17 @@ pub fn generate_svelte_form(model: &Model) -> String {
   }}
 </script>
 
-<div class="max-w-3xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
-  <h1 class="text-2xl font-bold text-gray-900 mb-6">{{item?.{pk_name} ? 'Edit' : 'Create'}} {name}</h1>
-  <form onsubmit={{handleSubmit}} class="space-y-6 bg-white shadow sm:rounded-lg p-6">
+<div class="min-h-dvh overflow-x-hidden bg-[#040509] px-4 py-6 text-zinc-100 antialiased sm:px-6 sm:py-8 lg:px-8">
+  <div class="mx-auto max-w-2xl space-y-6">
+    <h1 class="text-2xl font-bold text-white">{{item?.{pk_name} ? 'Edit' : 'Create'}} {name}</h1>
+    <form onsubmit={{handleSubmit}} class="space-y-5 rounded-2xl border border-white/[0.09] bg-white/[0.03] p-5 backdrop-blur-xl sm:p-8">
 {inputs}
-    <div class="flex justify-end gap-3">
-      <a href="/{plural}" class="px-4 py-2 border border-gray-300 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50">Cancel</a>
-      <button type="submit" class="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-medium hover:bg-indigo-700">Save</button>
-    </div>
-  </form>
+      <div class="flex flex-wrap justify-end gap-3 border-t border-white/[0.08] pt-5">
+        <a href="/{plural}" class="rounded-full border border-white/[0.14] bg-white/[0.04] px-4 py-2 text-sm font-medium text-zinc-200 transition-all hover:bg-white/[0.09]">Cancel</a>
+        <button type="submit" class="cursor-pointer rounded-full bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-5 py-2 text-sm font-semibold text-zinc-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.5),0_10px_24px_-8px_rgba(251,191,36,0.5)] transition-all hover:-translate-y-px hover:brightness-105">Save</button>
+      </div>
+    </form>
+  </div>
 </div>
 "#,
         name = name,
