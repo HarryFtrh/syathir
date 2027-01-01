@@ -3,3 +3,5 @@ pub mod config;
 pub mod migrations;
 pub mod modules;
 pub mod routes;
+#[path = "../db/seeders/mod.rs"]
+pub mod seeders;

@@ -694,31 +694,151 @@ impl {type_name} {{
     )
 }
 
+pub(crate) fn write_default_database_seeder(seeders_dir: &Path) -> Result<PathBuf> {
+    fs::create_dir_all(seeders_dir)?;
+    let path = seeders_dir.join("database_seeder.rs");
+    if !path.exists() {
+        fs::write(
+            &path,
+            r#"use async_trait::async_trait;
+use syathir::prelude::*;
+
+/// Root application database seeder (Laravel-style `DatabaseSeeder`).
+///
+/// Provision initial admin credentials securely via `syathir auth create-admin`,
+/// and invoke domain sub-seeders here via `self.call_seeder::<YourSeeder>(db).await?`.
+#[derive(Default)]
+pub struct AppDatabaseSeeder;
+
+#[async_trait]
+impl Seeder for AppDatabaseSeeder {
+    async fn run(&self, _db: &DatabaseConnection) -> Result<()> {
+        // Example:
+        // self.call_seeder::<super::role_seeder::RoleSeeder>(_db).await?;
+        Ok(())
+    }
+
+    fn seeder_name(&self) -> &'static str {
+        "AppDatabaseSeeder"
+    }
+}
+"#,
+        )?;
+    }
+    write_seeders_mod_rs(seeders_dir)?;
+    Ok(path)
+}
+
+pub(crate) fn write_seeders_mod_rs(seeders_dir: &Path) -> Result<PathBuf> {
+    fs::create_dir_all(seeders_dir)?;
+    let mut modules = Vec::new();
+    for entry in fs::read_dir(seeders_dir)?.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if stem == "mod" {
+            continue;
+        }
+        modules.push(stem.to_string());
+    }
+    modules.sort();
+
+    let has_root = modules.iter().any(|m| m == "database_seeder");
+    let mut out = String::from(
+        "// Auto-maintained by Syathir CLI — registers all Rust seeders in `db/seeders/`.\n",
+    );
+    for m in &modules {
+        out.push_str(&format!("pub mod {m};\n"));
+    }
+    out.push_str("\nuse syathir::prelude::*;\n\n");
+    out.push_str("/// Returns the application's [`DatabaseSeeder`] registry.\n");
+    out.push_str("pub fn seeder() -> DatabaseSeeder {\n");
+    out.push_str("    let mut registry = DatabaseSeeder::new();\n");
+    if has_root {
+        out.push_str("    registry.call::<database_seeder::AppDatabaseSeeder>();\n");
+    }
+    out.push_str("    registry\n");
+    out.push_str("}\n\n");
+    out.push_str("/// Runs all registered application seeders against `db`.\n");
+    out.push_str("pub async fn run(db: &DatabaseConnection) -> Result<()> {\n");
+    out.push_str("    seeder().run(db).await\n");
+    out.push_str("}\n");
+
+    let mod_path = seeders_dir.join("mod.rs");
+    fs::write(&mod_path, out)?;
+    Ok(mod_path)
+}
+
+pub(crate) fn ensure_seeders_mounted_in_lib_rs(root: &Path) -> Result<()> {
+    let lib_rs = root.join("src/lib.rs");
+    if !lib_rs.is_file() {
+        return Ok(());
+    }
+    let content = fs::read_to_string(&lib_rs)?;
+    if content.contains("pub mod seeders;") {
+        return Ok(());
+    }
+    let mount = "#[path = \"../db/seeders/mod.rs\"]\npub mod seeders;\n";
+    let updated = if content.contains("pub mod migrations;\n") {
+        content.replace(
+            "pub mod migrations;\n",
+            &format!("pub mod migrations;\n{mount}"),
+        )
+    } else {
+        format!("{mount}{content}")
+    };
+    fs::write(&lib_rs, updated)?;
+    Ok(())
+}
+
 pub(crate) fn add_seeder(name: &str, root: &Path) -> Result<()> {
     let dir = root.join("db/seeders");
     fs::create_dir_all(&dir)?;
-    let stamp = chrono::Utc::now().format("%Y_%m_%d_%H%M%S");
     let slug = to_snake(name);
-    let path = dir.join(format!("{stamp}_{slug}.sql"));
+    let pascal = to_pascal(&slug);
+    let struct_name = if pascal.ends_with("Seeder") {
+        pascal
+    } else {
+        format!("{pascal}Seeder")
+    };
+    let file_stem = if slug.ends_with("_seeder") {
+        slug
+    } else {
+        format!("{slug}_seeder")
+    };
+    let path = dir.join(format!("{file_stem}.rs"));
     if path.exists() {
         bail!("already exists: {}", path.display());
     }
     fs::write(
         &path,
         format!(
-            r"-- seeder: {slug}
--- dialect: postgres
--- Executed transactionally by `syathir db seed` (tracked in `syathir_seeders`).
--- IMPORTANT: Never place plaintext passwords or user credentials here;
--- use `syathir auth create-admin` for initial admin provisioning.
+            r#"use async_trait::async_trait;
+use syathir::prelude::*;
 
--- Example idempotent master data insert:
--- INSERT INTO roles (code, name, is_system) VALUES
---     ('super_admin', 'Super Admin', TRUE)
--- ON CONFLICT (code) DO NOTHING;
-"
+#[derive(Default)]
+pub struct {struct_name};
+
+#[async_trait]
+impl Seeder for {struct_name} {{
+    async fn run(&self, _db: &DatabaseConnection) -> Result<()> {{
+        // Add idempotent seed inserts here (never hardcode plaintext passwords).
+        Ok(())
+    }}
+
+    fn seeder_name(&self) -> &'static str {{
+        "{struct_name}"
+    }}
+}}
+"#
         ),
     )?;
-    println!("Added SQL seeder {}", path.display());
+    write_seeders_mod_rs(&dir)?;
+    let _ = ensure_seeders_mounted_in_lib_rs(root);
+    println!("Added Rust seeder {}", path.display());
     Ok(())
 }

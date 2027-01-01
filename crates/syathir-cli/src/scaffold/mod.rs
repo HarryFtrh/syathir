@@ -397,7 +397,7 @@ async fn status() -> ApiResult {
     let crate_ident = crate_name.clone();
     fs::write(
         src.join("lib.rs"),
-        "pub mod config;\n#[path = \"../db/migrations/mod.rs\"]\npub mod migrations;\npub mod modules;\npub mod routes;\n",
+        "pub mod config;\n#[path = \"../db/migrations/mod.rs\"]\npub mod migrations;\n#[path = \"../db/seeders/mod.rs\"]\npub mod seeders;\npub mod modules;\npub mod routes;\n",
     )?;
 
     if !is_inertia {
@@ -748,23 +748,7 @@ migration!(
     crate::schema::codegen::blueprint::write_migrations_mod_rs(&migrations_dir)?;
 
     let seeders_dir = root.join("db/seeders");
-    fs::create_dir_all(&seeders_dir)?;
-    fs::write(
-        seeders_dir.join("0001_initial_seed.sql"),
-        format!(
-            r"-- Idempotent starter seeder for `{slug}`.
--- Run with: `syathir db seed`
---
--- Security note: Do NOT hardcode plaintext passwords or admin accounts in SQL seeders.
--- Provision admin accounts securely (Argon2id) via:
---   syathir auth create-admin --email admin@example.com --name &quot;Admin&quot; --role Admin
---
--- Add idempotent reference/lookup data below using `ON CONFLICT DO NOTHING`.
-SELECT 1;
-"
-        )
-        .replace("&quot;", "\""),
-    )?;
+    crate::write_default_database_seeder(&seeders_dir)?;
     fs::create_dir_all(root.join("tests"))?;
     fs::write(
         root.join("tests/integration_test.rs"),

@@ -607,32 +607,15 @@ pub fn generate_from_schema(
         }
     }
 
-    // Generate an idempotent SQL seeder under `db/seeders/` (executed by `syathir db seed`
-    // and `syathir db setup`) if no seeder exists yet.
+    // Ensure Laravel-style Rust Seeder (`db/seeders/database_seeder.rs` + `mod.rs`) exists.
     if !ordered_models.is_empty() {
         let seeders_dir = project_root.join("db/seeders");
-        fs::create_dir_all(&seeders_dir)?;
-        let initial_seeder = seeders_dir.join("0001_initial_seed.sql");
-        if !initial_seeder.exists() {
-            let mut perms = Vec::new();
-            for model in &ordered_models {
-                let plural = codegen::sql::to_snake_plural(&model.name);
-                for action in ["read", "create", "update", "delete"] {
-                    perms.push(format!("--   {plural}:{action}"));
-                }
-            }
-            let seeder_sql = format!(
-                "-- seeder: 0001_initial_seed\n\
-                 -- Run with: syathir db seed (or syathir db setup)\n\
-                 -- Create the first Argon2id admin account with: syathir auth create-admin\n\
-                 --\n\
-                 -- Generated RBAC permissions for your schema models:\n\
-                 {}\n\
-                 SELECT 1;\n",
-                perms.join("\n")
-            );
-            fs::write(&initial_seeder, seeder_sql)?;
-            generated.push(initial_seeder);
+        let root_seeder = seeders_dir.join("database_seeder.rs");
+        if !root_seeder.exists() {
+            let created = crate::write_default_database_seeder(&seeders_dir)?;
+            let _ = crate::ensure_seeders_mounted_in_lib_rs(project_root);
+            generated.push(created);
+            generated.push(seeders_dir.join("mod.rs"));
         }
     }
 

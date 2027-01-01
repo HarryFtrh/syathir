@@ -33,7 +33,8 @@ fn test_new_app_creates_all_bins() {
         "expected initial Rust Blueprint users migration in db/migrations/"
     );
     assert!(!app_dir.join("database/fixtures").exists());
-    assert!(app_dir.join("db/seeders/0001_initial_seed.sql").exists());
+    assert!(app_dir.join("db/seeders/database_seeder.rs").exists());
+    assert!(app_dir.join("db/seeders/mod.rs").exists());
     assert!(app_dir.join("public/favicon.svg").exists());
     assert!(app_dir.join("schema.syathir").exists());
     assert!(app_dir.join("package.json").exists());
@@ -498,7 +499,8 @@ fn test_new_api_app_has_no_inertia_or_postcss_junk() {
     assert!(app_dir.join("src/modules/mod.rs").exists());
     assert!(app_dir.join("db/migrations/mod.rs").exists());
     assert!(!app_dir.join("database/fixtures").exists());
-    assert!(app_dir.join("db/seeders/0001_initial_seed.sql").exists());
+    assert!(app_dir.join("db/seeders/database_seeder.rs").exists());
+    assert!(app_dir.join("db/seeders/mod.rs").exists());
     assert!(
         !app_dir.join("resources").exists(),
         "--api must not create resources/"
@@ -847,21 +849,15 @@ fn test_cli_new_defaults_to_vue_and_all_frontends_use_rfc6648_csrf() {
 }
 
 #[test]
-fn test_add_seeder_generates_sql_and_default_dialect_is_postgres() {
+fn test_add_seeder_generates_rust_seeder_and_updates_mod_rs() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(detect_migration_dialect(dir.path(), None), "postgres");
     add_seeder("rbac_master", dir.path()).unwrap();
     let seeders_dir = dir.path().join("db/seeders");
-    let files: Vec<_> = fs::read_dir(&seeders_dir)
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().to_string())
-        .collect();
-    assert_eq!(files.len(), 1);
-    assert!(
-        files[0].ends_with("_rbac_master.sql"),
-        "expected .sql seeder, got {files:?}"
-    );
+    assert!(seeders_dir.join("rbac_master_seeder.rs").exists());
+    assert!(seeders_dir.join("mod.rs").exists());
+    let mod_src = fs::read_to_string(seeders_dir.join("mod.rs")).unwrap();
+    assert!(mod_src.contains("pub mod rbac_master_seeder;"));
 }
 
 #[test]
